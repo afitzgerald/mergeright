@@ -1,0 +1,2 @@
+:root, body { margin: 0; background: transparent; overflow: hidden; }
+svg { display: block; width: calc(100% * var(--diagram-scale, 1)); height: auto; }

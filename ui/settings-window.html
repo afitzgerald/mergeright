@@ -1,0 +1,19 @@
+<!doctype html>
+<html lang="en" class="settings-window">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <title>Settings</title>
+  <link rel="stylesheet" href="app.css">
+  <link rel="stylesheet" href="settings.css">
+  <script type="module" src="settings-window.js"></script>
+</head>
+<body>
+  <dialog id="settings-dialog" aria-labelledby="settings-title">
+    <header class="settings-header" data-tauri-drag-region><h2 id="settings-title">Settings</h2></header>
+    <p class="settings-message" role="status" hidden></p>
+    <div class="settings-body"></div>
+  </dialog>
+</body>
+</html>

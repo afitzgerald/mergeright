@@ -1,0 +1,6 @@
+query PendingReview($pullRequestId: ID!) {
+  viewer { login }
+  node(id: $pullRequestId) {
+    ... on PullRequest { reviews(first: 1, states: [PENDING]) { nodes { id author { login } commit { oid } } } }
+  }
+}

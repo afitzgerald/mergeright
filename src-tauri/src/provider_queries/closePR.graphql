@@ -1,0 +1,3 @@
+mutation ClosePR($pullRequestId: ID!) {
+  closePullRequest(input: { pullRequestId: $pullRequestId }) { pullRequest { id state } }
+}

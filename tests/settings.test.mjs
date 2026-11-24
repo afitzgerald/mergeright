@@ -1,0 +1,233 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import { createSettings } from "../ui/settings.js";
+
+for (const desktop of [true, false]) {
+  test((desktop ? "Mac" : "iPhone") + " toggles the serialized CI notification preference", async () => {
+    globalThis.document = { addEventListener() {} };
+    globalThis.window = { addEventListener() {} };
+    const handlers = new Map();
+    const scroll = {};
+    const body = { querySelector: selector => selector === ".settings-content" ? scroll : null };
+    const elements = new Map([
+      [".settings-body", body], [".settings-header", {}], [".settings-message", {}],
+    ]);
+    const dialog = {
+      open: false,
+      show() { this.open = true; },
+      showModal() { this.open = true; },
+      querySelector: selector => elements.get(selector),
+      addEventListener: (name, handler) => handlers.set(name, handler),
+    };
+    const preferences = {notifyOnCiFailure:true, notifyOnNewComment:true};
+    const changes = [];
+    const engine = async (action, payload) => {
+      if (action === "notificationStatus") return undefined;
+      if (action === "saveSettings") {
+        changes.push(payload.preferences);
+        Object.assign(preferences, payload.preferences);
+      }
+      return {accounts:[], preferences};
+    };
+    const settings = createSettings({dialog, engine, desktop, standalone:desktop, onUpdate:async () => {}});
+    await settings.open();
+    if (desktop) handlers.get("click")({
+      target:{closest:() => ({dataset:{settings:"pane", value:"notifications"}})},
+    });
+    assert.match(body.innerHTML, /data-preference="notifyOnCiFailure" checked/);
+    for (const checked of [false, true]) {
+      handlers.get("change")({
+        target:{type:"checkbox", checked, dataset:{preference:"notifyOnCiFailure"}},
+      });
+      await new Promise(resolve => setImmediate(resolve));
+      assert.equal(preferences.notifyOnNewComment, true);
+      assert.equal(
+        /data-preference="notifyOnCiFailure" checked/.test(body.innerHTML),
+        checked,
+      );
+    }
+    assert.deepEqual(changes, [{notifyOnCiFailure:false}, {notifyOnCiFailure:true}]);
+  });
+}
+
+test("Mac Launch at Login restores a refused checkbox and clears the error on retry", async () => {
+  globalThis.document = { addEventListener() {} };
+  globalThis.window = { addEventListener() {} };
+  const handlers = new Map();
+  const body = { querySelector: () => null };
+  const message = {};
+  const elements = new Map([
+    [".settings-body", body], [".settings-header", {}], [".settings-message", message],
+  ]);
+  const dialog = {
+    open: false,
+    showModal() { this.open = true; },
+    querySelector: selector => elements.get(selector),
+    addEventListener: (name, handler) => handlers.set(name, handler),
+  };
+  let preferences = { launchAtLogin: false };
+  let deny = true;
+  const engine = async (action, payload) => {
+    if (action === "notificationStatus") return undefined;
+    if (action === "saveSettings") {
+      if (deny) throw "The system refused login item registration.";
+      preferences = { ...preferences, ...payload.preferences };
+    }
+    return { accounts: [], preferences };
+  };
+  const settings = createSettings({ dialog, engine, desktop: true, standalone: true, onUpdate: async () => {} });
+  await settings.open();
+  const enable = async () => {
+    handlers.get("change")({
+      target: {type: "checkbox", checked: true, dataset: {preference: "launchAtLogin"}},
+    });
+    await new Promise(resolve => setImmediate(resolve));
+  };
+  await enable();
+  assert.equal(preferences.launchAtLogin, false);
+  assert.doesNotMatch(body.innerHTML, /data-preference="launchAtLogin" checked/);
+  assert.equal(message.textContent, "The system refused login item registration.");
+  deny = false;
+  await enable();
+  assert.equal(preferences.launchAtLogin, true);
+  assert.match(body.innerHTML, /data-preference="launchAtLogin" checked/);
+  assert.equal(message.hidden, true);
+});
+
+test("queued Settings edits use the preceding saved preference", async () => {
+  globalThis.document = { addEventListener() {} };
+  globalThis.window = { addEventListener() {} };
+  const handlers = new Map();
+  const body = { querySelector: () => null, scrollTop: 0 };
+  const elements = new Map([
+    [".settings-body", body],
+    [".settings-header", {}],
+    [".settings-message", {}],
+  ]);
+  const dialog = {
+    open: false,
+    show() { this.open = true; },
+    querySelector: selector => elements.get(selector),
+    addEventListener: (name, handler) => handlers.set(name, handler),
+  };
+  let preferences = { firstReviewOverdueHours: 4, urgentLabels: ["urgent", "hotfix", "p0"] };
+  let pause;
+  const requests = [];
+  const engine = async (action, payload) => {
+    if (action === "notificationStatus") return undefined;
+    if (action === "saveSettings") {
+      requests.push(payload.preferences);
+      const previous = pause;
+      pause = undefined;
+      if (previous) await previous;
+      preferences = { ...preferences, ...payload.preferences };
+    }
+    return { accounts: [], preferences };
+  };
+  const settings = createSettings({ dialog, engine, desktop: false, onUpdate: async () => {} });
+  await settings.open();
+
+  const click = dataset => handlers.get("click")({
+    target: { closest: () => ({ dataset, parentElement: { dataset: { min: "1", max: "72" } } }) },
+  });
+  const tick = () => new Promise(resolve => setImmediate(resolve));
+  async function queue(first, second) {
+    let release;
+    pause = new Promise(resolve => { release = resolve; });
+    click(first);
+    await tick();
+    click(second);
+    release();
+    await tick();
+  }
+
+  const reviewStep = { settings: "step", value: "firstReviewOverdueHours" };
+  await queue({ ...reviewStep, step: "1" }, { ...reviewStep, step: "-1" });
+  const removeLabel = { settings: "removeToken", value: "urgentLabels" };
+  await queue({ ...removeLabel, item: "urgent" }, { ...removeLabel, item: "hotfix" });
+
+  assert.deepEqual(requests, [
+    { firstReviewOverdueHours: 5 },
+    { firstReviewOverdueHours: 4 },
+    { urgentLabels: ["hotfix", "p0"] },
+    { urgentLabels: ["p0"] },
+  ]);
+});
+
+test("a list edit in Settings keeps entries saved elsewhere since it opened", async () => {
+  globalThis.document = { addEventListener() {} };
+  globalThis.window = { addEventListener() {} };
+  const handlers = new Map();
+  const body = { querySelector: () => null, scrollTop: 0 };
+  const elements = new Map([[".settings-body", body], [".settings-header", {}], [".settings-message", {}]]);
+  const dialog = {
+    open: false,
+    show() { this.open = true; },
+    querySelector: selector => elements.get(selector),
+    addEventListener: (name, handler) => handlers.set(name, handler),
+  };
+  let preferences = { mutedRepos: ["acme/old"] };
+  const requests = [];
+  const engine = async (action, payload) => {
+    if (action === "notificationStatus") return undefined;
+    if (action === "saveSettings") {
+      requests.push(payload.preferences);
+      preferences = { ...preferences, ...payload.preferences };
+    }
+    return { accounts: [], preferences };
+  };
+  const settings = createSettings({ dialog, engine, desktop: false, onUpdate: async () => {} });
+  await settings.open();
+  // The main window mutes another repository while Settings is open.
+  preferences = { mutedRepos: ["acme/old", "acme/new"] };
+  handlers.get("click")({
+    target: { closest: () => ({ dataset: { settings: "removeToken", value: "mutedRepos", item: "acme/old" } }) },
+  });
+  await new Promise(resolve => setImmediate(resolve));
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(requests, [{ mutedRepos: ["acme/new"] }]);
+});
+
+test("switching away from iPhone Settings preserves its list and scroll", async () => {
+  const tabEvents = new Map();
+  globalThis.document = { addEventListener: (name, handler) => tabEvents.set(name, handler) };
+  globalThis.window = { addEventListener() {} };
+  const handlers = new Map();
+  const body = { querySelector: () => null, scrollTop: 0 };
+  const elements = new Map([
+    [".settings-body", body],
+    [".settings-header", {}],
+    [".settings-message", {}],
+  ]);
+  const dialog = {
+    open: false,
+    hidden: false,
+    show() { this.open = true; },
+    querySelector: selector => elements.get(selector),
+    addEventListener: (name, handler) => handlers.set(name, handler),
+  };
+  const engine = async action => action === "settings"
+    ? { accounts: [], preferences: { mutedRepos: [] } }
+    : undefined;
+  const visibility = [];
+  const settings = createSettings({
+    dialog, engine, desktop: false, onUpdate: async () => {},
+    onTabVisibilityChange: () => visibility.push(settings.tabIsVisible()),
+  });
+  const click = dataset => handlers.get("click")({ target: { closest: () => ({ dataset }) } });
+  await settings.open();
+  body.scrollTop = 240;
+  click({ settings: "openList", value: "mutedRepos" });
+  body.scrollTop = 18;
+  tabEvents.get("click")({ target: { closest: selector => selector === ".bottom-tabs [data-bucket]" } });
+  assert.equal(dialog.hidden, true);
+  body.scrollTop = 0;
+  await settings.open();
+  assert.equal(dialog.hidden, false);
+  assert.match(dialog.className, /settings-list/);
+  assert.equal(body.scrollTop, 18);
+  click({ settings: "back" });
+  assert.match(dialog.className, /settings-main/);
+  assert.equal(body.scrollTop, 240);
+  assert.deepEqual(visibility, [true, false, true]);
+});

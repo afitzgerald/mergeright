@@ -1,0 +1,104 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="color-scheme" content="light dark">
+  <meta name="referrer" content="no-referrer">
+  <title>MergeRight</title>
+  <link rel="stylesheet" href="app.css">
+  <link rel="stylesheet" href="review.css">
+  <link rel="stylesheet" href="file-preview.css">
+  <link rel="stylesheet" href="ticket.css">
+  <link rel="stylesheet" href="markup.css">
+  <link rel="stylesheet" href="settings.css">
+  <script type="module" src="app.js"></script>
+</head>
+<body>
+  <header class="app-toolbar" aria-label="Inbox controls" data-tauri-drag-region="deep">
+    <div class="toolbar-actions">
+      <button class="tool-button" data-action="refresh" id="refresh" title="Refresh" aria-label="Refresh"></button>
+      <button class="tool-button" data-action="focusMode" id="toggle-focus" title="Focus on pull request" aria-label="Focus on pull request"></button>
+    </div>
+    <h1 id="title" class="toolbar-title">Needs my review</h1>
+    <div class="toolbar-center">
+      <label class="search toolbar-search" data-tauri-drag-region="false">
+        <span id="search-icon" aria-hidden="true"></span>
+        <input type="search" id="search" placeholder="Search pull requests" aria-label="Search pull requests" autocomplete="off" spellcheck="false">
+      </label>
+      <details class="org-picker" id="scope-control" data-tauri-drag-region="false">
+        <summary><span id="scope-icon" aria-hidden="true"></span><span id="scope-title">All orgs</span></summary>
+        <div class="org-options">
+          <div class="org-options-main" role="group" aria-labelledby="org-filter-label">
+            <p id="org-filter-label">Filter by organization</p>
+            <div id="scope"></div>
+          </div>
+          <details id="scope-hide" class="phone-menu-surface"><summary>Hide one</summary><div id="scope-hidden-owners"></div></details>
+        </div>
+      </details>
+    </div>
+    <div class="toolbar-trailing">
+      <div id="diff-layout" class="layout-picker" role="group" aria-label="Diff layout"></div>
+      <span id="status" class="sync-status" role="status"></span>
+    </div>
+  </header>
+  <div id="banners" class="banners" aria-live="polite"></div>
+  <main class="workspace">
+    <aside class="sidebar">
+      <div class="sidebar-content">
+      <section class="sidebar-group">
+        <h2>Inbox</h2>
+        <nav id="buckets" aria-label="Inbox"></nav>
+      </section>
+      <section class="sidebar-group" aria-label="Saved filters">
+        <h2>Filters</h2>
+        <div id="filters"></div>
+      </section>
+      <section class="sidebar-group" id="accounts-group" hidden>
+        <h2>Accounts</h2>
+        <div id="account-rows"></div>
+      </section>
+      <footer class="sidebar-footer">
+        <button data-action="settings" class="nav-button" title="Settings" id="desktop-settings"></button>
+        <button data-action="compactSidebar" class="tool-button" title="Toggle compact sidebar" aria-label="Toggle compact sidebar" id="compact-toggle"></button>
+      </footer>
+      </div>
+      <div class="pane-resize" data-pane-resize="sidebar" aria-label="Resize sidebar" role="separator" aria-orientation="vertical" tabindex="0" title="Drag to resize · Double-click to reset"></div>
+    </aside>
+
+    <section class="inbox" aria-label="Pull requests">
+      <div id="filter-notice" class="filter-notice" hidden></div>
+      <div id="rows" class="rows" aria-label="Ranked pull requests" tabindex="0">
+        <div class="placeholder">Loading your inbox…</div>
+      </div>
+      <div class="pane-resize" data-pane-resize="list" aria-label="Resize pull request list" role="separator" aria-orientation="vertical" tabindex="0" title="Drag to resize · Double-click to reset"></div>
+    </section>
+
+    <section id="detail" class="detail" aria-label="Pull request details">
+      <div class="empty-detail" id="unselected-detail">
+        <h2>No pull request selected</h2>
+        <p>Pick one in the middle column, or press ⌘R to fetch the latest.</p>
+      </div>
+    </section>
+  </main>
+
+  <nav id="bottom-tabs" class="bottom-tabs" aria-label="Inbox tabs"></nav>
+  <div id="row-menu" class="row-menu phone-menu-surface" role="menu" aria-label="Pull request actions" hidden></div>
+  <dialog id="sync-error-dialog" class="sync-error-dialog" aria-labelledby="sync-error-title" aria-describedby="sync-error-message">
+    <form method="dialog">
+      <h2 id="sync-error-title">Sync failed</h2>
+      <p id="sync-error-message"></p>
+      <button type="submit" class="primary">OK</button>
+    </form>
+  </dialog>
+  <dialog id="settings-dialog" aria-labelledby="settings-title">
+    <header class="settings-header">
+      <h2 id="settings-title">Settings</h2>
+      <button class="secondary" data-settings="close">Done</button>
+    </header>
+    <p class="settings-message review-message" role="status" hidden></p>
+    <div class="settings-body"></div>
+  </dialog>
+  <div id="toast" class="toast" role="status" hidden></div>
+</body>
+</html>

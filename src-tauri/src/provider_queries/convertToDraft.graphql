@@ -1,0 +1,5 @@
+mutation ConvertToDraft($pullRequestId: ID!) {
+  convertPullRequestToDraft(input: { pullRequestId: $pullRequestId }) {
+    pullRequest { id isDraft }
+  }
+}

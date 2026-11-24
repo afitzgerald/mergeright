@@ -1,0 +1,18 @@
+{
+  "app": {
+    "windows": [
+      {
+        "label": "main",
+        "title": "MergeRight",
+        "width": 1280,
+        "height": 820,
+        "minWidth": 660,
+        "minHeight": 480,
+        "titleBarStyle": "Overlay",
+        "hiddenTitle": true,
+        "trafficLightPosition": { "x": 19, "y": 28 },
+        "acceptFirstMouse": true
+      }
+    ]
+  }
+}

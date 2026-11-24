@@ -1,0 +1,349 @@
+mod attachment;
+mod check_log;
+mod demo;
+mod engine;
+mod file_preview;
+mod github;
+mod linear;
+mod model;
+mod platform;
+mod rebuilt_patch;
+mod storage;
+mod triage;
+mod whats_new;
+
+#[cfg(target_os = "macos")]
+mod desktop;
+#[cfg(target_os = "macos")]
+mod desktop_labels;
+#[cfg(target_os = "macos")]
+mod desktop_notifications;
+#[cfg(target_os = "macos")]
+mod desktop_symbols;
+
+use engine::Engine;
+use serde_json::{json, Value};
+use std::sync::{
+    atomic::{AtomicU8, Ordering},
+    Arc,
+};
+use tauri::{Manager, RunEvent, State};
+
+#[cfg(target_os = "ios")]
+static IOS_ENGINE: std::sync::OnceLock<Engine> = std::sync::OnceLock::new();
+
+#[cfg(target_os = "ios")]
+static IOS_ACTIVE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+#[cfg(target_os = "ios")]
+// A cold launch may be for BGAppRefreshTask alone. Only UIKit starts the foreground poll.
+static IOS_SUSPENDED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
+
+#[cfg(target_os = "ios")]
+static IOS_REFRESH_EXPIRATION: std::sync::Mutex<Option<(u64, tokio::sync::oneshot::Sender<()>)>> =
+    std::sync::Mutex::new(None);
+
+#[cfg(target_os = "ios")]
+struct IosLinks {
+    waiting: std::collections::VecDeque<url::Url>,
+    running: bool,
+}
+
+#[cfg(target_os = "ios")]
+static IOS_PENDING_LINKS: std::sync::Mutex<IosLinks> = std::sync::Mutex::new(IosLinks {
+    waiting: std::collections::VecDeque::new(),
+    running: false,
+});
+
+#[cfg(target_os = "ios")]
+fn open_ios_link(url: url::Url) {
+    let Ok(mut waiting) = IOS_PENDING_LINKS.lock() else {
+        return;
+    };
+    waiting.waiting.push_back(url);
+    drain_ios_links(&mut waiting);
+}
+
+#[cfg(target_os = "ios")]
+fn drain_ios_links(queue: &mut IosLinks) {
+    let Some(engine) = IOS_ENGINE.get().cloned() else {
+        return;
+    };
+    if queue.running || queue.waiting.is_empty() {
+        return;
+    }
+    queue.running = true;
+    tauri::async_runtime::spawn(async move {
+        loop {
+            let url = {
+                let Ok(mut queue) = IOS_PENDING_LINKS.lock() else {
+                    return;
+                };
+                let Some(url) = queue.waiting.pop_front() else {
+                    queue.running = false;
+                    return;
+                };
+                url
+            };
+            engine.resolve_link(url).await;
+        }
+    });
+}
+
+#[cfg(target_os = "ios")]
+#[no_mangle]
+pub extern "C" fn mergeright_ios_refresh(generation: u64, complete: extern "C" fn(u64, bool)) {
+    if let Some(engine) = IOS_ENGINE.get().cloned() {
+        let (signal, expires) = tokio::sync::oneshot::channel();
+        let Ok(mut current) = IOS_REFRESH_EXPIRATION.lock() else {
+            complete(generation, false);
+            return;
+        };
+        *current = Some((generation, signal));
+        tauri::async_runtime::spawn(async move {
+            let success = engine.refresh_with_expiration(expires).await.is_ok();
+            if let Ok(mut current) = IOS_REFRESH_EXPIRATION.lock() {
+                if current
+                    .as_ref()
+                    .is_some_and(|(active, _)| *active == generation)
+                {
+                    current.take();
+                }
+            }
+            complete(generation, success);
+        });
+    } else {
+        complete(generation, false);
+    }
+}
+
+#[cfg(target_os = "ios")]
+#[no_mangle]
+pub extern "C" fn mergeright_ios_expire_refresh(generation: u64) {
+    if let Ok(mut current) = IOS_REFRESH_EXPIRATION.lock() {
+        if current
+            .as_ref()
+            .is_some_and(|(active, _)| *active == generation)
+        {
+            if let Some((_, signal)) = current.take() {
+                let _ = signal.send(());
+            }
+        }
+    }
+}
+
+#[cfg(target_os = "ios")]
+#[no_mangle]
+pub extern "C" fn mergeright_ios_became_active() {
+    IOS_ACTIVE.store(true, Ordering::Relaxed);
+    if let Some(engine) = IOS_ENGINE.get() {
+        engine.set_active(true);
+        engine.announce_foreground();
+    }
+}
+
+#[cfg(target_os = "ios")]
+#[no_mangle]
+pub extern "C" fn mergeright_ios_resigned_active() {
+    IOS_ACTIVE.store(false, Ordering::Relaxed);
+    if let Some(engine) = IOS_ENGINE.get() {
+        engine.set_active(false);
+    }
+}
+
+#[cfg(target_os = "ios")]
+#[no_mangle]
+pub extern "C" fn mergeright_ios_set_suspended(suspended: bool) {
+    IOS_SUSPENDED.store(suspended, Ordering::Relaxed);
+    if let Some(engine) = IOS_ENGINE.get() {
+        engine.set_suspended(suspended);
+    }
+}
+
+#[cfg(target_os = "ios")]
+#[no_mangle]
+pub extern "C" fn mergeright_ios_flush(generation: u64, complete: extern "C" fn(u64, bool)) {
+    if let Some(engine) = IOS_ENGINE.get().cloned() {
+        tauri::async_runtime::spawn(async move {
+            engine.flush().await;
+            complete(generation, true);
+        });
+    } else {
+        complete(generation, false);
+    }
+}
+
+#[cfg(target_os = "ios")]
+#[no_mangle]
+pub unsafe extern "C" fn mergeright_ios_link(url: *const std::ffi::c_char) {
+    if url.is_null() {
+        return;
+    }
+    let Ok(raw) = std::ffi::CStr::from_ptr(url).to_str() else {
+        return;
+    };
+    let Ok(url) = url::Url::parse(raw) else {
+        return;
+    };
+    open_ios_link(url);
+}
+
+#[tauri::command]
+async fn mergeright(
+    _window: tauri::WebviewWindow,
+    engine: State<'_, Engine>,
+    action: String,
+    payload: Option<Value>,
+) -> Result<Value, String> {
+    #[cfg(target_os = "macos")]
+    if desktop_labels::is_label_window(_window.label()) {
+        return Err("Use the label window commands here.".into());
+    }
+    engine
+        .dispatch(&action, payload.unwrap_or_else(|| json!({})))
+        .await
+}
+
+#[cfg(target_os = "macos")]
+#[tauri::command]
+async fn open_settings_window(app: tauri::AppHandle) -> Result<(), String> {
+    if let Some(window) = app.get_webview_window("settings") {
+        window.show().map_err(|error| error.to_string())?;
+        return window.set_focus().map_err(|error| error.to_string());
+    }
+    tauri::WebviewWindowBuilder::new(
+        &app,
+        "settings",
+        tauri::WebviewUrl::App("settings-window.html".into()),
+    )
+    .title("Settings")
+    .inner_size(720.0, 550.0)
+    .resizable(false)
+    .minimizable(false)
+    .maximizable(false)
+    .title_bar_style(tauri::TitleBarStyle::Overlay)
+    .hidden_title(true)
+    .center()
+    .build()
+    .map(|_| ())
+    .map_err(|error| error.to_string())
+}
+
+#[cfg(target_os = "macos")]
+#[tauri::command]
+async fn close_settings_window(window: tauri::WebviewWindow) -> Result<(), String> {
+    if window.label() == "settings" {
+        window.close().map_err(|error| error.to_string())?;
+    }
+    Ok(())
+}
+
+#[cfg_attr(mobile, tauri::mobile_entry_point)]
+pub fn run() {
+    let builder = tauri::Builder::default().setup(|app| {
+        let demo = std::env::args_os().any(|arg| arg == "--demo");
+        let path = app.path().app_data_dir()?;
+        let engine = Engine::new(Some(app.handle().clone()), &path, demo);
+        #[cfg(target_os = "ios")]
+        {
+            if let Some(window) = app.get_webview_window("main") {
+                platform::register_main_view(&window);
+            }
+            let _ = IOS_ENGINE.set(engine.clone());
+            engine.set_active(IOS_ACTIVE.load(Ordering::Relaxed));
+            engine.set_suspended(IOS_SUSPENDED.load(Ordering::Relaxed));
+            if let Ok(mut waiting) = IOS_PENDING_LINKS.lock() {
+                drain_ios_links(&mut waiting);
+            }
+        }
+        app.manage(engine.clone());
+        #[cfg(target_os = "macos")]
+        {
+            desktop::init(app, demo)?;
+            // The in-window picker remains available if the auxiliary window cannot open.
+            let _ = desktop_labels::init(app);
+        }
+        engine.start();
+        Ok(())
+    });
+
+    #[cfg(target_os = "macos")]
+    let builder = builder
+        .manage(desktop::PendingLinks::default())
+        .manage(desktop_labels::LabelPanel::default())
+        .on_window_event(|window, event| {
+            desktop_labels::on_window_event(window, event);
+            desktop::on_window_event(window, event);
+        })
+        .on_menu_event(desktop::on_menu_event)
+        .invoke_handler(tauri::generate_handler![
+            mergeright,
+            desktop::desktop_update,
+            desktop::desktop_tray_state,
+            desktop::desktop_tray_action,
+            desktop::desktop_take_links,
+            desktop::desktop_titlebar_double_click,
+            desktop_symbols::desktop_system_symbols,
+            desktop_labels::desktop_label_open,
+            desktop_labels::desktop_label_state,
+            desktop_labels::desktop_label_close,
+            desktop_labels::desktop_label_action,
+            desktop_labels::desktop_label_changed,
+            open_settings_window,
+            close_settings_window
+        ]);
+    #[cfg(target_os = "ios")]
+    let builder = builder.invoke_handler(tauri::generate_handler![
+        mergeright,
+        platform::ios::ios_system_symbols
+    ]);
+    #[cfg(not(any(target_os = "macos", target_os = "ios")))]
+    let builder = builder.invoke_handler(tauri::generate_handler![mergeright]);
+
+    const IDLE: u8 = 0;
+    const FLUSHING: u8 = 1;
+    const READY: u8 = 2;
+    let exiting = Arc::new(AtomicU8::new(IDLE));
+    let app = builder
+        .build(tauri::generate_context!())
+        .expect("could not start MergeRight");
+    #[cfg(target_os = "ios")]
+    {
+        extern "C" {
+            fn mergeright_ios_install_scene_links();
+        }
+        // Tao registers its scene delegate during build, before UIKit starts.
+        unsafe { mergeright_ios_install_scene_links() };
+    }
+    app.run(move |app, event| {
+        if let RunEvent::ExitRequested { api, .. } = &event {
+            if exiting.load(Ordering::Acquire) != READY {
+                if let Some(engine) = app.try_state::<Engine>().map(|state| state.inner().clone()) {
+                    api.prevent_exit();
+                    if exiting
+                        .compare_exchange(IDLE, FLUSHING, Ordering::AcqRel, Ordering::Acquire)
+                        .is_ok()
+                    {
+                        let app = app.clone();
+                        let exiting = exiting.clone();
+                        tauri::async_runtime::spawn(async move {
+                            engine.stop_checks_watch();
+                            engine.flush().await;
+                            exiting.store(READY, Ordering::Release);
+                            app.exit(0);
+                        });
+                    }
+                }
+            }
+            return;
+        }
+        #[cfg(target_os = "macos")]
+        desktop::on_run_event(app, event);
+        #[cfg(target_os = "ios")]
+        if let RunEvent::Opened { urls, .. } = event {
+            for url in urls {
+                open_ios_link(url);
+            }
+        }
+    });
+}

@@ -1,0 +1,1764 @@
+use crate::model::{Account, Mergeability, Preferences, PullRequest};
+use serde_json::{json, Value};
+use std::collections::{BTreeMap, HashMap, HashSet};
+
+pub const BUCKETS: [(&str, &str); 5] = [
+    ("needsMyReview", "Needs my review"),
+    ("mine", "My pull requests"),
+    ("watching", "Watching"),
+    ("following", "Following"),
+    ("drafts", "Drafts"),
+];
+pub const TIERS: [&str; 10] = [
+    "Ready to merge",
+    "Merge conflicts",
+    "Checks failing",
+    "Re-review requested",
+    "Unresolved comments",
+    "Needs a reviewer",
+    "Review overdue",
+    "Overdue",
+    "Awaiting review",
+    "Everything else",
+];
+pub const FILTERS: [(&str, &str, &str); 4] = [
+    ("builtin.failing", "Failing CI", "is:failing"),
+    ("builtin.ready", "Approved & ready", "is:approved"),
+    ("builtin.stale", "Stale > 3 days", "is:stale"),
+    ("builtin.blocked", "Blocked on me", "is:blocked"),
+];
+
+#[derive(Clone)]
+pub struct Rank<'a> {
+    pub pr: &'a PullRequest,
+    pub bucket: &'static str,
+    pub tier: usize,
+    pub reason: String,
+    explanation: Vec<String>,
+    pub urgency: Option<&'a str>,
+    pub stack: Vec<&'a PullRequest>,
+    pub stack_position: usize,
+    pub ready: bool,
+    /// No merge blocker and not stacked on an open base, for any row. `ready` is the Mine
+    /// tier's narrower version of it.
+    looks_ready: bool,
+    /// Mine-tier rows parked in the section they are heading for.
+    awaiting_checks: bool,
+    re_review_pending: bool,
+    waiting: i64,
+    mine: bool,
+    demoted: bool,
+}
+
+impl Rank<'_> {
+    pub fn waiting_on_viewer(&self) -> bool {
+        self.bucket == "needsMyReview" && self.tier < 9 && !self.pr.draft
+    }
+
+    /// What one of your own rows is waiting on, only in Mine.
+    fn in_transit(&self) -> Value {
+        if self.bucket != "mine" {
+            return Value::Null;
+        }
+        if self.tier == 0 && self.awaiting_checks {
+            json!({"kind": "checks"})
+        } else if self.re_review_pending {
+            json!({"kind": "reReview", "who": self.pr.rereviewer})
+        } else {
+            Value::Null
+        }
+    }
+
+    /// Per account, so a PR opened by your other
+    /// signed-in account is still yours to review. `pr.mine` is that account's
+    /// `viewerDidAuthor`; `self.mine` (any of your accounts) is only for bucketing.
+    fn viewer_can_review(&self) -> bool {
+        open(self.pr) && !self.pr.draft && !self.pr.mine
+    }
+
+    fn phone_primary(&self) -> &'static str {
+        let pr = self.pr;
+        if self.viewer_can_review() {
+            if self.bucket != "needsMyReview" {
+                return "comment";
+            }
+            return if is_red(&pr.checks) || pr.conflicted {
+                "whyItFailed"
+            } else {
+                "approve"
+            };
+        }
+        if self.looks_ready {
+            return "merge";
+        }
+        if is_red(&pr.checks) {
+            return "whyItFailed";
+        }
+        if pr.mine && merge_blockers(pr).first() == Some(&Blocker::NeedsApproval) {
+            "askForReview"
+        } else {
+            "comment"
+        }
+    }
+
+    pub fn to_json(&self) -> Value {
+        let pr = self.pr;
+        json!({
+            "id":pr.id,"title":pr.title,"url":pr.url,"repo":pr.repo,"owner":pr.owner,
+            "number":pr.number,"author":pr.author,"authorDisplayName":pr.author_display_name,
+            "authorAvatarUrl":pr.author_avatar_url,"updated":pr.updated,"checks":pr.checks,
+            "state":pr.state,"reviewDecision":pr.review_decision,"hasApprovedReview":pr.has_approved_review,"unresolvedThreads":pr.unresolved_threads,
+            "conflicted":pr.conflicted,"draft":pr.draft,"labels":pr.labels,"mine":self.mine,
+            "additions":pr.additions,"deletions":pr.deletions,"updatedSha":pr.updated_sha,"headRef":pr.head_ref,"baseRef":pr.base_ref,
+            "bucket": self.bucket,"tier": self.tier,"reason": self.reason,"rankExplanation": self.explanation,
+            "urgency": self.urgency,"ready": self.ready,"looksReadyToMerge": self.looks_ready,"inTransit": self.in_transit(),
+            "viewerCanReview": self.viewer_can_review(),"viewerDidAuthor": pr.mine,
+            "lastActivityAt": pr.last_activity_at.unwrap_or(pr.updated),"phonePrimary":self.phone_primary(),
+            "mergeStatus": merge_status(pr),
+            "stack": (self.stack.len() > 1).then_some(self.stack.len()),
+            "stackPosition": (self.stack.len() > 1).then_some(self.stack_position + 1),
+        })
+    }
+}
+
+fn contains(items: &[String], needle: &str) -> bool {
+    let needle = needle.to_lowercase();
+    items.iter().any(|value| value.to_lowercase() == needle)
+}
+
+pub(crate) fn is_red(checks: &str) -> bool {
+    matches!(checks, "failure" | "failed" | "error")
+}
+
+fn is_pending(checks: &str) -> bool {
+    matches!(checks, "pending" | "queued" | "in_progress" | "expected")
+}
+
+pub fn approved(pr: &PullRequest) -> bool {
+    pr.review_decision.eq_ignore_ascii_case("approved")
+}
+
+fn open(pr: &PullRequest) -> bool {
+    pr.state.is_empty() || pr.state == "open"
+}
+
+fn needs_approval(pr: &PullRequest) -> bool {
+    pr.review_decision == "review_required"
+        || (matches!(pr.review_decision.as_str(), "" | "none")
+            && pr.approvals_required != Some(false))
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Blocker {
+    Finished,
+    Draft,
+    Conflicts,
+    ChecksFailing,
+    ChangesRequested,
+    NeedsApproval,
+    UnresolvedThreads,
+    ChecksRunning,
+    Behind,
+    Rules,
+    Computing,
+}
+
+impl Blocker {
+    fn reason(self, pr: &PullRequest) -> String {
+        match self {
+            Self::Finished => return format!("Already {}", pr.state),
+            Self::Draft => "Still a draft — mark it ready for review first",
+            Self::Conflicts => "Conflicts to resolve",
+            Self::ChecksFailing => "Checks are failing",
+            Self::ChangesRequested => "Changes requested",
+            Self::NeedsApproval => "Needs an approving review",
+            Self::UnresolvedThreads => {
+                let noun = if pr.unresolved_threads == 1 {
+                    "thread"
+                } else {
+                    "threads"
+                };
+                return format!("{} unresolved {noun}", pr.unresolved_threads);
+            }
+            Self::ChecksRunning => "Checks still running",
+            Self::Behind => return format!("Behind {} — update the branch first", pr.base_ref),
+            Self::Rules => "Branch rules are not satisfied yet",
+            Self::Computing => "GitHub is still checking mergeability",
+        }
+        .into()
+    }
+
+    fn is_final(self) -> bool {
+        matches!(self, Self::Finished | Self::Draft | Self::Conflicts)
+    }
+}
+
+fn merge_blockers(pr: &PullRequest) -> Vec<Blocker> {
+    if !open(pr) {
+        return vec![Blocker::Finished];
+    }
+    let mut blockers = Vec::new();
+    for (blocked, reason) in [
+        (pr.draft, Blocker::Draft),
+        (pr.conflicted, Blocker::Conflicts),
+        (is_red(&pr.checks), Blocker::ChecksFailing),
+        (
+            pr.review_decision == "changes_requested",
+            Blocker::ChangesRequested,
+        ),
+        (needs_approval(pr), Blocker::NeedsApproval),
+        (
+            pr.unresolved_threads > 0 && pr.requires_resolving_threads == Some(true),
+            Blocker::UnresolvedThreads,
+        ),
+        (is_pending(&pr.checks), Blocker::ChecksRunning),
+        (
+            pr.mergeability == Some(Mergeability::Behind),
+            Blocker::Behind,
+        ),
+    ] {
+        if blocked {
+            blockers.push(reason);
+        }
+    }
+    if blockers.is_empty() {
+        if pr.mergeability == Some(Mergeability::Blocked) {
+            blockers.push(Blocker::Rules);
+        } else if !pr.mergeable {
+            blockers.push(Blocker::Computing);
+        }
+    }
+    blockers
+}
+
+fn requires_bypass(pr: &PullRequest, blockers: &[Blocker]) -> bool {
+    pr.viewer_can_bypass != Some(false)
+        && !blockers.is_empty()
+        && blockers
+            .iter()
+            .all(|blocker| !blocker.is_final() && *blocker != Blocker::Computing)
+}
+
+pub(crate) fn merge_status(pr: &PullRequest) -> Value {
+    let blockers = merge_blockers(pr);
+    json!({
+        "reasons": blockers.iter().map(|blocker| blocker.reason(pr)).collect::<Vec<_>>(),
+        "final": blockers.first().is_some_and(|blocker| blocker.is_final()),
+        "computing": blockers.first() == Some(&Blocker::Computing),
+        "needsApproval": blockers.contains(&Blocker::NeedsApproval),
+        "showInVerdict": blockers.iter().any(|blocker| matches!(blocker, Blocker::Behind | Blocker::Rules | Blocker::Computing)),
+        "verdictIcon": match blockers.first() {
+            None => "merge",
+            Some(Blocker::Conflicts) => "conflict",
+            Some(Blocker::Draft | Blocker::Finished) => "pencil",
+            Some(Blocker::Behind) => "downCircle",
+            Some(Blocker::Computing) => "circle",
+            Some(_) => "lock",
+        },
+        "requiresBypass": requires_bypass(pr, &blockers),
+    })
+}
+
+pub(crate) fn check_merge(pr: &PullRequest, confirmed: &Value) -> Result<(), String> {
+    let blockers = merge_blockers(pr);
+    if let Some(&blocker) = blockers.first() {
+        if blocker.is_final() || blocker == Blocker::Computing {
+            return Err(blocker.reason(pr));
+        }
+        if requires_bypass(pr, &blockers) {
+            let reasons = blockers
+                .iter()
+                .map(|blocker| blocker.reason(pr))
+                .collect::<Vec<_>>();
+            if *confirmed != json!(reasons) {
+                return Err(format!(
+                    "{} — confirm bypassing the rules before merging",
+                    blocker.reason(pr)
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
+pub(crate) fn is_computing(pr: &PullRequest) -> bool {
+    merge_blockers(pr).first() == Some(&Blocker::Computing)
+}
+
+pub fn is_ready(pr: &PullRequest) -> bool {
+    merge_blockers(pr).is_empty()
+}
+
+fn obligation(pr: &PullRequest) -> bool {
+    pr.requested || pr.rerequested || pr.review_pending
+}
+
+pub fn normalized_repository_pattern(raw: &str) -> Option<String> {
+    let input = raw.trim().to_lowercase();
+    let from_url = input.split_once("://");
+    let name = match from_url {
+        Some((_, address)) => address.trim_start_matches('/').split_once('/')?.1,
+        None => &input,
+    };
+    let mut parts = name.split('/').filter(|segment| !segment.is_empty());
+    let (owner, repo) = (parts.next()?, parts.next()?);
+    let valid = |part: &str| {
+        part.chars()
+            .all(|ch| ch.is_alphanumeric() || "-_.".contains(ch))
+    };
+    if !valid(owner)
+        || (repo != "*" && !valid(repo))
+        || (from_url.is_none() && parts.next().is_some())
+    {
+        return None;
+    }
+    Some(format!("{owner}/{repo}"))
+}
+
+fn repository_matches(repo: &str, pattern: &str) -> bool {
+    let repo = repo.to_lowercase();
+    let pattern = pattern.to_lowercase();
+    if pattern.ends_with("/*") {
+        repo.starts_with(&pattern[..pattern.len() - 1])
+    } else {
+        repo == pattern
+    }
+}
+
+fn muted(pr: &PullRequest, prefs: &Preferences, viewers: &HashSet<String>) -> bool {
+    if pr.requested || pr.rerequested {
+        return false;
+    }
+    let login = pr.author.to_lowercase();
+    let mine = pr.mine || viewers.contains(&login);
+    let followed = prefs
+        .followed_repos
+        .iter()
+        .any(|pattern| repository_matches(&pr.repo, pattern));
+    let bot = pr.bot
+        || login.ends_with("[bot]")
+        || matches!(
+            login.as_str(),
+            "dependabot"
+                | "dependabot-preview"
+                | "renovate"
+                | "renovate-bot"
+                | "github-actions"
+                | "snyk-bot"
+                | "codecov"
+                | "imgbot"
+                | "allcontributors"
+        );
+    (pr.followed && !followed)
+        || prefs
+            .muted_repos
+            .iter()
+            .any(|pattern| repository_matches(&pr.repo, pattern))
+        || contains(&prefs.muted_authors, &pr.author)
+        || pr
+            .labels
+            .iter()
+            .any(|label| contains(&prefs.muted_labels, &label.name))
+        || (prefs.hide_bot_authors && bot)
+        || (prefs.hide_drafts && pr.draft && !mine)
+        || (!prefs.watched_repos.is_empty()
+            && !followed
+            && !mine
+            && !pr
+                .involved_logins
+                .iter()
+                .any(|login| viewers.contains(&login.to_lowercase()))
+            && !prefs
+                .watched_repos
+                .iter()
+                .any(|pattern| repository_matches(&pr.repo, pattern)))
+}
+
+pub(crate) fn stacks<'a>(prs: &[&'a PullRequest]) -> HashMap<&'a str, Vec<&'a PullRequest>> {
+    let mut heads = BTreeMap::new();
+    for pr in prs
+        .iter()
+        .copied()
+        .filter(|pr| open(pr) && !pr.head_ref.is_empty())
+    {
+        heads
+            .entry((&pr.account_id, &pr.repo, &pr.head_ref))
+            .and_modify(|old: &mut &PullRequest| {
+                if (pr.created, &pr.id) > (old.created, &old.id) {
+                    *old = pr;
+                }
+            })
+            .or_insert(pr);
+    }
+    let mut parents = HashMap::new();
+    let mut has_child = HashSet::new();
+    for &pr in heads.values() {
+        if let Some(&parent) = heads.get(&(&pr.account_id, &pr.repo, &pr.base_ref)) {
+            parents.insert(pr.id.as_str(), parent);
+            has_child.insert(parent.id.as_str());
+        }
+    }
+    let mut result = HashMap::<&str, Vec<&PullRequest>>::new();
+    for &leaf in heads
+        .values()
+        .filter(|pr| !has_child.contains(pr.id.as_str()))
+    {
+        let mut path = vec![leaf];
+        let mut seen = HashSet::from([leaf.id.as_str()]);
+        let mut cursor = leaf;
+        while let Some(&parent) = parents.get(cursor.id.as_str()) {
+            if !seen.insert(parent.id.as_str()) {
+                break;
+            }
+            path.push(parent);
+            cursor = parent;
+        }
+        if path.len() == 1 || parents.contains_key(cursor.id.as_str()) {
+            continue;
+        }
+        path.reverse();
+        for pr in &path {
+            let entry = result.entry(pr.id.as_str()).or_default();
+            if path.len() > entry.len() {
+                entry.clone_from(&path);
+            }
+        }
+    }
+    result
+}
+
+fn explain_bucket(bucket: &str, pr: &PullRequest, bot_settling: bool) -> String {
+    let title = BUCKETS.iter().find(|(id, _)| *id == bucket).unwrap().1;
+    let rationale = match bucket {
+        "needsMyReview" if pr.requested => "your review is requested.",
+        "needsMyReview" if pr.rerequested => "a re-review was requested from you.",
+        "needsMyReview" => "you have a review pending on it.",
+        "mine" => "you opened it.",
+        "drafts" => "it is still a draft.",
+        "watching" if pr.conflicted => "its author has to resolve the conflicts first.",
+        "watching" if is_red(&pr.checks) && (pr.requested || pr.rerequested) => {
+            "its author has to fix the build first."
+        }
+        "watching" if bot_settling => "a review bot is still going back and forth with its author.",
+        "watching" => "no review obligation of yours.",
+        "following" => "it is in a repository you follow, and you are not involved.",
+        _ => unreachable!("rank bucket"),
+    };
+    format!("{title}: {rationale}")
+}
+
+const WAITING_BAND_HOURS: i64 = 4;
+const ORDINARY_PLACEMENT: &str =
+    "Rule 6: reviewed and not stale — nothing is blocked on you right now.";
+
+pub fn rank<'a>(
+    prs: &'a [PullRequest],
+    prefs: &Preferences,
+    accounts: &[Account],
+    now: i64,
+) -> Vec<Rank<'a>> {
+    let viewers = accounts
+        .iter()
+        .filter(|account| account.enabled)
+        .map(|account| account.login.to_lowercase())
+        .collect::<HashSet<_>>();
+    let visible = prs
+        .iter()
+        .filter(|pr| !muted(pr, prefs, &viewers))
+        .collect::<Vec<_>>();
+    let stacks = stacks(&visible);
+    let mut ranked = Vec::new();
+    for pr in visible {
+        let urgency = pr
+            .labels
+            .iter()
+            .find(|label| contains(&prefs.urgent_labels, &label.name))
+            .map(|label| label.name.as_str());
+        let mine = pr.mine || viewers.contains(&pr.author.to_lowercase());
+        let open = open(pr);
+        let bot_settling = open
+            && (pr.bot_settling
+                || pr.bot_reviewed_at.is_some_and(|bot_at| {
+                    pr.head_committed_at.is_some_and(|head_at| {
+                        head_at > bot_at && now.saturating_sub(head_at) < 7200
+                    }) || pr.unresolved_threads > 0 && now.saturating_sub(bot_at) < 7200
+                }));
+        let author_blocked = !mine && (is_red(&pr.checks) || pr.conflicted || bot_settling);
+        let owed = obligation(pr);
+        let bucket = if pr.followed && !owed {
+            "following"
+        } else if pr.draft {
+            "drafts"
+        } else if mine {
+            "mine"
+        } else if owed && (!author_blocked || urgency.is_some()) {
+            "needsMyReview"
+        } else {
+            "watching"
+        };
+        let stack = stacks.get(pr.id.as_str()).cloned().unwrap_or_default();
+        let stack_position = stack
+            .iter()
+            .position(|item| item.id == pr.id)
+            .unwrap_or_default();
+        let blockers = merge_blockers(pr);
+        let looks_ready = stack_position == 0 && blockers.is_empty();
+        let ready = mine && looks_ready;
+        let awaiting_checks = mine
+            && stack_position == 0
+            && blockers == [Blocker::ChecksRunning]
+            && pr.mergeability != Some(Mergeability::Blocked);
+        let activity_age = now
+            .saturating_sub(pr.last_activity_at.unwrap_or(pr.updated))
+            .max(0);
+        let request_at = if pr.review_requested_at > 0 {
+            pr.review_requested_at
+        } else {
+            pr.created
+        };
+        let request_age = now.saturating_sub(request_at).max(0);
+        let viewer_decided = matches!(
+            pr.viewer_review_state.as_str(),
+            "approved" | "changes_requested"
+        );
+        let pushed_since_review = viewer_decided
+            && pr
+                .head_committed_at
+                .zip(pr.viewer_reviewed_at)
+                .is_some_and(|(head, reviewed)| head > reviewed);
+        let awaiting_review = if pr.requested {
+            !viewer_decided
+        } else {
+            !pr.has_decisive_review && !approved(pr) && pr.review_decision != "changes_requested"
+        };
+        let lines = pr.additions.saturating_add(pr.deletions);
+        let whose_review = if pr.requested {
+            "your review"
+        } else {
+            "a first review"
+        };
+        let depri = pr
+            .labels
+            .iter()
+            .find(|label| contains(&prefs.deprioritized_labels, &label.name));
+        let awaiting_whom = if pr.requested {
+            "you have not reviewed it yet"
+        } else {
+            "no decisive review yet"
+        };
+        let ordinary_placement = if pr.draft {
+            "Rule 6: still a draft — nothing is waiting on you yet."
+        } else {
+            ORDINARY_PLACEMENT
+        };
+        let (tier, mut reason, waiting, tier_rule) = if !open {
+            (
+                9,
+                format!(
+                    "Reviewed, last touched {} hours ago · {lines} lines",
+                    hours(activity_age)
+                ),
+                activity_age,
+                ordinary_placement.to_owned(),
+            )
+        } else if ready {
+            (
+                0,
+                format!("Yours, approved and mergeable · {lines} lines"),
+                activity_age,
+                "Rule 0: yours, approved, mergeable and green — nothing left but the merge.".into(),
+            )
+        } else if awaiting_checks {
+            (
+                0,
+                format!("Yours, approved — checks still running · {lines} lines"),
+                activity_age,
+                "Rule 0: yours, approved and mergeable — only its checks are still running.".into(),
+            )
+        } else if mine && !pr.draft && pr.conflicted {
+            (
+                1,
+                format!("Yours, with merge conflicts to resolve · {lines} lines"),
+                activity_age,
+                "Rule 0: yours, and it has merge conflicts only you can resolve.".into(),
+            )
+        } else if mine && !pr.draft && is_red(&pr.checks) {
+            (
+                2,
+                format!("Yours, with failing checks · {lines} lines"),
+                activity_age,
+                "Rule 0: yours, and its checks are failing — nobody else can fix that.".into(),
+            )
+        } else if author_blocked && urgency.is_none() && !pr.draft {
+            let blocker = if pr.conflicted {
+                format!("conflicts for {} to resolve first", pr.author)
+            } else if is_red(&pr.checks) {
+                format!("failing checks for {} to fix first", pr.author)
+            } else {
+                format!(
+                    "a review bot and {} are still going back and forth",
+                    pr.author
+                )
+            };
+            (
+                9,
+                format!("Held back: {blocker} · {lines} lines"),
+                activity_age,
+                ORDINARY_PLACEMENT.into(),
+            )
+        } else if (pr.rerequested || pushed_since_review) && (!author_blocked || urgency.is_some())
+        {
+            let last_verdict = match pr.viewer_review_state.as_str() {
+                "changes_requested" => "requested changes",
+                "approved" => "approved",
+                "" if !pr.last_reviewed_sha.is_empty() => "approved",
+                _ => "review",
+            };
+            let anchor = if pushed_since_review {
+                pr.head_committed_at
+            } else {
+                pr.viewer_reviewed_at
+            };
+            let age = anchor.map_or_else(
+                || {
+                    if pr.viewer_review_state.is_empty() {
+                        request_age
+                    } else {
+                        activity_age
+                    }
+                },
+                |date| now.saturating_sub(date).max(0),
+            );
+            (
+                3,
+                format!(
+                    "Re-review requested {} hours ago after you {last_verdict}",
+                    hours(age)
+                ),
+                age,
+                format!("Rule 1: a re-review is outstanding after your {last_verdict}."),
+            )
+        } else if mine
+            && !pr.draft
+            && (pr.review_decision == "changes_requested" || pr.unresolved_threads > 0)
+        {
+            let feedback = if pr.unresolved_threads > 0 {
+                let noun = if pr.unresolved_threads == 1 {
+                    "thread"
+                } else {
+                    "threads"
+                };
+                let partial = if pr.unresolved_count_is_partial {
+                    "+"
+                } else {
+                    ""
+                };
+                format!("{}{partial} unresolved {noun}", pr.unresolved_threads)
+            } else if pr.awaiting_rereview {
+                format!(
+                    "changes requested — fixed, waiting on {}",
+                    pr.awaiting_reviewer.as_deref().unwrap_or("the reviewer")
+                )
+            } else if pr.changes_addressed {
+                "changes requested — pushed, not asked again".into()
+            } else {
+                "changes requested and nothing pushed since".into()
+            };
+            (
+                4,
+                format!("Yours, with {feedback} · {lines} lines"),
+                activity_age,
+                format!("Rule 2: yours, with {feedback} to answer."),
+            )
+        } else if mine
+            && !pr.draft
+            && pr.reviewer_count == 0
+            && !pr.has_human_review.unwrap_or(pr.review_count > 0)
+            && !approved(pr)
+        {
+            (
+                5,
+                format!("Yours, no reviewer requested · {lines} lines"),
+                request_age,
+                "Rule 2: yours, and nobody has been asked to review it.".into(),
+            )
+        } else if awaiting_review
+            && !pr.draft
+            && request_age as f64 > prefs.first_review_overdue_hours * 3600.0
+        {
+            (
+                6,
+                format!(
+                    "Waiting {} hours for {whose_review}, past the {}h budget · {lines} lines",
+                    hours(request_age),
+                    prefs.first_review_overdue_hours
+                ),
+                request_age,
+                format!(
+                    "Rule 3: {awaiting_whom} and {} hours have passed, over the {}h review budget.",
+                    hours(request_age),
+                    prefs.first_review_overdue_hours
+                ),
+            )
+        } else if !pr.draft && activity_age as f64 > prefs.overdue_hours * 3600.0 {
+            (
+                7,
+                format!(
+                    "No activity for {} hours · {lines} lines",
+                    hours(activity_age)
+                ),
+                activity_age,
+                format!(
+                    "Rule 4: nothing has happened for {} hours, over the {}h staleness budget.",
+                    hours(activity_age),
+                    prefs.overdue_hours
+                ),
+            )
+        } else if awaiting_review && !pr.draft {
+            (
+                8,
+                format!(
+                    "Waiting {} hours for {whose_review} · {lines} lines",
+                    hours(request_age)
+                ),
+                request_age,
+                format!(
+                    "Rule 5: {awaiting_whom}, inside the {}h budget.",
+                    prefs.first_review_overdue_hours
+                ),
+            )
+        } else {
+            let status = if pr.draft { "Draft" } else { "Reviewed" };
+            (
+                9,
+                format!(
+                    "{status}, last touched {} hours ago · {lines} lines",
+                    hours(activity_age)
+                ),
+                activity_age,
+                ordinary_placement.into(),
+            )
+        };
+        let re_review_pending = tier == 4 && pr.awaiting_rereview;
+        let mut explanation = vec![explain_bucket(bucket, pr, !mine && bot_settling), tier_rule];
+        if let Some(label) = urgency {
+            reason.push_str(&format!(" · promoted to the top by the “{label}” label"));
+            explanation.push(format!(
+                "Label “{label}” is marked urgent — promoted above every tier."
+            ));
+        }
+        if let Some(label) = depri {
+            reason.push_str(&format!(" · held back by the “{}” label", label.name));
+            explanation.push(format!(
+                "Label “{}” is deprioritized — sorts last within its tier.",
+                label.name
+            ));
+        } else if pr.draft {
+            reason.push_str(" · draft, held back");
+            explanation.push("Draft — sorts last within its tier.".into());
+        }
+        if pr.bot {
+            explanation.push("Opened by a bot — sorts last within its tier.".into());
+        }
+        if awaiting_checks {
+            explanation.push(
+                "Checks still running — at the bottom of Ready to merge until they finish.".into(),
+            );
+        } else if re_review_pending {
+            explanation.push(
+                "Re-review requested — at the bottom of Unresolved comments until it arrives."
+                    .into(),
+            );
+        }
+        let unit = if waiting == 3600 { "hour" } else { "hours" };
+        explanation.push(format!(
+            "Waiting {} {unit}; within the same {WAITING_BAND_HOURS}-hour waiting band, {lines} lines changed goes ahead of larger PRs.",
+            hours(waiting)
+        ));
+        if stack_position > 0 {
+            let action = if mine { "merge" } else { "review" };
+            reason.push_str(&format!(
+                " · #{} of {} in a stack, {action} its base first",
+                stack_position + 1,
+                stack.len()
+            ));
+            explanation.push(format!(
+                "Position {} of {} in its stack — sorts under the base PR, reviewing it first is wasted work.",
+                stack_position + 1,
+                stack.len(),
+            ));
+        }
+        let demoted = pr.draft
+            || depri.is_some()
+            || pr.bot
+            || author_blocked
+            || awaiting_checks
+            || re_review_pending;
+        ranked.push(Rank {
+            pr,
+            bucket,
+            tier,
+            reason,
+            explanation,
+            urgency,
+            stack,
+            stack_position,
+            ready,
+            looks_ready,
+            awaiting_checks,
+            re_review_pending,
+            waiting,
+            mine,
+            demoted,
+        });
+    }
+    let key = |item: &Rank<'_>| {
+        (
+            item.urgency.is_none(),
+            item.tier,
+            item.demoted,
+            std::cmp::Reverse(item.waiting / (WAITING_BAND_HOURS * 3600)),
+            item.pr.additions.saturating_add(item.pr.deletions),
+            std::cmp::Reverse(item.waiting),
+            item.pr.number,
+        )
+    };
+    let base_keys: HashMap<_, _> = ranked
+        .iter()
+        .map(|item| (item.pr.id.as_str(), key(item)))
+        .collect();
+    ranked.sort_by_key(|item| {
+        let base = item.stack.first().copied().unwrap_or(item.pr);
+        (
+            base_keys[base.id.as_str()],
+            base.id.as_str(),
+            item.stack_position,
+            item.pr.id.as_str(),
+        )
+    });
+    ranked
+}
+
+fn hours(seconds: i64) -> String {
+    let hours = (seconds as f64 / 360.0).round() / 10.0;
+    format!("{hours}")
+}
+
+fn tokens(query: &str) -> Vec<String> {
+    let mut words = Vec::new();
+    let mut word = String::new();
+    let mut quoted = false;
+    for character in query.chars() {
+        if character == '"' {
+            quoted = !quoted;
+        } else if character.is_whitespace() && !quoted {
+            if !word.is_empty() {
+                words.push(std::mem::take(&mut word));
+            }
+        } else {
+            word.push(character);
+        }
+    }
+    if !word.is_empty() {
+        words.push(word);
+    }
+    words
+}
+
+pub struct Query {
+    groups: Vec<QueryGroup>,
+}
+
+struct QueryGroup {
+    field: String,
+    values: Vec<String>,
+    negated: bool,
+}
+
+impl Query {
+    pub fn new(query: &str) -> Self {
+        let mut groups: Vec<QueryGroup> = Vec::new();
+        for word in tokens(query) {
+            let negated = word.starts_with('-') && word.len() > 1;
+            let word = if negated { &word[1..] } else { &word };
+            let (field, value) = word
+                .split_once(':')
+                .filter(|(field, _)| !field.is_empty())
+                .unwrap_or(("", word));
+            if value.is_empty() {
+                continue;
+            }
+            let field = field.to_lowercase();
+            let value = value.to_lowercase();
+            if !field.is_empty() && field != "is" {
+                if let Some(group) = groups
+                    .iter_mut()
+                    .find(|group| group.field == field && group.negated == negated)
+                {
+                    group.values.push(value);
+                    continue;
+                }
+            }
+            groups.push(QueryGroup {
+                field,
+                values: vec![value],
+                negated,
+            });
+        }
+        Self { groups }
+    }
+
+    pub fn admits(&self, row: &Rank<'_>, now: i64) -> bool {
+        let pr = row.pr;
+        let matches = |field: &str, value: &str| match field {
+            "repo" => {
+                repository_matches(&pr.repo, value)
+                    || pr
+                        .repo
+                        .rsplit('/')
+                        .next()
+                        .is_some_and(|repo| repo.to_lowercase() == value)
+            }
+            "org" => pr.owner.to_lowercase() == value,
+            "author" => pr.author.to_lowercase() == value,
+            "label" => pr
+                .labels
+                .iter()
+                .any(|label| label.name.to_lowercase() == value),
+            "is" => match value {
+                "draft" => pr.draft,
+                "approved" => approved(pr),
+                "failing" => is_red(&pr.checks),
+                "blocked" => pr.requested || pr.rerequested,
+                "mine" => pr.mine,
+                "stale" => {
+                    now.saturating_sub(pr.last_activity_at.unwrap_or(pr.updated)) > 3 * 86400
+                }
+                "conflicted" => pr.conflicted,
+                _ => false,
+            },
+            _ => {
+                pr.title.to_lowercase().contains(value)
+                    || pr.repo.to_lowercase().contains(value)
+                    || pr.author.to_lowercase().contains(value)
+                    || format!("#{}", pr.number).contains(value)
+                    || pr
+                        .labels
+                        .iter()
+                        .any(|label| label.name.to_lowercase().contains(value))
+            }
+        };
+
+        self.groups.iter().all(|group| {
+            group
+                .values
+                .iter()
+                .any(|value| matches(&group.field, value))
+                != group.negated
+        })
+    }
+}
+
+fn scoped_owner(scope: &str) -> Option<(&str, &str)> {
+    scope
+        .split_once(':')
+        .filter(|(kind, owner)| matches!(*kind, "only" | "hide") && !owner.is_empty())
+}
+
+pub fn owner_admits(pr: &PullRequest, scope: &str) -> bool {
+    match scoped_owner(scope) {
+        Some((kind, owner)) => {
+            (pr.owner.to_lowercase() == owner.to_lowercase()) == (kind == "only")
+        }
+        None => true,
+    }
+}
+
+pub fn owner_options<'a>(rows: &[Rank<'a>], scope: &'a str) -> Vec<&'a str> {
+    let mut owners = BTreeMap::new();
+    if let Some((_, owner)) = scoped_owner(scope) {
+        owners.insert(owner.to_lowercase(), owner);
+    }
+    for row in rows {
+        owners
+            .entry(row.pr.owner.to_lowercase())
+            .or_insert(row.pr.owner.as_str());
+    }
+    owners.into_values().collect()
+}
+
+pub fn toggle_filter(query: &str, id: &str) -> String {
+    let Some((_, _, term)) = FILTERS.iter().find(|(key, _, _)| *key == id) else {
+        return query.to_owned();
+    };
+    let mut words = query.split_whitespace().collect::<Vec<_>>();
+    if words.contains(term) {
+        words.retain(|word| word != term);
+    } else {
+        words.push(term);
+    }
+    words.join(" ")
+}
+
+pub fn sections<'a>(rows: impl Iterator<Item = &'a Rank<'a>>) -> Value {
+    let mut grouped = BTreeMap::<i8, Vec<Value>>::new();
+    let mut seen = HashSet::new();
+    for item in rows {
+        if seen.insert(&item.pr.id) {
+            let section = if item.urgency.is_some() {
+                -1
+            } else {
+                item.tier as i8
+            };
+            grouped.entry(section).or_default().push(item.to_json());
+        }
+    }
+    json!(grouped
+        .into_iter()
+        .map(|(section, rows)| {
+            let (id, title) = if section < 0 {
+                ("urgent".to_owned(), "Urgent")
+            } else {
+                (section.to_string(), TIERS[section as usize])
+            };
+            json!({ "id": id, "title": title, "rows": rows })
+        })
+        .collect::<Vec<_>>())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{
+        demo,
+        model::{now, Label},
+    };
+
+    #[test]
+    fn rank_explanations_match_placement_fixtures() {
+        let now = 24 * 3600;
+        let sample = |number: u32, age: i64| PullRequest {
+            id: number.to_string(),
+            number,
+            account_id: "example".into(),
+            repo: "example/project".into(),
+            author: "author".into(),
+            state: "open".into(),
+            created: now - age * 3600,
+            updated: now - age * 3600,
+            base_ref: "main".into(),
+            head_ref: format!("feature{number}"),
+            additions: 15,
+            deletions: 5,
+            checks: "success".into(),
+            mergeable: true,
+            ..Default::default()
+        };
+        let cases = [
+            PullRequest {
+                requested: true,
+                checks: "failure".into(),
+                ..sample(1, 2)
+            },
+            PullRequest {
+                requested: true,
+                bot: true,
+                labels: ["urgent", "later"]
+                    .map(|name| Label {
+                        name: name.into(),
+                        color: "ff0000".into(),
+                    })
+                    .into(),
+                checks: "failure".into(),
+                base_ref: "feature1".into(),
+                ..sample(2, 5)
+            },
+            PullRequest {
+                mine: true,
+                author: "viewer".into(),
+                checks: "pending".into(),
+                review_decision: "approved".into(),
+                ..sample(3, 2)
+            },
+            PullRequest {
+                draft: true,
+                ..sample(4, 2)
+            },
+            PullRequest {
+                followed: true,
+                ..sample(5, 2)
+            },
+        ];
+        let preferences = Preferences {
+            urgent_labels: vec!["urgent".into()],
+            deprioritized_labels: vec!["later".into()],
+            followed_repos: vec!["example/project".into()],
+            hide_drafts: false,
+            ..Default::default()
+        };
+        let reference: BTreeMap<String, Vec<String>> =
+            serde_json::from_str(include_str!("../../tests/fixtures/rank-explanation.json"))
+                .unwrap();
+        let rows = rank(&cases, &preferences, &[], now);
+        assert_eq!(rows.len(), reference.len());
+        for row in rows {
+            let expected = reference[&row.pr.id]
+                .iter()
+                .map(|line| {
+                    // The fixture prose says half-day; the waiting band is four hours.
+                    line.replace("same half-day", "same 4-hour waiting band")
+                })
+                .collect::<Vec<_>>();
+            assert_eq!(
+                row.to_json()["rankExplanation"],
+                json!(expected),
+                "PR {}",
+                row.pr.id
+            );
+        }
+    }
+
+    #[test]
+    fn author_blocked_reviews_move_to_watching_unless_urgent() {
+        let now = 20_000;
+        let requested = PullRequest {
+            id: "asked".into(),
+            state: "open".into(),
+            requested: true,
+            checks: "success".into(),
+            created: now - 3 * 3600,
+            ..PullRequest::default()
+        };
+        let prefs = Preferences::default();
+        for (mut pr, reason) in [
+            (
+                PullRequest {
+                    checks: "failure".into(),
+                    ..requested.clone()
+                },
+                "failing checks",
+            ),
+            (
+                PullRequest {
+                    conflicted: true,
+                    ..requested.clone()
+                },
+                "conflicts",
+            ),
+            (
+                PullRequest {
+                    head_committed_at: Some(now - 30),
+                    bot_reviewed_at: Some(now - 3600),
+                    ..requested.clone()
+                },
+                "a review bot",
+            ),
+        ] {
+            let held = rank(std::slice::from_ref(&pr), &prefs, &[], now);
+            assert_eq!((held[0].bucket, held[0].tier), ("watching", 9));
+            assert!(held[0].reason.contains(reason), "{}", held[0].reason);
+            pr.labels.push(Label {
+                name: "security".into(),
+                ..Label::default()
+            });
+            let urgent = rank(std::slice::from_ref(&pr), &prefs, &[], now);
+            assert_eq!(urgent[0].bucket, "needsMyReview");
+            let groups = sections(urgent.iter());
+            assert_eq!(groups[0]["title"], "Urgent");
+            assert_eq!(groups[0]["rows"][0]["tier"], 8);
+        }
+    }
+
+    #[test]
+    fn four_hour_waiting_bands_sort_small_first_and_thresholds_use_exact_clocks() {
+        let now = 24 * 3600;
+        let make = |number: u32, age: i64, lines: u32| PullRequest {
+            id: format!("a#{number}"),
+            number,
+            state: "open".into(),
+            requested: true,
+            review_decision: "review_required".into(),
+            created: now - age,
+            updated: now - age,
+            additions: lines,
+            ..PullRequest::default()
+        };
+        let prs = [
+            make(101, 11 * 3600, 900),
+            make(102, 20 * 3600, 900),
+            make(100, 10 * 3600, 20),
+        ];
+        let prefs = Preferences::default();
+        let rows = rank(&prs, &prefs, &[], now);
+        assert_eq!(
+            rows.iter().map(|row| row.pr.number).collect::<Vec<_>>(),
+            [102, 100, 101]
+        );
+        assert!(rows.iter().all(|row| row.tier == 6));
+
+        let boundary = [make(1, 4 * 3600, 20), make(2, 4 * 3600 + 1, 20)];
+        let rows = rank(&boundary, &prefs, &[], now);
+        assert_eq!(
+            rows.iter()
+                .map(|row| (row.pr.number, row.tier))
+                .collect::<Vec<_>>(),
+            [(2, 6), (1, 8)]
+        );
+        let prefs = Preferences {
+            first_review_overdue_hours: 6.0,
+            ..prefs
+        };
+        assert!(rank(&boundary, &prefs, &[], now)
+            .iter()
+            .all(|row| row.tier == 8));
+    }
+
+    #[test]
+    fn respects_review_obligations_and_stack_merge_order() {
+        let prs = demo::pull_requests();
+        let prefs = Preferences {
+            muted_repos: vec!["acme/*".into()],
+            ..Preferences::default()
+        };
+        let ranked = rank(&prs, &prefs, &[], now());
+        assert!(ranked.iter().any(|row| row.pr.number == 107));
+        assert!(!ranked.iter().any(|row| row.pr.number == 201));
+        let ranked = rank(&prs, &Preferences::default(), &[], now());
+        let parent = ranked.iter().find(|row| row.pr.number == 201).unwrap();
+        let child = ranked.iter().find(|row| row.pr.number == 202).unwrap();
+        assert!(parent.ready);
+        assert_eq!(child.stack_position, 1);
+        assert!(!child.ready);
+    }
+
+    #[test]
+    fn finished_rows_keep_their_bucket_and_forks_use_the_deepest_open_path() {
+        let make = |id: &str, account: &str, base: &str, head: &str| PullRequest {
+            id: id.into(),
+            account_id: account.into(),
+            base_ref: base.into(),
+            head_ref: head.into(),
+            repo: "example/widgets".into(),
+            mine: true,
+            mergeable: true,
+            state: "open".into(),
+            review_decision: "approved".into(),
+            ..PullRequest::default()
+        };
+        let prs = [
+            make("base", "first", "main", "base"),
+            PullRequest {
+                created: -1,
+                ..make("old-duplicate", "first", "main", "base")
+            },
+            make("short", "first", "base", "side"),
+            make("middle", "first", "base", "middle"),
+            make("long", "first", "middle", "long"),
+            PullRequest {
+                state: "merged".into(),
+                ..make("merged", "first", "main", "closed-head")
+            },
+            make("after-closed", "first", "closed-head", "another"),
+            make("other-account", "second", "base", "side"),
+            make("cycle-a", "first", "cycle-b", "cycle-a"),
+            make("cycle-b", "first", "cycle-a", "cycle-b"),
+        ];
+        let rows = rank(&prs, &Preferences::default(), &[], 100);
+        let row = |id| rows.iter().find(|row| row.pr.id == id).unwrap();
+        assert_eq!((row("merged").bucket, row("merged").tier), ("mine", 9));
+        assert_eq!((row("base").stack.len(), row("base").ready), (3, true));
+        assert_eq!(
+            (row("middle").stack_position, row("middle").ready),
+            (1, false)
+        );
+        assert_eq!((row("short").stack.len(), row("short").ready), (2, false));
+        assert_eq!((row("long").stack_position, row("long").ready), (2, false));
+        for id in [
+            "old-duplicate",
+            "cycle-a",
+            "cycle-b",
+            "other-account",
+            "after-closed",
+        ] {
+            assert!(row(id).stack.is_empty(), "{id}");
+        }
+        assert!(row("after-closed").ready);
+        assert!(row("other-account").ready);
+        let ids: Vec<_> = rows.iter().map(|row| row.pr.id.as_str()).collect();
+        assert_eq!(&ids[..4], &["after-closed", "base", "middle", "short"]);
+    }
+
+    #[test]
+    fn merge_readiness_distinguishes_unknown_thread_and_approval_policy() {
+        let mut pr = PullRequest {
+            state: "open".into(),
+            mine: true,
+            mergeable: true,
+            unresolved_threads: 1,
+            review_decision: "approved".into(),
+            ..PullRequest::default()
+        };
+        assert!(is_ready(&pr));
+        pr.requires_resolving_threads = Some(true);
+        assert!(!is_ready(&pr));
+        pr.requires_resolving_threads = Some(false);
+        assert!(is_ready(&pr));
+        pr.review_decision.clear();
+        assert!(!is_ready(&pr));
+        pr.approvals_required = Some(false);
+        assert!(is_ready(&pr));
+        pr.review_decision = "review_required".into();
+        assert!(!is_ready(&pr));
+        pr.approvals_required = Some(true);
+        pr.review_decision = "approved".into();
+        pr.checks = "pending".into();
+        let rows = rank(std::slice::from_ref(&pr), &Preferences::default(), &[], 100);
+        assert_eq!((rows[0].tier, rows[0].ready), (0, false));
+        let groups = sections(rows.iter());
+        assert_eq!(groups[0]["title"], "Ready to merge");
+        assert_eq!(groups[0]["rows"][0]["ready"], false);
+        assert_ne!(groups[0]["rows"][0]["phonePrimary"], "merge");
+    }
+
+    #[test]
+    fn watched_rows_look_ready_to_merge_in_the_status_strip() {
+        let pr = PullRequest {
+            id: "watched".into(),
+            state: "open".into(),
+            mergeable: true,
+            checks: "success".into(),
+            review_decision: "approved".into(),
+            ..PullRequest::default()
+        };
+        let rows = rank(std::slice::from_ref(&pr), &Preferences::default(), &[], 100);
+        let row = &sections(rows.iter())[0]["rows"][0];
+        // Not the viewer's PR: the Mine tier's `ready` stays false, the status strip still merges.
+        assert_eq!((row["ready"].clone(), row["looksReadyToMerge"].clone()), (json!(false), json!(true)));
+
+        let failing = PullRequest { checks: "failure".into(), ..pr };
+        let rows = rank(std::slice::from_ref(&failing), &Preferences::default(), &[], 100);
+        assert_eq!(sections(rows.iter())[0]["rows"][0]["looksReadyToMerge"], false);
+    }
+
+    #[test]
+    fn only_your_rows_show_what_they_are_in_transit_for() {
+        // Ready to merge, only CI left -> clock; anything else running CI -> nothing.
+        let pr = PullRequest {
+            id: "mine".into(),
+            state: "open".into(),
+            mine: true,
+            mergeable: true,
+            checks: "pending".into(),
+            review_decision: "approved".into(),
+            ..PullRequest::default()
+        };
+        let row = |pr: &PullRequest| {
+            let rows = rank(std::slice::from_ref(pr), &Preferences::default(), &[], 100);
+            sections(rows.iter())[0]["rows"][0].clone()
+        };
+        assert_eq!(row(&pr)["inTransit"], json!({"kind": "checks"}));
+        let unapproved = PullRequest { review_decision: "review_required".into(), ..pr.clone() };
+        assert!(row(&unapproved)["inTransit"].is_null());
+        let watched = PullRequest { mine: false, ..pr.clone() };
+        assert!(row(&watched)["inTransit"].is_null());
+        assert_eq!(row(&pr)["lastActivityAt"], json!(pr.updated));
+    }
+
+    #[test]
+    fn a_pr_from_your_other_account_is_still_reviewable() {
+        let pr = PullRequest {
+            id: "other-account".into(),
+            state: "open".into(),
+            author: "second".into(),
+            mine: false,
+            checks: "success".into(),
+            requested: true,
+            ..PullRequest::default()
+        };
+        let accounts = [
+            Account { login: "first".into(), enabled: true, ..Account::default() },
+            Account { login: "second".into(), enabled: true, ..Account::default() },
+        ];
+        let rows = rank(std::slice::from_ref(&pr), &Preferences::default(), &accounts, 100);
+        let row = rows[0].to_json();
+        assert_eq!(row["mine"], true, "bucketed with your own pull requests");
+        assert_eq!(row["viewerCanReview"], true, "viewerCanReview is per account");
+        assert_eq!(row["viewerDidAuthor"], false);
+        assert_ne!(row["phonePrimary"], "askForReview");
+    }
+
+    #[test]
+    fn merge_blockers_are_ordered_and_bypass_must_match_the_current_reasons() {
+        let mut pr = PullRequest {
+            state: "open".into(),
+            checks: "failure".into(),
+            review_decision: "changes_requested".into(),
+            unresolved_threads: 2,
+            requires_resolving_threads: Some(true),
+            mergeability: Some(Mergeability::Behind),
+            base_ref: "main".into(),
+            ..PullRequest::default()
+        };
+        let expected = json!([
+            "Checks are failing",
+            "Changes requested",
+            "2 unresolved threads",
+            "Behind main — update the branch first"
+        ]);
+        assert_eq!(merge_status(&pr)["reasons"], expected);
+        assert_eq!(merge_status(&pr)["showInVerdict"], true);
+        assert_eq!(merge_status(&pr)["verdictIcon"], "lock");
+        assert!(check_merge(&pr, &Value::Null).is_err());
+        assert!(check_merge(&pr, &expected).is_ok());
+        pr.unresolved_threads = 1;
+        assert!(check_merge(&pr, &expected).is_err());
+        pr.viewer_can_bypass = Some(false);
+        assert!(check_merge(&pr, &Value::Null).is_ok());
+        pr.draft = true;
+        assert!(check_merge(&pr, &expected).is_err());
+        pr.state = "merged".into();
+        assert_eq!(merge_status(&pr)["reasons"], json!(["Already merged"]));
+
+        let mut pending = PullRequest {
+            state: "open".into(),
+            mine: true,
+            checks: "pending".into(),
+            review_decision: "approved".into(),
+            mergeability: Some(Mergeability::Blocked),
+            ..PullRequest::default()
+        };
+        let prefs = Preferences::default();
+        assert_ne!(
+            rank(std::slice::from_ref(&pending), &prefs, &[], 100)[0].tier,
+            0
+        );
+        pending.mergeability = None;
+        assert_eq!(
+            rank(std::slice::from_ref(&pending), &prefs, &[], 100)[0].tier,
+            0
+        );
+        pending.checks = "success".into();
+        assert!(is_computing(&pending));
+        assert!(check_merge(&pending, &Value::Null).is_err());
+    }
+
+    #[test]
+    fn bot_settling_expires_at_two_hours_and_new_commits_restore_the_rereview_tier() {
+        let mut pr = PullRequest {
+            id: "asked".into(),
+            requested: true,
+            state: "open".into(),
+            checks: "success".into(),
+            bot_reviewed_at: Some(50),
+            head_committed_at: Some(100),
+            ..PullRequest::default()
+        };
+        let bucket =
+            |pr, now| rank(std::slice::from_ref(pr), &Preferences::default(), &[], now)[0].bucket;
+        assert_eq!(bucket(&pr, 7299), "watching");
+        assert_eq!(bucket(&pr, 7300), "needsMyReview");
+        pr.requested = false;
+        pr.bot_reviewed_at = None;
+        pr.viewer_review_state = "changes_requested".into();
+        pr.viewer_reviewed_at = Some(80);
+        let rows = rank(
+            std::slice::from_ref(&pr),
+            &Preferences::default(),
+            &[],
+            3700,
+        );
+        assert_eq!(rows[0].tier, 3);
+        assert_eq!(
+            rows[0].reason,
+            "Re-review requested 1 hours ago after you requested changes"
+        );
+    }
+
+    #[test]
+    fn combines_query_fields_and_preserves_quoted_terms() {
+        let prs = demo::pull_requests();
+        let at = now();
+        let ranked = rank(&prs, &Preferences::default(), &[], at);
+        let query = Query::new(r#"repo:acme/* author:sam author:ada -is:draft "card numbers""#);
+        let found = ranked
+            .iter()
+            .filter(|row| query.admits(row, at))
+            .map(|row| row.pr.number)
+            .collect::<Vec<_>>();
+        assert_eq!(found, [107]);
+        let query = Query::new("is:stale is:approved");
+        assert_eq!(ranked.iter().filter(|row| query.admits(row, at)).count(), 2);
+    }
+
+    #[test]
+    fn matches_fields_boundaries_and_literal_query_text() {
+        let now = 1_800_000_000;
+        let old = now - 3 * 86_400;
+        let entries = [
+            PullRequest {
+                id: "match".into(),
+                number: 107,
+                title: "Fix login for path\\key".into(),
+                owner: "Acme".into(),
+                repo: "Acme/Widgets".into(),
+                author: "Ada".into(),
+                labels: vec![Label {
+                    name: "Néeds review".into(),
+                    ..Label::default()
+                }],
+                checks: "failure".into(),
+                review_decision: "approved".into(),
+                last_activity_at: Some(old - 1),
+                updated: old - 10,
+                ..PullRequest::default()
+            },
+            PullRequest {
+                id: "boundary".into(),
+                title: "Other change".into(),
+                last_activity_at: Some(old),
+                updated: old - 20,
+                ..PullRequest::default()
+            },
+        ];
+        let rows = rank(&entries, &Preferences::default(), &[], now);
+        let find = |id| rows.iter().find(|row| row.pr.id == id).unwrap();
+        let first = find("match");
+        let edge = find("boundary");
+
+        for token in [
+            "REPO:widgets",
+            "repo:ACME/* org:acme",
+            r#"AuThOr:aDa label:"néeds review""#,
+            r#""fix login"#,
+            r#"path\key"#,
+            "#107",
+            "typo:login typo:other",
+            "repo: -label: -is:draft",
+            "is:approved is:failing is:stale",
+            "-author:sam -author:octocat",
+        ] {
+            assert!(Query::new(token).admits(first, now), "{token}");
+        }
+        for token in [
+            "repo:ac*/wid*",
+            "author:@Ada",
+            "author:a*",
+            "label:néeds*",
+            "is:unknown",
+            "is:approved is:mine",
+            "-label:wip -label:\"néeds review\"",
+            "typo:login unrelated:missing",
+        ] {
+            assert!(!Query::new(token).admits(first, now), "{token}");
+        }
+        assert!(!Query::new("is:stale").admits(edge, now));
+        assert!(Query::new("is:stale").admits(edge, now + 1));
+    }
+
+    #[test]
+    fn scope_and_saved_filters_keep_the_owner_and_preserve_actionable_counts() {
+        let row = |id: &str, owner: &str, title: &str| PullRequest {
+            id: id.into(),
+            owner: owner.into(),
+            repo: format!("{owner}/widgets"),
+            title: title.into(),
+            requested: true,
+            state: "open".into(),
+            ..PullRequest::default()
+        };
+        let prs = [
+            row("a", "Acme", "Fix login"),
+            row("b", "acme", "Fix logout"),
+            row("c", "Other", "Fix login"),
+        ];
+        let rows = rank(&prs, &Preferences::default(), &[], now());
+        let query = toggle_filter(r#""Fix login""#, "builtin.blocked");
+        let two_filters = toggle_filter(&query, "builtin.ready");
+        assert_eq!(toggle_filter(&two_filters, "builtin.ready"), query);
+        assert_eq!(toggle_filter(&query, "builtin.blocked"), r#""Fix login""#);
+        let query = Query::new(&query);
+        let visible_ids = |scope| {
+            rows.iter()
+                .filter(|row| {
+                    row.waiting_on_viewer()
+                        && owner_admits(row.pr, scope)
+                        && query.admits(row, now())
+                })
+                .map(|row| row.pr.id.as_str())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(rows.iter().filter(|row| row.waiting_on_viewer()).count(), 3);
+        assert_eq!(visible_ids("only:ACME"), ["a"]);
+        assert_eq!(visible_ids("hide:acme"), ["c"]);
+        assert_eq!(owner_options(&rows, "only:ACME"), ["ACME", "Other"]);
+        assert_eq!(owner_options(&rows, "hide:Gone"), ["Acme", "Gone", "Other"]);
+    }
+
+    #[test]
+    fn watch_follow_and_mute_precedence_uses_enabled_viewer_involvement() {
+        let make = |id: &str, repo: &str| PullRequest {
+            id: id.into(),
+            repo: repo.into(),
+            author: "person".into(),
+            state: "open".into(),
+            ..PullRequest::default()
+        };
+        let accounts = [
+            Account {
+                login: "ADA".into(),
+                enabled: true,
+                ..Account::default()
+            },
+            Account {
+                login: "sam".into(),
+                enabled: false,
+                ..Account::default()
+            },
+        ];
+        let preferences = Preferences {
+            watched_repos: vec!["watched/*".into()],
+            followed_repos: vec!["followed/*".into(), "muted/old".into()],
+            muted_repos: vec!["muted/*".into()],
+            muted_authors: vec!["botOther".into()],
+            muted_labels: vec!["hidden".into()],
+            hide_bot_authors: true,
+            ..Preferences::default()
+        };
+        let prs = [
+            PullRequest {
+                requested: true,
+                draft: true,
+                bot: true,
+                followed: true,
+                author: "botOther".into(),
+                ..make("protected", "muted/repo")
+            },
+            PullRequest {
+                rerequested: true,
+                labels: vec![Label {
+                    name: "Hidden".into(),
+                    ..Label::default()
+                }],
+                ..make("rereview", "muted/repo")
+            },
+            PullRequest {
+                review_pending: true,
+                ..make("pending", "muted/repo")
+            },
+            PullRequest {
+                author: "Dependabot".into(),
+                mine: true,
+                ..make("own-bot", "watched/repo")
+            },
+            PullRequest {
+                draft: true,
+                author: "ada".into(),
+                ..make("own-draft", "other/repo")
+            },
+            PullRequest {
+                draft: true,
+                ..make("other-draft", "watched/repo")
+            },
+            PullRequest {
+                involved_logins: vec!["ada".into()],
+                ..make("assigned", "other/repo")
+            },
+            PullRequest {
+                involved_logins: vec!["sam".into()],
+                ..make("disabled", "other/repo")
+            },
+            make("watched", "watched/repo"),
+            make("bare", "other/repo"),
+            PullRequest {
+                followed: true,
+                ..make("follow-slice", "followed/repo")
+            },
+            make("follow-involved", "followed/repo"),
+            PullRequest {
+                followed: true,
+                ..make("follow-removed", "gone/repo")
+            },
+            PullRequest {
+                followed: true,
+                ..make("follow-muted", "muted/old")
+            },
+        ];
+        let rows = rank(&prs, &preferences, &accounts, now());
+        let mut ids = rows
+            .iter()
+            .map(|row| row.pr.id.as_str())
+            .collect::<Vec<_>>();
+        ids.sort_unstable();
+        assert_eq!(
+            ids,
+            [
+                "assigned",
+                "follow-involved",
+                "follow-slice",
+                "own-draft",
+                "protected",
+                "rereview",
+                "watched"
+            ]
+        );
+        assert!(!rows
+            .iter()
+            .find(|row| row.pr.id == "own-draft")
+            .is_some_and(|row| Query::new("is:mine").admits(row, now())));
+    }
+
+    #[test]
+    fn canonicalizes_settings_repository_patterns() {
+        let mut prefs = Preferences {
+            muted_repos: vec![
+                " https://github.com/Acme/Widgets/pull/107 ".into(),
+                "acme/widgets".into(),
+                "acme/wid*".into(),
+            ],
+            watched_repos: vec!["ACME/*".into(), "bad".into()],
+            followed_repos: vec![
+                "example/repo/pull".into(),
+                "https://example.test/owner/name/tree/topic".into(),
+            ],
+            ..Preferences::default()
+        };
+        prefs.normalize();
+        assert_eq!(prefs.muted_repos, ["acme/widgets"]);
+        assert_eq!(prefs.watched_repos, ["acme/*"]);
+        assert_eq!(prefs.followed_repos, ["owner/name"]);
+    }
+
+    #[test]
+    fn removes_muted_rows_before_deriving_visible_stacks() {
+        let base = PullRequest {
+            id: "base".into(),
+            repo: "acme/widgets".into(),
+            head_ref: "feature".into(),
+            labels: vec![Label {
+                name: "mute me".into(),
+                ..Label::default()
+            }],
+            ..PullRequest::default()
+        };
+        let top = PullRequest {
+            id: "top".into(),
+            repo: base.repo.clone(),
+            base_ref: base.head_ref.clone(),
+            head_ref: "feature-child".into(),
+            mine: true,
+            mergeable: true,
+            review_decision: "approved".into(),
+            ..PullRequest::default()
+        };
+        let prs = [base, top];
+        let prefs = Preferences {
+            muted_labels: vec!["mute me".into()],
+            ..Preferences::default()
+        };
+        let visible = rank(&prs, &prefs, &[], now());
+        assert_eq!(visible.len(), 1);
+        assert_eq!(visible[0].pr.id, "top");
+        assert!(visible[0].stack.is_empty());
+        assert!(visible[0].ready);
+    }
+}

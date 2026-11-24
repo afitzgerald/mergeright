@@ -1,0 +1,143 @@
+[
+  {
+    "category" : "testFailure",
+    "excerpt" : [
+      "......................F.................................................",
+      "",
+      "Failures:",
+      "",
+      "  1) SessionRefresh keeps one session when two requests race",
+      "     Failure/Error: expect(store.current).to eq(session)",
+      "",
+      "       expected: #<Session id: \"s_8f21\">",
+      "            got: nil",
+      "",
+      "       (compared using ==)",
+      "     # ./spec/session_spec.rb:142:in `block (3 levels) in <top (required)>'",
+      "",
+      "Finished in 48.3 seconds (files took 2.1 seconds to load)",
+      "412 examples, 1 failure",
+      "",
+      "Failed examples:"
+    ],
+    "headline" : "1 test failed · session_spec",
+    "log" : "Run bundle exec rspec\n  bundle exec rspec\n  shell: /usr/bin/bash -e {0}\nRandomized with seed 51234\n........................................................................\n......................F.................................................\n\nFailures:\n\n  1) SessionRefresh keeps one session when two requests race\n     Failure/Error: expect(store.current).to eq(session)\n\n       expected: #<Session id: \"s_8f21\">\n            got: nil\n\n       (compared using ==)\n     # ./spec/session_spec.rb:142:in `block (3 levels) in <top (required)>'\n\nFinished in 48.3 seconds (files took 2.1 seconds to load)\n412 examples, 1 failure\n\nFailed examples:\n\nrspec ./spec/session_spec.rb:138 # SessionRefresh keeps one session when two requests race\nError: Process completed with exit code 1.",
+    "name" : "integration",
+    "stepName" : "bundle exec rspec"
+  },
+  {
+    "category" : "lintError",
+    "excerpt" : [
+      "public/index.html",
+      "  31:5  error  Inline <script> is not permitted under the new policy  no-inline-script",
+      "",
+      "✖ 1 problem (1 error, 0 warnings)",
+      "Error: Process completed with exit code 1."
+    ],
+    "headline" : "Lint error · ✖ 1 problem (1 error, 0 warnings)",
+    "log" : "Run npx csp-lint public/\npublic/index.html\n  31:5  error  Inline <script> is not permitted under the new policy  no-inline-script\n\n✖ 1 problem (1 error, 0 warnings)\nError: Process completed with exit code 1.",
+    "name" : "security-scan",
+    "stepName" : "npx csp-lint public/"
+  },
+  {
+    "category" : "testFailure",
+    "excerpt" : [
+      "\u001b(B2024-01-01T00:00:00.123Z ##[group]Run npm test",
+      "  FAIL src/auth/AuthSpec.test.ts",
+      "  ● AuthSpec › rejects expired tokens",
+      "Tests: 3 failed"
+    ],
+    "headline" : "3 tests failed · AuthSpec",
+    "log" : "\u001b]0;title\u0007\u001b(B\u001b[32m2024-01-01T00:00:00.123Z ##[group]Run npm test\u001b[0m\r\n  FAIL src/auth/AuthSpec.test.ts\r\n  ● AuthSpec › rejects expired tokens\r\nTests: 3 failed\r\n",
+    "name" : "jest"
+  },
+  {
+    "category" : "compileError",
+    "excerpt" : [
+      "##[group]Run cargo build",
+      "error[E0308]: mismatched types",
+      "    --> src/sync/engine.rs:88:17",
+      " ERESOLVE after exit"
+    ],
+    "headline" : "Build error in src/sync/engine.rs:88",
+    "log" : "##[group]Run cargo build\nerror[E0308]: mismatched types\n\t--> src/sync/engine.rs:88:17\n         |\n ERESOLVE after exit",
+    "name" : "build",
+    "stepName" : "cargo build"
+  },
+  {
+    "category" : "typeError",
+    "excerpt" : [
+      "error: outer build failed",
+      "[command]Run mypy src",
+      "module.py:19: error: Custom detail [misc]"
+    ],
+    "headline" : "Type error in module.py:19",
+    "log" : "error: outer build failed\n[command]Run mypy src\nmodule.py:19: error: Custom detail [misc]",
+    "name" : "typing",
+    "stepName" : "mypy src"
+  },
+  {
+    "category" : "dependency",
+    "excerpt" : [
+      "Run npm install",
+      "npm ERR! ERESOLVE could not resolve dependency"
+    ],
+    "headline" : "Dependency install failed · npm ERR! ERESOLVE could not resolve dependency",
+    "log" : "Run npm install\nnpm ERR! ERESOLVE could not resolve dependency",
+    "name" : "packages",
+    "stepName" : "npm install"
+  },
+  {
+    "category" : "timeout",
+    "excerpt" : [
+      "booting",
+      "… x 2",
+      "Error: The action has exceeded the maximum execution time."
+    ],
+    "headline" : "Timed out · Error: The action has exceeded the maximum execution time.",
+    "log" : "Run ./scripts/e2e.sh\nbooting\nbooting\nbooting\n80% Downloading packages\nError: The action has exceeded the maximum execution time.",
+    "name" : "timeout",
+    "stepName" : "./scripts/e2e.sh"
+  },
+  {
+    "category" : "infrastructure",
+    "excerpt" : [
+      "The operation was canceled",
+      "connection reset by peer"
+    ],
+    "headline" : "Runner problem · The operation was canceled",
+    "log" : "The operation was canceled\nconnection reset by peer",
+    "name" : "runner"
+  },
+  {
+    "category" : "unknown",
+    "excerpt" : [
+      "download finished",
+      "custom failure",
+      "… x 2",
+      ""
+    ],
+    "headline" : "unknown failed",
+    "log" : "download finished\n=======#===\nDownloading 1000 files\ncustom failure\ncustom failure\n",
+    "name" : "unknown"
+  },
+  {
+    "category" : "unknown",
+    "excerpt" : [
+
+    ],
+    "headline" : "empty failed — log was empty",
+    "log" : "\u001b[32m \r\n\t\u001b[0m",
+    "name" : "empty"
+  },
+  {
+    "category" : "unknown",
+    "excerpt" : [
+      "500 examples, 0 failures",
+      ""
+    ],
+    "headline" : "green rspec summary failed",
+    "log" : "500 examples, 0 failures\n",
+    "name" : "green rspec summary"
+  }
+]

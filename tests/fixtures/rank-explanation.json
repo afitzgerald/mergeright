@@ -1,0 +1,33 @@
+{
+  "1" : [
+    "Watching: its author has to fix the build first.",
+    "Rule 6: reviewed and not stale — nothing is blocked on you right now.",
+    "Waiting 2 hours; within the same half-day, 20 lines changed goes ahead of larger PRs."
+  ],
+  "2" : [
+    "Needs my review: your review is requested.",
+    "Rule 3: you have not reviewed it yet and 5 hours have passed, over the 4h review budget.",
+    "Label “urgent” is marked urgent — promoted above every tier.",
+    "Label “later” is deprioritized — sorts last within its tier.",
+    "Opened by a bot — sorts last within its tier.",
+    "Waiting 5 hours; within the same half-day, 20 lines changed goes ahead of larger PRs.",
+    "Position 2 of 2 in its stack — sorts under the base PR, reviewing it first is wasted work."
+  ],
+  "3" : [
+    "My pull requests: you opened it.",
+    "Rule 0: yours, approved and mergeable — only its checks are still running.",
+    "Checks still running — at the bottom of Ready to merge until they finish.",
+    "Waiting 2 hours; within the same half-day, 20 lines changed goes ahead of larger PRs."
+  ],
+  "4" : [
+    "Drafts: it is still a draft.",
+    "Rule 6: still a draft — nothing is waiting on you yet.",
+    "Draft — sorts last within its tier.",
+    "Waiting 2 hours; within the same half-day, 20 lines changed goes ahead of larger PRs."
+  ],
+  "5" : [
+    "Following: it is in a repository you follow, and you are not involved.",
+    "Rule 5: no decisive review yet, inside the 4h budget.",
+    "Waiting 2 hours; within the same half-day, 20 lines changed goes ahead of larger PRs."
+  ]
+}

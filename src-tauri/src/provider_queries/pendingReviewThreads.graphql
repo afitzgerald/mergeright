@@ -1,0 +1,21 @@
+query PendingReviewThreads($pullRequestId: ID!, $reviewId: ID!, $after: String) {
+  review: node(id: $reviewId) {
+    ... on PullRequestReview { id state commit { oid } }
+  }
+  pull: node(id: $pullRequestId) {
+    ... on PullRequest {
+      headRefOid
+      baseRefName
+      reviewThreads(first: 100, after: $after) {
+        totalCount
+        nodes {
+          id path line diffSide startLine startDiffSide
+          comments(first: 1) {
+            nodes { body state pullRequestReview { id } }
+          }
+        }
+        pageInfo { hasNextPage endCursor }
+      }
+    }
+  }
+}

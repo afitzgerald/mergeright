@@ -1,0 +1,14 @@
+query($id: String!) { issue(id: $id) {
+  createdAt creator { id name avatarUrl } botActor { name userDisplayName }
+  comments(first: 100) { nodes { id body createdAt editedAt parentId user { name avatarUrl }
+    botActor { name userDisplayName } externalUser { name } } }
+  attachments(first: 50) { nodes { id title url } }
+  history(first: 100) { nodes { id createdAt actor { name avatarUrl } botActor { name userDisplayName }
+    fromState { name } toState { name color type } fromAssignee { name } toAssignee { name }
+    addedLabels { name } removedLabels { name } fromPriority toPriority toTitle
+    fromDueDate toDueDate fromProject { name } toProject { name } fromTeam { name } toTeam { name }
+    attachment { id title url } relationChanges { identifier } } }
+  relations(first: 50) { nodes { type relatedIssue { identifier title url state { color type } } } }
+  inverseRelations(first: 50) { nodes { type issue { identifier title url state { color type } } } }
+} viewer { id name avatarUrl }
+}

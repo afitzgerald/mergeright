@@ -1,0 +1,6 @@
+mutation AddReview($pullRequestId: ID!, $body: String!, $event: PullRequestReviewEvent!,
+                   $commitOID: GitObjectID, $threads: [DraftPullRequestReviewThread!]) {
+  addPullRequestReview(input: {
+    pullRequestId: $pullRequestId, body: $body, event: $event, commitOID: $commitOID, threads: $threads
+  }) { pullRequestReview { id state } }
+}

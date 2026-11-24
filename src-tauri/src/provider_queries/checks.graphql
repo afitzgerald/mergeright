@@ -1,0 +1,28 @@
+query Checks($id: ID!) {
+  node(id: $id) {
+    ... on PullRequest {
+      state
+      commits(last: 1) {
+        nodes {
+          commit {
+            oid committedDate
+            statusCheckRollup {
+              state
+              contexts(first: 100) {
+                totalCount
+                nodes {
+                  __typename
+                  ... on CheckRun {
+                    id name conclusion status detailsUrl startedAt completedAt
+                    checkSuite { workflowRun { workflow { name } } }
+                  }
+                  ... on StatusContext { context state targetUrl createdAt }
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}

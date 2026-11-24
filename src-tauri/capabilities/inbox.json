@@ -1,0 +1,7 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "inbox",
+  "description": "Allows the inbox to listen for native menu and link events.",
+  "windows": ["main", "settings", "tray", "label-panel"],
+  "permissions": ["core:event:allow-listen", "core:event:allow-unlisten"]
+}

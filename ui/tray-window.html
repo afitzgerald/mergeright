@@ -1,0 +1,26 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="color-scheme" content="light dark">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>MergeRight menu bar</title>
+  <link rel="stylesheet" href="app.css">
+  <link rel="stylesheet" href="tray-window.css">
+  <script type="module" src="tray-window.js"></script>
+</head>
+<body class="tray-window">
+  <header>
+    <button type="button" data-action="review" id="waiting">0 PRs waiting</button>
+    <time id="updated"></time>
+    <button type="button" data-action="refresh" title="Refresh now" aria-label="Refresh now"></button>
+  </header>
+  <main aria-label="Pull requests" id="pulls"></main>
+  <footer>
+    <button type="button" data-action="show">Open MergeRight</button>
+    <span role="status" id="tray-error" hidden></span>
+    <button type="button" data-action="settings">Settings…</button>
+    <button type="button" data-action="quit">Quit</button>
+  </footer>
+</body>
+</html>

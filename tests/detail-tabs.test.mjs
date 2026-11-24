@@ -1,0 +1,1448 @@
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import test from "node:test";
+import { createDetail } from "../ui/detail.js";
+
+function detailScreen(platform, firstDetailTab, focused = false, engineOverride, onSelect) {
+  const classes = new Set([platform]);
+  if (focused) classes.add("focus-mode");
+  const classList = {
+    contains: (name) => classes.has(name),
+    toggle: (name, active) => active ? classes.add(name) : classes.delete(name),
+    remove: (name) => classes.delete(name),
+  };
+  globalThis.document = { body: { classList } };
+  const handlers = new Map();
+  let linkedId = "linked";
+  const element = {
+    innerHTML: "", classList, style: { setProperty() {} },
+    querySelector: () => null, addEventListener: (type, handler) => handlers.set(type, handler),
+  };
+  const view = createDetail({
+    element,
+    onSelect,
+    onUpdate: async () => {},
+    engine: engineOverride ?? (async (action, { id }) => action === "cachedDetail" ? null : ({
+      pr: { id, author: "reviewer", title: "Review" },
+      body: "A pull request description",
+      preferences: { firstDetailTab },
+      linear: id === linkedId ? { title: "A linked issue" } : null,
+    })),
+  });
+  const open = async (id, row, route) => {
+    await view.open(id, row, route);
+    return element.innerHTML;
+  };
+  open.html = () => element.innerHTML;
+  open.query = (query) => { element.querySelector = query; };
+  open.queryAll = (query) => { element.querySelectorAll = query; };
+  open.applyChecks = view.applyChecks;
+  open.shortcut = view.shortcut;
+  open.search = view.search;
+  open.phoneRoute = view.phoneRoute;
+  open.setViewerLogins = view.setViewerLogins;
+  open.click = async (detail, value) => {
+    const control = { dataset: { detail, value } };
+    handlers.get("click")({ target: { closest: () => control } });
+    await new Promise(resolve => setImmediate(resolve));
+    return element.innerHTML;
+  };
+  open.dispatch = async (type, event) => {
+    handlers.get(type)(event);
+    await new Promise(resolve => setImmediate(resolve));
+    return element.innerHTML;
+  };
+  open.linkIssue = (id) => { linkedId = id; };
+  return open;
+}
+
+for (const platform of ["desktop", "mobile"]) {
+  test(platform + " opens linked issues and falls back for an unlinked PR", async () => {
+    const open = detailScreen(platform, "ticket");
+    const linked = await open("linked");
+    assert.match(linked, /class="review-block ticket-panel"/);
+    assert.match(linked, /aria-selected="true" data-detail="tab" data-value="ticket"/);
+    assert.ok(linked.indexOf('data-value="ticket"') < linked.indexOf('data-value="conversation"'));
+    const unlinked = await open("unlinked");
+    assert.doesNotMatch(unlinked, /class="review-block ticket-panel"|data-value="ticket"/);
+    assert.match(unlinked, /A pull request description/);
+    if (platform === "desktop") assert.match(unlinked, /class="desktop-comment"/);
+  });
+}
+
+test("Mac file stepping preserves focus and the selected range in the scoped file filter", async () => {
+  const paths = ["keep-a.js", "omit-b.js", "keep-c.js"];
+  const open = detailScreen("desktop", "files", false, async action => action === "detail" ? {
+    pr:{id:"p"}, preferences:{firstDetailTab:"files"},
+    files:paths.map(path=>({path,patch:"@@ -1 +1 @@\n-old\n+new"})),
+  } : null);
+  await open("p");
+  const matches = selector => selector.includes("[data-file-filter]");
+  await open.dispatch("input", {target:{value:"keep", matches}});
+  const calls = [];
+  open.query(selector => selector === "[data-file-filter]" ? {
+    focus:opts=>calls.push(opts), setSelectionRange:(...range)=>calls.push(range),
+  } : null);
+  document.activeElement = {matches, selectionStart:1, selectionEnd:3, selectionDirection:"backward"};
+  await open.shortcut("nextFile");
+  assert.match(open.html(), /data-value="keep-c.js" title="keep-c.js" aria-current="true"/);
+  assert.deepEqual(calls, [{preventScroll:true}, [1,3,"backward"]]);
+});
+
+test("an outdated anchored thread labels a Mac diff row and the iPhone line sheet", async () => {
+  const file = {path:"status.rb", patch:"@@ -1 +1 @@\n-old\n+new"};
+  const createdAt = new Date(Date.now() - 90_000).toISOString();
+  const url = "https://example.test/comment";
+  const fixture = async action => action === "detail" ? {
+    pr:{id:"p"}, preferences:{firstDetailTab:"files"}, files:[file],
+    threads:[{id:"aged", path:file.path, line:1, side:"RIGHT", outdated:true,
+      comments:[{author:"reviewer", body:"On earlier code", createdAt, url}]}],
+  } : null;
+  const mac = detailScreen("desktop", "files", false, fixture);
+  const label = /class="muted">Outdated<\/span>/;
+  const macDiff = await mac("p");
+  assert.match(macDiff, label);
+  const phone = detailScreen("mobile", "files", false, fixture);
+  await phone("p");
+  await phone.click("tab", "files");
+  const diff = await phone.click("file", file.path);
+  assert.doesNotMatch(diff, label);
+  const sheet = await phone.click("inlineForm", "RIGHT:1");
+  assert.match(sheet, /iphone-inline-sheet[\s\S]*class="muted">Outdated<\/span>/);
+  for (const markup of [macDiff, diff, sheet.split('<dialog class="iphone-inline-sheet"')[1]]) {
+    assert.ok(markup.includes(`<time datetime="${createdAt}" title="`));
+    assert.match(markup, /<a href="https:\/\/example\.test\/comment"[^>]*>1m<\/a><\/time>/);
+  }
+});
+
+test("Mac respects a saved Conversation preference and opens Files in focus mode", async () => {
+  assert.match(await detailScreen("desktop", "conversation")("linked"),
+    /aria-selected="true" data-detail="tab" data-value="conversation"/);
+  assert.match(await detailScreen("desktop", "conversation", true)("linked"), /aria-label="Filter path"/);
+});
+
+test("Mac diff bylines and collapsed summaries use display names and fall back to the login", async () => {
+  const path = "authors.js";
+  const fixture = async action => action === "detail" ? {
+    pr: {id:"p"}, preferences: {firstDetailTab:"files"},
+    files: [{path, patch:"@@ -1 +1 @@\n-old\n+new"}],
+    threads: [{id:"authors", path, line:1, side:"RIGHT", resolved:true, comments:[
+      {author:"ada-login", authorName:"A\u0301da-Lovelace", body:"First comment"},
+      {author:"missing_name", authorName:"", body:"Second comment"},
+    ]}],
+  } : null;
+  const mac = await detailScreen("desktop", "files", false, fixture)("p");
+  assert.match(mac, /Resolved — A\u0301da-Lovelace: First comment/);
+  assert.match(mac, /title="A\u0301da-Lovelace" aria-hidden="true">A\u0301L<\/span><strong>A\u0301da-Lovelace<\/strong>/);
+  assert.match(mac, /title="missing_name" aria-hidden="true">MN<\/span><strong>missing_name<\/strong>/);
+
+  const phone = detailScreen("mobile", "files", false, fixture);
+  await phone("p");
+  await phone.click("tab", "files");
+  assert.match(await phone.click("file", path), /Resolved — ada-login: First comment/);
+});
+
+test("Mac opens Stack and walks it bottom-up without replacing the target's usual tab", async () => {
+  const chain = [{id:"bottom", title:"Bottom"}, {id:"middle", title:"Middle"}, {id:"top", title:"Top"}];
+  const fixture = async (action, {id}) => action === "detail" ? {
+    pr: {id, title: id}, preferences: {firstDetailTab:"conversation"},
+    stack: id === "standalone" ? [] : chain,
+  } : null;
+  const selected = [];
+  const open = detailScreen("desktop", "conversation", false, fixture, async id => {
+    selected.push(id);
+    await open(id);
+  });
+  await open("top");
+  await open.shortcut("stack");
+  assert.match(open.html(), /data-detail="walkStack"[^>]*>(<svg[\s\S]*?<\/svg>)?Review whole stack/);
+  assert.equal((open.html().match(/data-detail="openPR"/g) ?? []).length, 3);
+  assert.deepEqual(selected, []);
+
+  await open.shortcut("stack");
+  assert.deepEqual(selected, ["bottom"]);
+  assert.match(open.html(), /aria-selected="true" data-detail="tab" data-value="conversation"/);
+  await open.shortcut("stack");
+  await open.click("walkStack");
+  assert.deepEqual(selected, ["bottom", "middle"]);
+  await open.shortcut("stack");
+  await open.shortcut("stack");
+  assert.deepEqual(selected, ["bottom", "middle", "top"]);
+  await open.click("openPR", "bottom");
+  assert.deepEqual(selected, ["bottom", "middle", "top", "bottom"]);
+
+  await open("standalone");
+  await open.shortcut("stack");
+  assert.doesNotMatch(open.html(), /review-stack|data-detail="walkStack"/);
+
+  const phone = detailScreen("mobile", "conversation", false, fixture,
+    () => assert.fail("Mac-only stack shortcut selected an iPhone pull request"));
+  await phone("top");
+  await phone.shortcut("stack");
+  assert.doesNotMatch(phone.html(), /review-stack|data-detail="walkStack"/);
+});
+
+test("iPhone uses Linear regardless of the Mac preference", async () => {
+  assert.match(await detailScreen("mobile", "files")("linked"), /class="review-block ticket-panel"/);
+});
+
+test("Mac detail shows re-review and prior approval beside the review actions", async () => {
+  const fixture = async (action, { id }) => action === "detail" ? {
+    pr: { id, title: "Review", state: "open", viewerReviewState: id === "fresh" ? "" : "approved",
+      rerequested: id === "asked" },
+    ranked: { tier: id === "new-head" ? 3 : 5 },
+  } : null;
+  const mac = detailScreen("desktop", "conversation", false, fixture);
+  for (const id of ["asked", "new-head"]) {
+    const html = await mac(id);
+    assert.match(html, /class="review-rerequested"[^>]*aria-label="Your re-review was requested"[^]*?class="review-control approve-action approved"/);
+  }
+  assert.doesNotMatch(await mac("fresh"), /review-rerequested|approve-action approved/);
+  const phone = detailScreen("mobile", "conversation", false, fixture);
+  assert.doesNotMatch(await phone("asked"), /review-rerequested|approve-action approved/);
+});
+
+test("iPhone expands quiet status after Files in review, check, and merge order", async () => {
+  const open = detailScreen("mobile", "conversation", false, async (action, {id}) => {
+    if (action !== "detail") return null;
+    return {
+      pr: {id, title: "Review", author: "author", bucket: "needsMyReview", state: "open", viewerCanReview: true,
+        checks: "success", mergeStatus: {reasons: ["Needs an approving review"], needsApproval: true}},
+      reviewers: [{login: "reviewer"}], teamApproval: {approvals: 0, required: 2, team: "developers"},
+      checks: [{state: "success"}, {state: "success"}, {state: "success"}],
+    };
+  });
+  const collapsed = await open("review");
+  assert.match(collapsed, /phone-files-link[\s\S]*Checks 3 passed · Reviews 1 waiting/);
+  assert.doesNotMatch(collapsed, /Needs an approving review|2 developers/);
+  const expanded = await open.click("quiet");
+  assert.match(expanded, /aria-expanded="true"[\s\S]*data-value="reviewers"[\s\S]*0\/2 developers[\s\S]*data-value="checks"[\s\S]*Merge<\/span><small>Needs an approving review/);
+  assert.doesNotMatch(await open.click("quiet"), /Needs an approving review|2 developers/);
+});
+
+test("iPhone detail times out in place and ignores the superseded response after retry", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const requests = [];
+  const open = detailScreen("mobile", "ticket", false, async (action, { id }) => {
+    if (action !== "detail") return null;
+    return new Promise(resolve => requests.push(body => resolve({ pr: { id, title: "Current PR" }, body })));
+  });
+  const initial = open("review", { title: "Current PR" });
+  assert.match(open.html(), /Loading conversation/);
+  t.mock.timers.tick(9_999);
+  assert.doesNotMatch(open.html(), /Could not load/);
+  t.mock.timers.tick(1);
+  assert.match(open.html(), /Could not load[\s\S]*The request did not come back\.[\s\S]*Try again/);
+  assert.match(open.html(), /Current PR/);
+  assert.match(await open.click("reload"), /Loading conversation/);
+  requests[0]("Stale description");
+  await initial;
+  assert.doesNotMatch(open.html(), /Stale description/);
+  requests[1]("Current description");
+  await new Promise(resolve => setImmediate(resolve));
+  assert.match(open.html(), /Current description/);
+  assert.doesNotMatch(open.html(), /Could not load|Loading conversation/);
+});
+
+test("iPhone detail offers retry after a failed request and keeps the PR selected", async () => {
+  let first = true;
+  const open = detailScreen("mobile", "ticket", false, async (action, { id }) => {
+    if (action !== "detail") return null;
+    if (first) {
+      first = false;
+      throw "The account is offline.";
+    }
+    return { pr: { id, title: "Current PR" }, body: "The description is back." };
+  });
+  assert.match(await open("review", { title: "Current PR" }), /Current PR[\s\S]*The account is offline\.[\s\S]*Try again/);
+  assert.match(await open.click("reload"), /The description is back\./);
+});
+
+test("iPhone restores the tab's file route only for the captured PR revision", async () => {
+  let head = "original";
+  const open = detailScreen("mobile", "ticket", false, async (action, {id}) => {
+    if (action !== "detail") return null;
+    return {pr: {id, title: id, updatedSha: head, baseRef: "main"},
+      files: [{path: "file.js", patch: "@@ -0,0 +1 @@\n+const one = 1;"}]};
+  });
+  await open("review");
+  await open.click("tab", "files");
+  await open.click("file", "file.js");
+  const route = open.phoneRoute();
+  await open("mine");
+  assert.match(await open("review", undefined, route), /class="file-heading"/);
+  assert.equal(open.phoneRoute().path, "file.js");
+  await open("mine");
+  head = "updated";
+  assert.doesNotMatch(await open("review", undefined, route), /class="file-heading"/);
+});
+
+test("Mac keeps an unsent thread reply through tab changes and refuses to collapse its file", async () => {
+  const path = "app.js";
+  const open = detailScreen("desktop", "files", false, async (action, {id}) => action === "detail" ? {
+    pr: {id, title: id, author:"person"},
+    files: [{path, patch:"@@ -0,0 +1 @@\n+const example = 1;"}],
+    threads: [{id:"t", path, line:1, side:"RIGHT", comments:[{body:"Please explain this."}]}],
+    preferences: {firstDetailTab:"files"},
+  } : null);
+  await open("p");
+  const diff = await open.click("file", path);
+  assert.match(diff, /class="diff-thread-reply"[\s\S]*?placeholder="Reply…"[\s\S]*?disabled>Reply/);
+  const submit = {disabled:true};
+  await open.dispatch("input", {target: {
+    matches: selector => selector === "[data-write=reply] textarea",
+    value:"Pending explanation", form:{
+      dataset:{thread:"t"},
+      matches: selector => selector === ".diff-thread-reply",
+      querySelector: () => submit,
+    },
+  }});
+  assert.equal(submit.disabled, false);
+  assert.match(await open.click("foldFile"), /class="diff-row added/);
+  await open.click("tab", "conversation");
+  assert.match(await open.click("tab", "files"), /required>Pending explanation<\/textarea>/);
+});
+
+for (const platform of ["desktop", "mobile"]) {
+  test(platform + " submits a trimmed thread reply and skips blank text", async (t) => {
+    const writes = [];
+    const open = detailScreen(platform, "conversation", false, async (action, payload) => {
+      if (action === "write") writes.push(payload);
+      return action === "detail" ? {pr: {id: "pr"}, threads: [{id: "thread", path: "a.js"}]} : null;
+    });
+    const nativeFormData = globalThis.FormData;
+    t.after(() => { globalThis.FormData = nativeFormData; });
+    globalThis.FormData = class {
+      constructor(form) { return new Map([["body", form.body]]); }
+    };
+    const submitReply = body => {
+      const form = {body, dataset: {write: "reply", thread: "thread"}};
+      return open.dispatch("submit", {preventDefault() {}, target: {closest: () => form}, submitter: {}});
+    };
+    await open("pr");
+    await submitReply(" \n  ");
+    await submitReply("  First line.\nSecond line.  ");
+    assert.deepEqual(writes, [{id: "pr", kind: "reply", threadId: "thread", body: "First line.\nSecond line."}]);
+  });
+}
+
+for (const platform of ["desktop", "mobile"]) {
+  test(platform + " copies the PR URL, head branch and title through the platform command", async () => {
+    const calls = [];
+    const pr = {id:"p", url:"https://example.test/project/pull/9", number:9,
+      title:"Keep the saved state", updated: Math.floor(Date.now() / 1000) - 7200,
+      headRef:"example/keep-state", baseRef:"main"};
+    const open = detailScreen(platform, "conversation", false, async (action, payload) => {
+      if (action === "copyText") calls.push(payload.text);
+      return action === "detail" ? {pr} : null;
+    });
+    assert.match(await open("p"), /Keep the saved state <small>2h<\/small>/);
+    await open.click("copyLink");
+    await open.click("copyBranch");
+    await open.click("copyTitle");
+    assert.deepEqual(calls, [pr.url, pr.headRef, pr.title]);
+  });
+}
+
+for (const platform of ["desktop", "mobile"]) {
+  test(platform + " follows late issue links and respects an explicit tab choice", async () => {
+    const open = detailScreen(platform, "ticket");
+    await open("late");
+    open.linkIssue("late");
+    assert.match(await open.click("reload"), /class="review-block ticket-panel"/);
+    assert.match(await open.click("tab", "conversation"), /A pull request description/);
+    assert.doesNotMatch(await open.click("reload"), /class="review-block ticket-panel"/);
+    await open("other");
+    const reopened = await open("late");
+    if (platform === "desktop") assert.match(reopened, /A pull request description/);
+    else assert.match(reopened, /class="review-block ticket-panel"/);
+  });
+}
+
+test("a cache hit paints before the network settles; a previous request cannot repaint the next PR", async () => {
+  const pending = new Map();
+  const open = detailScreen("desktop", "conversation", false, (action, { id }) =>
+    new Promise(resolve => pending.set(action + id, resolve)));
+  const row = (id, body) => ({ pr: { id, title: id, author: "reviewer" }, body });
+  const first = open("one");
+  pending.get("cachedDetailone")(row("one", "First cached response"));
+  await new Promise(resolve => setImmediate(resolve));
+  assert.match(open.html(), /First cached response/);
+  const second = open("two");
+  pending.get("detailtwo")(row("two", "Second live response"));
+  await second;
+  pending.get("cachedDetailtwo")(row("two", "Second late cache"));
+  pending.get("detailone")(row("one", "First late response"));
+  await first;
+  assert.match(open.html(), /Second live response/);
+  assert.doesNotMatch(open.html(), /Second late cache|First late response/);
+});
+
+test("selected CI repaints the existing check panel and a late detail cannot restore old checks", async () => {
+  let finishLive;
+  let liveRequests = 0;
+  const initial = () => ({
+    pr: { id: "selected", title: "Review", author: "person", updatedSha: "head", baseRef: "main", state: "open", checks: "pending" },
+    body: "Original conversation remains",
+    preferences: { firstDetailTab: "checks" },
+    checks: [{ id: "before", name: "Queued work", state: "pending" }],
+  });
+  const open = detailScreen("desktop", "checks", false, (action) => {
+    if (action === "cachedDetail") return Promise.resolve(initial());
+    liveRequests++;
+    return new Promise(resolve => { finishLive = resolve; });
+  });
+  const pending = open("selected");
+  await new Promise(resolve => setImmediate(resolve));
+  assert.match(open.html(), /Queued work/);
+  const update = {
+    id: "selected", headSha: "head", baseRef: "main", revision: 4, rollup: "success", state: "open", count: 2,
+    checks: [{ id: "fresh", name: "Completed work", state: "success" }],
+  };
+  open.applyChecks({ ...update, id: "another" });
+  assert.match(open.html(), /Queued work/);
+  open.applyChecks(update);
+  assert.match(open.html(), /Completed work/);
+  assert.match(open.html(), /Showing 1 of 2 checks/);
+  finishLive(initial());
+  await pending;
+  assert.equal(liveRequests, 1);
+  assert.doesNotMatch(open.html(), /Queued work/);
+  assert.match(open.html(), /Completed work/);
+  assert.match(await open.click("tab", "conversation"), /Original conversation remains/);
+});
+
+test("Mac Re-run links to the first failing run and falls back to the first run link", async () => {
+  const fallback = "https://ci.example.test/runs/1";
+  const failure = "https://ci.example.test/runs/2";
+  const checks = [
+    {id: "one", name: "Build", state: "success", url: fallback},
+    {id: "two", name: "Lint", state: "failure", url: failure, jobId: 21},
+    {id: "three", name: "Tests", state: "failure", url: "https://ci.example.test/runs/3"},
+  ];
+  const engine = async action => action === "detail" ? {
+    pr: {id: "pr", state: "open"}, checks, preferences: {firstDetailTab: "checks"},
+  } : null;
+  const mac = detailScreen("desktop", "checks", false, engine);
+  const summaryLink = html => html.match(/class="check-rerun"[^>]*><a href="([^"]+)" data-external>Re-run<\/a>/)?.[1];
+  const failed = await mac("pr");
+  assert.equal(summaryLink(failed), failure);
+  assert.doesNotMatch(failed, /data-detail="rerun"/);
+  checks[1].url = "";
+  assert.equal(summaryLink(await mac.click("reload")), fallback);
+  checks.splice(0, 1);
+  checks[1].url = "";
+  assert.equal(summaryLink(await mac.click("reload")), undefined);
+
+  checks[0].url = failure;
+  const phone = detailScreen("mobile", "conversation", false, engine);
+  await phone("pr");
+  assert.doesNotMatch(await phone.click("tab", "checks"), /Re-run|data-detail="rerun"/);
+});
+
+for (const platform of ["desktop", "mobile"]) {
+  test(platform + " Checks warns when the provider has additional results", async () => {
+    const fixture = {
+      pr: { id: "pr", state: "open" },
+      checks: [{ id: "one", name: "Build", state: "success" }],
+      checkCount: 4,
+    };
+    const open = detailScreen(platform, "conversation", false, async action => action === "detail" ? fixture : null);
+    await open("pr");
+    const partial = await open.click("tab", "checks");
+    assert.match(partial, /Showing 1 of 4 checks/);
+    assert.match(partial, /Build/);
+    fixture.checkCount = 1;
+    const complete = await open.click("reload");
+    assert.doesNotMatch(complete, /Showing 1 of 4 checks/);
+    assert.match(complete, /Build/);
+  });
+}
+
+test("phone Checks groups provider rows and keeps failure excerpts on the pull request", async () => {
+  const time = ["2026-01-01T00:00:00Z", "2026-01-01T00:01:01Z"];
+  const run = { startedAt: time[0], completedAt: time[1] };
+  const detail = {
+    pr: { id: "pr", state: "open", checks: "failure" },
+    checks: [
+      { ...run, id: "skip", name: "Skipped", state: "skipped", url: "javascript:example" },
+      { ...run, id: "build", name: "build", state: "success", actionsJob: true },
+      { ...run, id: "pending", name: "e2e", state: "pending", workflow: "CI" },
+      { ...run, id: "failure", name: "security-scan", state: "failure", workflow: "CI",
+        url: "https://ci.example.test/project/runs/42" },
+    ],
+  };
+  const open = detailScreen("mobile", "conversation", false, async action => action === "detail" ? detail : []);
+  await open("pr");
+  const view = await open.click("tab", "checks");
+  const list = view.slice(view.indexOf("data-check-panel"));
+  assert.deepEqual([...list.matchAll(/<h3>(.*?)<\/h3>/g)].map(match => match[1]), ["Failing", "Running", "Finished"]);
+  assert.ok(list.indexOf("Skipped") < list.indexOf("GitHub Actions"));
+  assert.match(list, /<span>security-scan<\/span>\s*<small><span>CI<\/span><span>1m<\/span><\/small>/);
+  assert.match(list, /href="https:\/\/ci\.example\.test\/project\/runs\/42" data-external aria-label="Open security-scan in browser"/);
+  assert.doesNotMatch(list, /javascript:|data-detail="toggleFailure"|data-detail="copyFailure"|1m 1s/);
+});
+
+test("a selected PR reloads when its head or base changes", async () => {
+  let revision;
+  let loads = 0;
+  const open = detailScreen("desktop", "conversation", false, async (action, { id }) => {
+    if (action === "cachedDetail") return null;
+    loads++;
+    return {
+      pr: { id, ...revision, title: "Review", author: "person" },
+      body: `Diff at ${revision.updatedSha} on ${revision.baseRef}`,
+    };
+  });
+  revision = { updatedSha: "head-one", baseRef: "main" };
+  assert.match(await open("selected", revision), /head-one on main/);
+  await open("selected", revision);
+  assert.equal(loads, 1);
+  revision = { updatedSha: "head-one", baseRef: "release" };
+  assert.match(await open("selected", revision), /head-one on release/);
+  revision = { updatedSha: "head-two", baseRef: "release" };
+  assert.match(await open("selected", revision), /head-two on release/);
+  assert.equal(loads, 3);
+});
+
+test("a pushed iPhone diff follows a new revision and falls back to Files if its path leaves", async () => {
+  let head = "original";
+  let bucket = "needsMyReview";
+  let path = "file.js";
+  const row = () => ({ updatedSha: head, baseRef: "main", bucket });
+  const open = detailScreen("mobile", "conversation", false, async (action, {id}) => {
+    if (action !== "detail") return null;
+    return {pr: { id, title: id, ...row() },
+      files: [{path, patch: `@@ -0,0 +1 @@\n+${head}` }]};
+  });
+  await open("review", row());
+  await open.click("tab", "files");
+  await open.click("file", "file.js");
+  head = "latest";
+  bucket = "watching";
+  assert.match(await open("review", row()), /latest/);
+  assert.equal(open.phoneRoute().path, "file.js");
+  head = "renamed";
+  path = "renamed.js";
+  const result = await open("review", row());
+  assert.match(result, /aria-label="Changed files"/);
+  assert.equal(open.phoneRoute().tab, "files");
+  assert.equal(open.phoneRoute().path, undefined);
+});
+
+for (const platform of ["desktop", "mobile"]) {
+  test(platform + " previews images automatically and renders Markdown only when requested", async () => {
+    const previewCalls = [];
+    const open = detailScreen(platform, "conversation", false, async (action, payload) => {
+      if (action === "cachedDetail") return null;
+      if (action === "filePreview") {
+        previewCalls.push(payload);
+        if (payload.path.endsWith(".png")) {
+          return {
+            kind: "image", before: { status: "absent" },
+            after: { status: "ready", mime: "image/png", base64: "YQ==", bytes: 1 },
+          };
+        }
+        return {
+          kind: "markdown",
+          before: { status: "ready", text: "# Old heading" },
+          after: { status: "ready", text: "# New heading" },
+        };
+      }
+      assert.equal(action, "detail");
+      return {
+        pr: { id: payload.id, updatedSha: "head", baseRef: "main", headRef: "feature", state: "open" },
+        files: [
+          { path: "docs/sessions.md", status: "modified", additions: 1, deletions: 1, patch: "@@ -1 +1 @@\n-old\n+new" },
+          { path: "docs/sessions.png", status: "added", additions: 0, deletions: 0, binary: true },
+        ],
+        preferences: { firstDetailTab: "conversation" },
+      };
+    });
+    await open("selected");
+    await open.click("tab", "files");
+    await open.click("file", "docs/sessions.md");
+    assert.deepEqual(previewCalls, []);
+    if (platform === "mobile") {
+      assert.match(await open.click("diffMenu"), /Show rendered, before and after/);
+    }
+    assert.match(await open.click("toggleMarkdownPreview"), /New heading/);
+    assert.match(open.html(), /Old heading/);
+    assert.doesNotMatch(open.html(), /class="patch (?:unified|split)/);
+    assert.match(await open.click("toggleMarkdownPreview"), /class="patch (?:unified|split)/);
+    assert.match(await open.click("toggleMarkdownPreview"), /New heading/);
+    open.queryAll(() => []);
+    const finding = await open.click("find");
+    assert.match(finding, /data-diff-find/);
+    if (platform === "mobile") {
+      assert.match(finding, /class="file-preview-viewport markdown-preview"/);
+      assert.doesNotMatch(finding, /class="patch (?:unified|split)/);
+    } else {
+      assert.match(finding, /class="patch (?:unified|split)/);
+      assert.doesNotMatch(finding, /class="file-preview-viewport markdown-preview"/);
+    }
+    const png = await open.click("file", "docs/sessions.png");
+    assert.match(png, /class="file-preview-viewport image-preview"/);
+    assert.match(png, /Not in main/);
+    await open.click("closeFind");
+    assert.equal(open.search(), true);
+    assert.match(open.html(), /data-diff-find/);
+    assert.match(open.html(), /class="file-preview-viewport image-preview"/);
+    assert.deepEqual(previewCalls.map(item => item.path), ["docs/sessions.md", "docs/sessions.png"]);
+    assert.ok(previewCalls.every(item => item.headSha === "head" && item.baseRef === "main"));
+  });
+}
+
+test("preview Retry only reissues a matching current file error", async () => {
+  const path = "docs/image.png";
+  const pr = {id:"p", updatedSha:"head", baseRef:"release", state:"open"};
+  const files = [{path, status:"modified", binary:true}, {path:"docs/other.png", status:"modified", binary:true}];
+  const reads = [];
+  const open = detailScreen("desktop", "conversation", false, async (action, payload) => {
+    if (action === "detail") return {pr, files, preferences:{firstDetailTab:"conversation"}};
+    if (action !== "filePreview") return null;
+    reads.push(payload);
+    if (reads.length === 1) throw Error("Fixture unavailable");
+    return {kind:"image", before:{status:"unavailable"}, after:{status:"ready", mime:"image/png", base64:"YQ==", bytes:1}};
+  });
+  await open(pr.id, pr);
+  const failed = await open.click("tab", "files");
+  assert.match(failed, /data-detail="retryFilePreview" data-value="docs\/image\.png"/);
+  await open.click("retryFilePreview", "docs/other.png");
+  assert.equal(reads.length, 1);
+  assert.match(await open.click("retryFilePreview", path), /After preview of docs\/image\.png/);
+  await open.click("retryFilePreview", path);
+  assert.deepEqual(reads, Array.from({length:2}, () => ({id:"p", path, headSha:"head", baseRef:"release"})));
+});
+
+test("only long iPhone descriptions start folded and opening another PR resets More", async () => {
+  const open = detailScreen("mobile", "ticket", false, async (action, {id}) =>
+    action === "cachedDetail" ? null : {pr: { id, author: "person" }, body: id === "brief" ? "Short." : "Long text. ".repeat(36)});
+  assert.match(await open("long"), /data-detail="description" aria-expanded="false">More/);
+  assert.match(await open.click("description"), /data-detail="description" aria-expanded="true">Less/);
+  assert.doesNotMatch(await open("brief"), /data-detail="description"/);
+  assert.match(await open("long"), /data-detail="description" aria-expanded="false">More/);
+});
+
+test("iPhone uses the ranked action for watched and requested PRs", async () => {
+  const open = detailScreen("mobile", "ticket", false, async (action, {id}) => {
+    if (action === "cachedDetail") return null;
+    const watching = id === "watching";
+    return {
+      pr: { id, author: "reviewer", state: "open", requested: true, checks: watching ? "failure" : "success", reviewDecision: "review_required",
+        mergeStatus: {reasons: ["Needs an approving review"], needsApproval: true}, viewerCanReview: !watching },
+      ranked: { bucket: watching ? "watching" : "needsMyReview", phonePrimary: watching ? "comment" : "approve" },
+      checks: [{ state: watching ? "failure" : "success" }],
+    };
+  });
+  const watched = await open("watching");
+  assert.match(watched, /class="review-control phone-primary"[^>]*aria-label="Comment"/);
+  assert.match(watched, />Status details</);
+  assert.doesNotMatch(watched, /aria-label="See the failing build"/);
+  assert.match(await open("requested"), /class="review-control approve-prominent"[^>]*aria-label="Approve"/);
+});
+
+for (const platform of ["desktop", "mobile"]) {
+  test(platform + " requires explicit confirmation of the listed bypass rules with confirmation off", async () => {
+    const writes = [];
+    const detail = {
+      pr: { id: "pr", mine: true, state: "open", updatedSha: "head", baseRef: "main",
+        mergeStatus: { requiresBypass: true, reasons: ["Checks are failing", "Changes requested"] } },
+      mergeMethods: ["squash"],
+    };
+    const open = detailScreen(platform, "conversation", false, async (action, payload) => {
+      if (action === "settings") return { preferences: { confirmBeforeMerge: false } };
+      if (action === "write") writes.push(payload);
+      return action === "detail" ? structuredClone(detail) : null;
+    });
+    assert.match(await open("pr"), /aria-label="Merge, bypassing rules…"/);
+    const confirmation = await open.click("mergeForm");
+    assert.match(confirmation, /Skips: Checks are failing · Changes requested/);
+    assert.match(confirmation, /Squash and merge, Bypassing Rules<\/button>/);
+    assert.doesNotMatch(confirmation, /data-value="rebase"/);
+    assert.deepEqual(writes, []);
+    const nativeFormData = globalThis.FormData;
+    try {
+      globalThis.FormData = class { constructor() { return new Map([["method", "squash"]]); } };
+      const form = { dataset: { write: "merge" } };
+      await open.dispatch("submit", { preventDefault() {}, target: { closest: () => form }, submitter: {} });
+      assert.deepEqual(writes, [{
+        kind: "merge", id: "pr", method: "squash", head: "head", base: "main",
+        bypassReasons: ["Checks are failing", "Changes requested"],
+      }]);
+    } finally {
+      globalThis.FormData = nativeFormData;
+    }
+  });
+
+  test(platform + " uses the allowed merge method and respects the confirmation preference", async () => {
+    const writes = [];
+    let confirmBeforeMerge = true;
+    const detail = {
+      pr:{id:"pr", mine:true, state:"open", updatedSha:"head", baseRef:"main",
+        phonePrimary:"merge", mergeStatus:{final:false, reasons:[]}},
+      mergeMethods:["squash"],
+    };
+    const open = detailScreen(platform, "conversation", false, async (action, payload) => {
+      if (action === "settings") return {preferences:{confirmBeforeMerge, defaultMergeMethod:"rebase"}};
+      if (action === "write") writes.push(payload);
+      return action === "detail" ? structuredClone(detail) : null;
+    });
+    await open("pr");
+    const confirmation = await open.click("mergeForm");
+    assert.match(confirmation, platform === "mobile"
+      ? /class="review-sheet merge-confirmation phone-material-surface"/
+      : /class="review-sheet merge-confirmation"/);
+    assert.match(confirmation, /Squash and merge<\/button>/);
+    assert.match(confirmation, /data-detail="mergeForm" data-value="squash"/);
+    assert.doesNotMatch(confirmation, /data-value="rebase"/);
+    assert.deepEqual(writes, []);
+    await open.click("cancelCompose");
+    assert.deepEqual(writes, []);
+    const chosen = await open.click("mergeForm", "squash");
+    assert.match(chosen, /Squash and merge<\/button>/);
+    await open.click("cancelCompose");
+    const unavailable = await open.click("mergeForm", "rebase");
+    assert.doesNotMatch(unavailable, /class="review-sheet merge-confirmation(?: phone-material-surface)?"/);
+    assert.deepEqual(writes, []);
+    confirmBeforeMerge = false;
+    await open.click("mergeForm");
+    assert.deepEqual(writes, [{kind:"merge", id:"pr", method:"squash", head:"head", base:"main"}]);
+  });
+
+  test(platform + " dismisses a pending merge when the current PR closes", async () => {
+    const writes = [];
+    const pr = {id:"pr", mine:true, state:"open", updatedSha:"head", baseRef:"main", phonePrimary:"merge",
+      mergeStatus:{final:false, reasons:[]}};
+    const open = detailScreen(platform, "conversation", false, async (action, payload) => {
+      if (action === "settings") return {preferences:{confirmBeforeMerge:true}};
+      if (action === "detail") return {pr, mergeMethods:["merge"]};
+      if (action === "write") writes.push(payload);
+      return null;
+    });
+    await open(pr.id, pr);
+    assert.match(await open.click("mergeForm"), /data-write="merge"/);
+    open.query(selector => selector === "form :focus, dialog[open]" ? {} : null);
+    open.applyChecks({id:pr.id, revision:1, headSha:"head", baseRef:"main", state:"closed", rollup:"success", checks:[]});
+    assert.doesNotMatch(open.html(), /data-write="merge"/);
+    assert.match(open.html(), /Already closed/);
+    if (platform === "desktop") {
+      assert.match(open.html(), /data-detail="mergeForm"[^>]*disabled/);
+    } else {
+      assert.doesNotMatch(open.html(), /data-detail="mergeForm"/);
+      assert.match(await open.click("quiet"), /<span>Merge<\/span><small>Already closed<\/small>/);
+    }
+    await open.shortcut("merge");
+    assert.deepEqual(writes, []);
+  });
+
+  test(platform + " withdraws the merge control when rechecking finds a conflict", async () => {
+    const calls = [];
+    const pr = {id:"pr", mine:true, state:"open", updatedSha:"head", baseRef:"main", phonePrimary:"merge",
+      mergeStatus:{final:false, computing:true, reasons:["GitHub is still checking mergeability"]}};
+    const open = detailScreen(platform, "conversation", false, async action => {
+      if (action === "detail") return {pr, mergeMethods:["merge"]};
+      if (action === "cachedDetail") return null;
+      calls.push(action);
+      if (action === "settings") return {preferences:{confirmBeforeMerge:false}};
+      if (action === "checkMergeability") return {final:true, reasons:["Conflicts to resolve"]};
+      return null;
+    });
+    await open(pr.id, pr);
+    const blocked = await open.click("mergeForm");
+    assert.match(blocked, /role="status"\s*>Conflicts to resolve/);
+    assert.doesNotMatch(blocked, /data-write="merge"/);
+    if (platform === "desktop") assert.match(blocked, /data-detail="mergeForm"[^>]*disabled/);
+    else assert.doesNotMatch(blocked, /data-detail="mergeForm"/);
+    assert.deepEqual(calls, ["settings", "checkMergeability"]);
+  });
+}
+
+test("reviewers show standing verdicts and the platform's request entry points", async () => {
+  const detail = {
+    pr: { id: "pr", state: "open", author: "owner" },
+    reviewers: [{ login: "reviewers", name: "Reviewers", isTeam: true }],
+    reviews: [{ author: "ada", authorName: "Ada", state: "APPROVED" }],
+  };
+  const engine = async action => action === "detail" ? detail : null;
+  const desktop = detailScreen("desktop", "conversation", false, engine);
+  const mac = await desktop("pr");
+  assert.match(mac, /aria-label="Add reviewer"[\s\S]*data-detail="openReviewerPicker"/);
+  assert.match(mac, /aria-label="Ask Ada again"/);
+  assert.match(mac, /title="Reviewers · Waiting on review"/);
+  const phone = detailScreen("mobile", "conversation", false, engine);
+  await phone("pr");
+  const list = await phone.click("tab", "reviewers");
+  assert.match(list, /class="reviewer-list"/);
+  assert.match(list, /Ada<\/span>[\s\S]*Approved<\/small>[\s\S]*Ask again/);
+  assert.match(list, /Reviewers<\/span>[\s\S]*Waiting on review/);
+  assert.match(list, /1 approved, 1 waiting/);
+});
+
+test("Mac gutter ranges reach both review actions through the detail panel", async () => {
+  const writes = [];
+  const path = "a.rs";
+  const patch = "@@ -4,3 +4,3 @@\n context\n-old\n+new\n end";
+  const detail = {pr:{id:"pr", author:"person"}, preferences:{firstDetailTab:"files"},
+    files:[{path, patch}], commits:[{sha:"first"}, {sha:"second"}], threads:[]};
+  const open = detailScreen("desktop", "files", false, async (action, payload) => {
+    if (action === "write") {
+      writes.push(structuredClone(payload));
+      if (payload.kind === "commitFiles") return detail.files;
+      return true;
+    }
+    return action === "detail" ? detail : null;
+  });
+  await open("pr");
+  const gutter = (side, number, shiftKey) => {
+    const plus = {dataset:{value:side + ":" + number}};
+    const row = {querySelector:() => plus};
+    return open.dispatch("click", {shiftKey, target:{closest: selector =>
+      selector === ".diff-row" ? row : selector === ".diff-number" ? {} : null}});
+  };
+  const type = (value) => open.dispatch("input", {target:{value,
+    matches:selector => selector === "[data-write=line] textarea", form:{querySelectorAll:() => []}}});
+  const submit = (write, fields) => {
+    const form = {dataset:{write}, fields};
+    return open.dispatch("submit", {preventDefault(){}, target:{closest:() => form}, submitter:{}});
+  };
+  const nativeFormData = globalThis.FormData;
+  try {
+    globalThis.FormData = class {
+      constructor(form) { return new Map(Object.entries(form.fields)); }
+    };
+    await gutter("RIGHT", 6);
+    await type("  Queued  ");
+    const selected = await gutter("RIGHT", 4, true);
+    assert.match(selected, /Comment on lines 4–6/);
+    assert.equal((selected.match(/class="diff-row [^"]* comment-selected"/g) || []).length, 3);
+    assert.equal(await gutter("LEFT", 5, true), selected);
+    const queued = await submit("line", {body:"  Queued  ", mode:"queue"});
+    assert.match(queued, /Pending<\/strong> Lines 4–6/);
+    assert.equal(writes.length, 0);
+    await gutter("LEFT", 5);
+    await submit("line", {body:" Deleted ", mode:"send"});
+    assert.deepEqual(writes[0], {kind:"inlineComment", id:"pr", path, side:"LEFT", line:5, body:"Deleted"});
+    await open.click("compose", "review");
+    await submit("review", {body:"Summary", event:"COMMENT"});
+    assert.deepEqual(writes[1].comments, [{path, side:"RIGHT", startLine:4, line:6, body:"Queued"}]);
+    const scoped = await open.dispatch("change", {target:{value:"first", dataset:{detailInput:"commit"}}});
+    assert.doesNotMatch(scoped, /class="diff-comment"/);
+  } finally {
+    globalThis.FormData = nativeFormData;
+  }
+});
+
+for (const platform of ["desktop", "mobile"]) {
+  test(platform + " confirms Close and another author's draft transitions before writing", async () => {
+    const writes = [];
+    const message = {};
+    const pr = {id:"pr", number:42, repo:"fixture/project", title:"Fixture", author:"Alice", state:"open", draft:false};
+    let canUpdate = false;
+    let deny = false;
+    const open = detailScreen(platform, "conversation", false, async (action, payload) => {
+      if (action === "write") {
+        writes.push(payload);
+        if (deny) throw new Error("GitHub returned 403: permission denied.");
+        if (payload.kind === "close") pr.state = "closed";
+        else pr.draft = payload.kind === "draft";
+        return true;
+      }
+      return action === "detail" ? {pr, canUpdate, preferences:{confirmBeforeMerge:false}} : null;
+    });
+    const dialogs = [];
+    globalThis.document.body.append = dialog => dialogs.push(dialog);
+    globalThis.document.createElement = tag => {
+      assert.equal(tag, "dialog");
+      return {
+        setAttribute(name, value) { this[name] = value; },
+        addEventListener(name, handler) { this[name] = handler; },
+        showModal() { this.open = true; },
+        remove() { this.open = false; },
+      };
+    };
+    open.query(selector => selector === ".review-message" ? message : null);
+    const dismiss = async (button, title) => {
+      const dialog = dialogs.at(-1);
+      assert.equal(dialog["aria-label"], title);
+      assert.equal(dialog.open, true);
+      dialog.returnValue = button;
+      dialog.close();
+      await new Promise(resolve => setImmediate(resolve));
+      assert.equal(dialog.open, false);
+    };
+    await open(pr.id);
+    assert.doesNotMatch(open.html(), /data-detail="draft"/);
+    assert.match(open.html(), /data-detail="close"/);
+    await open.click("close");
+    assert.match(dialogs.at(-1).innerHTML, /It can be reopened on GitHub/);
+    assert.deepEqual(writes, []);
+    await dismiss("cancel", "Close fixture/project #42?");
+    assert.deepEqual(writes, []);
+    canUpdate = true;
+    await open.click("reload");
+    assert.match(open.html(), /aria-label="Convert to draft…"/);
+    await open.click("draft");
+    assert.match(dialogs.at(-1).innerHTML, /Opened by Alice/);
+    await dismiss("cancel", "Convert fixture/project #42 to a draft?");
+    assert.deepEqual(writes, []);
+    deny = true;
+    await open.click("draft");
+    await dismiss("confirm", "Convert fixture/project #42 to a draft?");
+    assert.equal(pr.draft, false);
+    assert.equal(message.textContent, "Error: GitHub returned 403: permission denied.");
+    assert.deepEqual(writes.pop(), {id:pr.id, kind:"draft"});
+    deny = false;
+    await open.click("draft");
+    await dismiss("confirm", "Convert fixture/project #42 to a draft?");
+    assert.deepEqual(writes, [{id:pr.id, kind:"draft"}]);
+    assert.match(open.html(), /aria-label="Ready for review…"/);
+    await open.click("ready");
+    await dismiss("confirm", "Mark fixture/project #42 ready for review?");
+    assert.deepEqual(writes[1], {id:pr.id, kind:"ready"});
+
+    open.setViewerLogins(["ALICE"]);
+    await open.click("reload");
+    const dialogsBeforeOwnAction = dialogs.length;
+    await open.click("draft");
+    assert.deepEqual(writes[2], {id:pr.id, kind:"draft"});
+    assert.equal(dialogs.length, dialogsBeforeOwnAction);
+    canUpdate = false;
+    deny = true;
+    await open.click("reload");
+    await open.click("close");
+    await dismiss("confirm", "Close fixture/project #42?");
+    assert.equal(pr.state, "open");
+    assert.match(open.html(), /data-detail="close"/);
+    assert.equal(message.textContent, "Error: GitHub returned 403: permission denied.");
+    assert.equal(message.hidden, false);
+    assert.deepEqual(writes[3], {id:pr.id, kind:"close"});
+    deny = false;
+    await open.click("close");
+    await dismiss("confirm", "Close fixture/project #42?");
+    assert.equal(pr.state, "closed");
+    assert.doesNotMatch(open.html(), /data-detail="close"/);
+    assert.deepEqual(writes[4], {id:pr.id, kind:"close"});
+  });
+
+  test(platform + " submits queued review notes and enforces the summary rule", async () => {
+    const writes = [];
+    const path = "a.rs";
+    const anchor = {path, side:"RIGHT", line:5, body:"Queued question"};
+    const pr = {id:"pr", author:"person", title:"Review", updatedSha:"head", baseRef:"main"};
+    const detail = {pr, preferences:{firstDetailTab:"files"},
+      files:[{path, patch:"@@ -5 +5 @@\n-old\n+new"}], threads:[]};
+    const open = detailScreen(platform, "files", false, async (action, payload) => {
+      if (action === "write") {
+        writes.push(structuredClone(payload));
+        return payload.event === "APPROVE" ? {queued:true} : true;
+      }
+      return action === "detail" ? detail : null;
+    });
+    const submit = (write, fields) => {
+      const form = {dataset:{write}, fields};
+      return open.dispatch("submit", {preventDefault(){}, target:{closest:() => form}, submitter:{}});
+    };
+    const queue = async () => {
+      if (platform === "mobile") {
+        await open.click("tab", "files");
+        await open.click("file", path);
+      }
+      await open.click("inlineForm", "RIGHT:5");
+      await submit("line", {body:anchor.body, mode:"queue"});
+      if (platform === "mobile") {
+        await open.click("backFiles");
+        await open.click("backDetail");
+      }
+    };
+    const nativeFormData = globalThis.FormData;
+    try {
+      globalThis.FormData = class {
+        constructor(form) { return new Map(Object.entries(form.fields)); }
+      };
+      await open(pr.id);
+      await open.click("compose", "REQUEST_CHANGES");
+      await submit("review", {body:"  ", event:"REQUEST_CHANGES"});
+      assert.equal(writes.length, 0);
+      await open.click("cancelCompose");
+      await queue();
+      const approve = await open.click("compose", "APPROVE");
+      assert.match(approve, /Queued question/);
+      await submit("review", {body:"Approval note", event:"APPROVE"});
+      assert.deepEqual(writes, [{
+        id:pr.id, kind:"review", head:"head", base:"main",
+        event:"APPROVE", body:"Approval note", comments:[anchor],
+      }]);
+      await queue();
+      await open.click("compose", "REQUEST_CHANGES");
+      if (platform === "desktop") {
+        await submit("review", {body:"  ", event:"REQUEST_CHANGES"});
+        assert.equal(writes.length, 1);
+      }
+      const body = platform === "desktop" ? "Please revise" : "";
+      await submit("review", {body, event:"REQUEST_CHANGES"});
+      assert.deepEqual(writes[1], {
+        id:pr.id, kind:"review", head:"head", base:"main",
+        event:"REQUEST_CHANGES", body, comments:[anchor],
+      });
+      assert.equal(writes.length, 2);
+    } finally {
+      globalThis.FormData = nativeFormData;
+    }
+  });
+
+  test(platform + " counts unresolved threads per file, including an outdated anchor", async () => {
+    const patch = "@@ -1 +1 @@\n-old\n+new";
+    const files = ["mixed.js", "resolved.js", "clear.js"].map(path => ({path, status:"modified", patch}));
+    const threads = [
+      {id:"open", path:"mixed.js", line:1, side:"RIGHT"},
+      {id:"outdated", path:"mixed.js", outdated:true},
+      {id:"resolved-mixed", path:"mixed.js", line:1, side:"LEFT", resolved:true},
+      {id:"resolved-solo", path:"resolved.js", line:1, side:"RIGHT", resolved:true},
+      {id:"without-path", line:1},
+    ];
+    const open = detailScreen(platform, "files", false, async action => action === "detail" ? {
+      pr:{id:"p",author:"a"}, preferences:{firstDetailTab:"files"}, files, threads,
+    } : null);
+    await open("p");
+    const view = await open.click("tab", "files");
+    if (platform === "desktop") {
+      assert.equal((view.match(/class="file-comment-count"/g) ?? []).length, 1);
+      assert.match(view, /Show 2 unresolved review threads in mixed\.js/);
+    } else {
+      assert.equal((view.match(/class="thread-unresolved"/g) ?? []).length, 1);
+      assert.match(view, /class="file-name">mixed\.js<\/span>[\s\S]*?class="thread-unresolved">[^\n]+ 2<\/span>/);
+    }
+  });
+
+  test(platform + " distinguishes the file limit from a failed or pending list", async () => {
+    const files = Array.from({length:300}, (_, index) => ({path:`file-${index}.bin`,status:"modified",binary:true}));
+    const cases = {
+      capped: {count:352,files},
+      partial: {count:352,files:files.slice(0,4)},
+      exact: {count:300,files},
+      cached: {count:352,files,error:"The file request timed out."},
+      failed: {count:352,files:null,error:"The file request timed out."},
+      pending: {count:352,files:[]},
+      empty: {count:0,files:[]},
+    };
+    const open = detailScreen(platform, "files", false, async (action, {id}) => {
+      if (action !== "detail") return null;
+      const current = cases[id];
+      return {pr:{id,changedFiles:current.count}, preferences:{firstDetailTab:"files"},
+        files:current.files, errors:current.error ? {files:current.error} : {}};
+    });
+    const showFiles = async (id) => {
+      await open(id);
+      return open.click("tab", "files");
+    };
+    assert.match(await showFiles("capped"), /Showing 300 of 352 changed files/);
+    assert.match(await showFiles("partial"), /Showing 4 of 352 changed files/);
+    assert.doesNotMatch(await showFiles("exact"), /diff-file-cap/);
+    const cached = await showFiles("cached");
+    assert.match(cached, /Couldn’t refresh the file list\. Showing 300 previously loaded files\./);
+    assert.match(cached, /The file request timed out\.[\s\S]*?Retry/);
+    assert.doesNotMatch(cached, /Showing 300 of 352 changed files/);
+    assert.match(await showFiles("failed"), /Couldn’t load the file list\.[\s\S]*?Retry/);
+    assert.match(await showFiles("pending"), /GitHub hasn’t produced this diff yet\.[\s\S]*?Retry/);
+    assert.match(await showFiles("empty"), /No file changes\./);
+  });
+
+  test(platform + " offers browser access for a binary file without a text diff", async () => {
+    const calls = [];
+    const url = "https://example.test/project/pull/17";
+    const file = {path:"archive.bin", binary:true, status:"modified", additions:1,
+      patch:"@@ -1 +1 @@\n-old\n+new"};
+    const open = detailScreen(platform, "files", false, async (action, payload) => {
+      calls.push([action, payload]);
+      if (action === "detail") return {pr:{id:"p",url}, preferences:{firstDetailTab:"files"}, files:[file]};
+      return null;
+    });
+    await open("p");
+    await open.click("tab", "files");
+    const body = await open.click("file", file.path);
+    assert.match(body, /class="binary-diff"/);
+    assert.doesNotMatch(body, /class="diff-row|data-detail="fileContents"/);
+    const desktop = platform === "desktop";
+    assert.match(body, desktop ? /<h4>Binary file<\/h4>/ : /<h4>No diff to show<\/h4>/);
+    await open.click(desktop ? "browseFiles" : "browse");
+    assert.deepEqual(calls.at(-1), desktop ? ["openURL", {url:url + "/files"}] : ["openBrowser", {id:"p"}]);
+  });
+
+  test(platform + " keeps outdated comments reachable and hides other files' threads", async () => {
+    const thread = (id, path, resolved) => ({id, path, resolved, line:null, outdated:true,
+      comments:[{author:"a", body:"Check the old line", diffHunk:"-<old>"}]});
+    const threads = [thread("one", "a.rs", false), thread("two", "a.rs", true), thread("other", "b.rs", false)];
+    const open = detailScreen(platform, "files", false, async action => action === "detail" ? {
+      pr:{id:"p",author:"a"}, preferences:{firstDetailTab:"files"}, files:[{path:"a.rs", patch:"@@ -1 +1 @@\n context"}], threads,
+    } : null);
+    await open("p");
+    await open.click("tab", "files");
+    let view = await open.click("file", "a.rs");
+    if (platform === "mobile") {
+      assert.match(view, /2 comments on changed code/);
+      assert.doesNotMatch(view, /Changed since commented|Check the old line/);
+      view = await open.click("outdated");
+      assert.match(view, /aria-label="Changed since commented"/);
+      assert.match(view, /<article[^>]*class="thread diff-thread resolved"/);
+      assert.match(view, /data-detail="unresolveThread" data-value="two">Unresolve/);
+      assert.doesNotMatch(view, /data-resolved-thread="two"/);
+    } else {
+      assert.match(view, /data-outdated-path="a.rs" open/);
+      assert.match(view, /2 comments on code that has since changed/);
+      assert.match(view, /Resolved — a: Check the old line/);
+    }
+    assert.match(view, /1 unresolved/);
+    assert.match(view, /class="thread-status">Unresolved<\/span>/);
+    assert.match(view, /class="thread-status">Resolved<\/span>/);
+    assert.doesNotMatch(view, /class="muted">Outdated<\/span>/);
+    assert.match(view, /-\&lt;old\&gt;/);
+    assert.doesNotMatch(view, /data-reply="other"/);
+  });
+}
+
+test("the Mac comment badge opens the outdated strip only when no intact unresolved anchor can be reached", async () => {
+  const path = "a.js";
+  const threads = [
+    {id:"lost", path, line:null, outdated:true, comments:[{body:"Old code"}]},
+    {id:"intact", path, line:2, side:"RIGHT", comments:[{body:"Current code"}]},
+  ];
+  const open = detailScreen("desktop", "files", false, async action => action === "detail" ? {
+    pr:{id:"p"}, preferences:{firstDetailTab:"files"},
+    files:[{path, patch:"@@ -1 +1,2 @@\n-old\n+new\n+current"}], threads,
+  } : null);
+  assert.match(await open("p"), /data-outdated-path="a.js" open/);
+  await open.dispatch("toggle", {target:{isConnected:true, dataset:{outdatedPath:path}, open:false}});
+  assert.doesNotMatch(await open.click("fileComments", path), /data-outdated-path="a.js" open/);
+  threads[1].resolved = true;
+  assert.match(await open.click("fileComments", path), /data-outdated-path="a.js" open/);
+});
+
+for (const platform of ["desktop", "mobile"]) {
+  test(platform + " saves diff controls as device preferences across PRs", async () => {
+    const changes = [];
+    const path = "config.js";
+    const preferences = {firstDetailTab:"files", diffFontSize:platform === "mobile" ? 8 : 20, wrapLongLines:false};
+    const open = detailScreen(platform, "files", false, async (action, payload) => {
+      if (action === "saveSettings") {
+        changes.push(payload.preferences);
+        Object.assign(preferences, payload.preferences);
+        return {preferences};
+      }
+      return action === "detail" ? {pr:{id:payload.id, author:"owner"}, files:[{path, patch:"@@ -1 +1 @@\n-const retry = false\n+const retry = true"}], preferences} : null;
+    });
+    await open("one");
+    await open.click("tab", "files");
+    assert.match(await open.click("file", path), /class="syntax-keyword">const/);
+    const wrapped = await open.click("wrap");
+    assert.match(wrapped, /class="patch unified wrap"/);
+    await open.click("codeSize", platform === "mobile" ? "-1" : "1");
+    await open.click("whitespace");
+    await open.click("split");
+    if (platform === "desktop") {
+      assert.match(open.html(), /data-detail="syntaxHighlighting" data-value="" aria-pressed="true"/);
+      const plain = await open.click("syntaxHighlighting");
+      assert.match(plain, /data-detail="syntaxHighlighting" data-value="" aria-pressed="false"/);
+      assert.doesNotMatch(plain, /class="syntax-keyword"/);
+    }
+    assert.deepEqual(changes, [{wrapLongLines:true}, {diffFontSize:platform === "mobile" ? 8 : 20},
+      {showWhitespaceChanges:false}, ...(platform === "mobile" ? [] : [{diffLayout:"split"}, {syntaxHighlightingEnabled:false}])]);
+    await open("two");
+    await open.click("tab", "files");
+    const reopened = await open.click("file", path);
+    assert.match(reopened, platform === "mobile" ? /class="patch unified wrap"/ : /class="patch split wrap"/);
+    if (platform === "desktop") assert.doesNotMatch(reopened, /class="syntax-keyword"/);
+  });
+}
+
+for (const platform of ["desktop", "mobile"]) {
+  test(platform + " retries the failed file belonging to the clicked control", async () => {
+    const calls = [];
+    const pr = {id:"p", updatedSha:"sha", baseRef:"main", author:"person"};
+    const files = [{path:"a.rs",patch:"@@ -1 +1 @@\n unchanged"},
+      {path:"b.rs",patch:null,additions:1,deletions:1}, {path:"else.rs",patch:null,additions:1}];
+    const open = detailScreen(platform, "files", false, async (action, payload) => {
+      if (action === "rebuiltPatch") {
+        calls.push(payload);
+        if (calls.length === 1) throw new Error("Connection lost");
+        return {patch:"@@ -19 +19 @@\n-old\n+rebuilt"};
+      }
+      return action === "detail" ? {pr, files, preferences:{firstDetailTab:"files"}} : null;
+    });
+    await open("p");
+    if (platform === "mobile") await open.click("tab", "files");
+    assert.deepEqual(calls, []);
+    const error = await open.click("file", "b.rs");
+    assert.match(error, /Connection lost.*data-detail="retryPatch" data-value="b.rs"/);
+    await open.click("file", "a.rs");
+    assert.match(await open.click("retryPatch", "b.rs"), /data-value="RIGHT:19"/);
+    assert.match(open.html(), /rebuilt/);
+    assert.deepEqual(calls, Array.from({length:2}, () => ({id:"p", path:"b.rs", headSha:"sha", baseRef:"main"})));
+  });
+}
+
+test("iPhone tapping code in an adjacent diff file opens the comment on that file", async () => {
+  const first = "first.js";
+  const second = "second.js";
+  const open = detailScreen("mobile", "ticket", false, async (action, {id}) => action === "detail" ? {
+    pr: {id, title: "Review", state: "open"},
+    files: [first, second].map(path => ({path, patch:`@@ -0,0 +1 @@\n+// ${path}`})),
+  } : null);
+  await open("review");
+  await open.click("tab", "files");
+  await open.click("file", first);
+  const html = await open.dispatch("click", {target:{closest: selector => {
+    if (selector === "[data-stream-file]") return {dataset:{streamFile:second}};
+    if (selector === ".diff-row") return {querySelector: () => ({dataset:{value:"RIGHT:1"}})};
+    return null;
+  }}});
+  assert.equal(open.phoneRoute().path, second);
+  assert.match(html, /iphone-inline-code added"><code>\/\/ second\.js<\/code>/);
+});
+
+test("iPhone shows resolved comment content inside the sheet and keeps its diff card folded", async () => {
+  const path = "example.js";
+  const open = detailScreen("mobile", "ticket", false, async (action, {id}) => action === "detail" ? {
+    pr: {id, title: "Review", state: "open"},
+    files: [{path, patch:"@@ -0,0 +1 @@\n+const example = 1;"}],
+    threads: [{id:"resolved", path, side:"RIGHT", line:1, resolved:true, comments:[{body:"Fixed in the next commit."}]}],
+  } : null);
+  await open("review");
+  await open.click("tab", "files");
+  await open.click("file", path);
+  const html = await open.click("inlineForm", "RIGHT:1");
+  const [diff, sheet] = html.split('<dialog class="iphone-inline-sheet"');
+  assert.match(diff, /<details[^>]*data-resolved-thread="resolved"\s*>/);
+  assert.match(sheet, /<article[^>]*diff-thread resolved[\s\S]*Fixed in the next commit\.[\s\S]*Unresolve/);
+});
+
+test("iPhone shows a refused thread write inside the changed-code sheet", async () => {
+  const reason = "Only maintainers can resolve this thread.";
+  const open = detailScreen("mobile", "files", false, async action => {
+    if (action === "write") throw reason;
+    if (action !== "detail") return null;
+    return {
+      pr: {id: "pr", state: "open"},
+      files: [{path: "example.js", patch: "@@ -1 +1 @@\n-old\n+new"}],
+      threads: [{id: "old-thread", path: "example.js", outdated: true, comments: [{body: "Earlier comment."}]}],
+    };
+  });
+  const sheetStatus = {hidden: true};
+  const backgroundStatus = {hidden: true};
+  open.query(selector => ({
+    ".outdated-sheet[open] .review-message": sheetStatus,
+    ".review-message": backgroundStatus,
+  })[selector] ?? null);
+  await open("pr");
+  await open.click("tab", "files");
+  await open.click("file", "example.js");
+  assert.match(await open.click("outdated"), /class="review-sheet outdated-sheet"[\s\S]*role="status" hidden/);
+  await open.click("resolveThread", "old-thread");
+  assert.equal(sheetStatus.textContent, reason);
+  assert.equal(sheetStatus.hidden, false);
+  assert.equal(backgroundStatus.hidden, true);
+});
+
+test("iPhone Next comment cycles distinct sides in reading order and skips queued or outdated threads", async () => {
+  const path = "a.rs";
+  const thread = (id, side, line) => ({id, path, side, line, comments:[]});
+  const open = detailScreen("mobile", "files", false, async action => action === "detail" ? {
+    pr:{id:"p"}, files:[{path, patch:"@@ -3,2 +3,2 @@\n before\n-old\n+new"}],
+    threads:[thread("first","LEFT",4), thread("second","LEFT",4), thread("third","RIGHT",4), thread("gone","RIGHT",null)],
+  } : null);
+  await open("p");
+  await open.click("tab", "files");
+  const html = await open.click("file", path);
+  assert.match(html, /aria-label="Next comment"/);
+  const anchors = Array.from(html.matchAll(/data-thread-anchor="([^"]+)"/g), match => match[1]);
+  assert.deepEqual(anchors, ["LEFT:4","RIGHT:4"]);
+  const visited = [];
+  open.queryAll(() => anchors.map(anchor => ({dataset:{threadAnchor:anchor},scrollIntoView(){visited.push(anchor);}})));
+  for (let i=0;i<3;i++) await open.click("nextComment");
+  assert.deepEqual(visited, ["LEFT:4","RIGHT:4","LEFT:4"]);
+  assert.doesNotMatch(await open.click("foldFile"), /aria-label="Next comment"/);
+});
+
+test("deleted files and diffs over 1500 changed lines start folded; the boundary stays open", async () => {
+  const files = [["gone","removed",1], ["large","modified",1501], ["limit","modified",1500]].map(([path,status,additions]) =>
+    ({path, status, additions, deletions:0, patch:"@@ -1 +1 @@\n context"}));
+  const open = detailScreen("desktop", "files", false, async action =>
+    action === "detail" ? {pr:{id:"p"}, files, preferences:{firstDetailTab:"files"}} : null);
+  assert.match(await open("p"), /Deleted file/);
+  assert.doesNotMatch(open.html(), /aria-label="File diff"/);
+  assert.match(await open.click("file","limit"), /aria-label="File diff"/);
+  assert.match(await open.click("file","large"), /Large diff — 1,501 changed lines/);
+  assert.match(await open.click("foldFile"), /aria-label="File diff"/);
+  await open.click("file","limit");
+  assert.match(await open.click("file","large"), /aria-label="File diff"/);
+});
+
+for (const platform of ["desktop", "mobile"]) {
+  test(platform + " shows the linked Dependabot banner beneath the header even on the Linear tab", async () => {
+    const alerts = [{severity:"low",package:"qs",url:"https://git.example.test/team/repo/security/dependabot/1"}];
+    const open = detailScreen(platform, "ticket", false, async (action, {id}) => action === "cachedDetail" ? null : ({
+      pr: {id, title:"Update dependencies", number:7}, preferences:{firstDetailTab:"ticket"},
+      linear: {title:"Upgrade issue"}, securityAlerts:alerts,
+    }));
+    let html = await open("first");
+    assert.match(html, /Merging this pull request will resolve a <strong>low<\/strong> severity Dependabot alert on qs/);
+    assert.match(html, /href="https:\/\/git\.example\.test\/team\/repo\/security\/dependabot\/1" data-external/);
+    assert.ok(html.indexOf('class="security-alert') < html.indexOf('class="review-block ticket-panel"'));
+    alerts.push({severity:"critical",package:"other",url:alerts[0].url},{severity:"low",package:"qs",url:alerts[0].url});
+    html = await open("second");
+    assert.match(html,/3 Dependabot alerts, up to <strong>critical<\/strong> severity, on qs and other/);
+    assert.match(html,/href="https:\/\/git\.example\.test\/team\/repo\/security\/dependabot" data-external/);
+  });
+}
+
+
+const failureFixtures = JSON.parse(readFileSync(new URL("./fixtures/check-log.json", import.meta.url), "utf8"));
+
+for (const [platform, index] of [["desktop", 0], ["mobile", 1]]) {
+  test(platform + " uses the CI excerpt fixture and keeps the run link and copy scoped to it", async () => {
+    const {name, headline, category, excerpt, stepName} = failureFixtures[index];
+    const url = "https://ci.example.test/example/project/runs/42";
+    const calls = [];
+    const pr = {id: "failure", title: "Failing fixture", checks: "failure", updatedSha: "head", baseRef: "main"};
+    const open = detailScreen(platform, "checks", false, async (action, payload) => {
+      if (action === "detail") return {pr, preferences: {firstDetailTab: "checks"},
+        reviews: [{id: "review", state: "changes_requested", author: "reviewer", body: "Revise the check"}],
+        checks: [
+          {id: "other", name: "Passing", state: "success", workflow: "Other"},
+          {id: "run", name, state: "failure", workflow: "CI", url, startedAt: "2026-01-01T00:00:00Z", completedAt: "2026-01-01T00:01:00Z"},
+        ]};
+      if (action === "cachedDetail") return null;
+      calls.push([action, payload]);
+      return [{checkId: "run", checkName: name, headline, category, excerpt, stepName, logUrl: url}];
+    });
+    const waiting = await open("failure");
+    assert.match(waiting, /Reading logs/);
+    await new Promise(resolve => setImmediate(resolve));
+    const phone = platform === "mobile";
+    const seen = await open.click("tab", phone ? "conversation" : "checks");
+    assert.ok(seen.includes(headline));
+    assert.ok(seen.includes(`data-category="${category}"`));
+    assert.ok(seen.includes(`href="${url}" data-external>${phone ? "Open run" : "Open full log"}`));
+    if (phone) {
+      assert.ok(seen.indexOf("Why it failed") < seen.indexOf("Changes requested"));
+      assert.match(seen, /All checks · 1 failing, 1 passed/);
+      assert.doesNotMatch(seen, /<pre class="check-log">/);
+    } else {
+      assert.ok(seen.includes("1 failing · 1 passing"));
+      assert.ok(seen.indexOf("<h3>CI</h3>") < seen.indexOf("<h3>Other</h3>"));
+      assert.match(seen, /<small class="check-step">bundle exec rspec<\/small>\s*<small class="check-duration">1m 0s<\/small>/);
+      assert.match(seen, /<pre class="check-log">/);
+    }
+    const toggled = await open.click("toggleFailure", "run");
+    assert.equal(toggled.includes('<pre class="check-log">'), phone);
+    await open.click("copyFailure", "run");
+    if (phone) assert.match(await open.click("tab", "checks"), /data-check-panel/);
+    assert.deepEqual(calls, [
+      ["fileFailures", {id: "failure", headSha: "head", baseRef: "main"}],
+      ["copyText", {text: excerpt.join("\n")}],
+    ]);
+  });
+}
+
+for (const platform of ["desktop", "mobile"]) {
+  test(platform + " rank disclosure reads the ordered rules from the ranked payload", async () => {
+    const ranked = {
+      reason: "Short inbox reason",
+      rankExplanation: [
+        "Needs my review: your review is requested.",
+        "Rule 3: you have not reviewed it yet and 5 hours have passed, over the 4h review budget.",
+        "Label “<urgent>” is marked urgent — promoted above every tier.",
+        "Waiting 5 hours; within the same 4-hour waiting band, 20 lines changed goes ahead of larger PRs.",
+      ],
+    };
+    const open = detailScreen(platform, "conversation", false, async (action, {id}) =>
+      action === "detail" ? {pr:{id, title:"Fixture"}, ranked} : null);
+    const html = await open("example");
+    const disclosure = html.match(/<details class="rank-info">[\s\S]+?<\/details>/)?.[0];
+    assert.ok(disclosure);
+    assert.match(disclosure, /aria-label="Why is this ranked here\?"/);
+    assert.match(disclosure, /<strong>Why this rank<\/strong>/);
+    const contents = [...disclosure.matchAll(/<li>(.+?)<\/li>/g)].map(([, line]) => line);
+    assert.deepEqual(contents, ranked.rankExplanation.map(line => line.replace("<urgent>", "&lt;urgent&gt;")));
+    assert.doesNotMatch(disclosure, /Short inbox reason/);
+  });
+}
+
+for (const platform of ["desktop", "mobile"]) {
+  test(platform + " pins a standing request and its replies ahead of the chronological Conversation", async () => {
+    const fixture = JSON.parse(readFileSync(new URL("./fixtures/conversation.json", import.meta.url), "utf8"));
+    const open = detailScreen(platform, "conversation", false, async action => action === "detail" ? fixture : null);
+    const html = await open(fixture.pr.id, fixture.pr);
+    const pinned = html.indexOf("<h3>Changes requested</h3>");
+    const unresolved = platform === "mobile" ? html.indexOf("<h3>Unresolved threads (1)</h3>")
+      : html.indexOf('class="unresolved-threads"');
+    const history = html.indexOf(platform === "mobile" ? "<h3>Conversation (10)</h3>" : 'class="timeline-panel"');
+    assert.ok(pinned >= 0 && pinned < unresolved && unresolved < history);
+    const pinnedHtml = html.slice(pinned, unresolved);
+    assert.match(pinnedHtml, /<strong>Dana<\/strong>[\s\S]*?<strong>input marker<\/strong>/);
+    assert.equal((pinnedHtml.match(/class="thread(?:-card)? (?:phone-thread )?(?:un)?resolved"/g) ?? []).length, 2);
+    if (platform === "desktop") assert.match(html.slice(unresolved, history), /1 unresolved thread<\/h3>[\s\S]*Line 6[\s\S]*2 comments/);
+    assert.match(pinnedHtml, /<p>Request thread marker\.<\/p>[\s\S]*?<p>Request resolved thread marker\.<\/p>[\s\S]*?<p>First answer marker\.<\/p>[\s\S]*?<p>Second answer marker\.<\/p>/);
+    assert.match(html.slice(unresolved, history), /Other unresolved marker\.[\s\S]*Reply in another review/);
+
+    const timeline = html.slice(history);
+    assert.doesNotMatch(timeline, /(?:Request thread marker|Request resolved thread marker|First answer marker|Second answer marker|resolved thread[s<])|>Pending<\//);
+    const markers = ["Earlier quote stays chronological.", "Bot verdict marker.", "pushed 2 commits", "First commit marker.",
+      "Second commit marker.", "Unrelated comment marker.", "label-marker", "Withdrawn request marker.",
+      "converted this pull request to draft", "99aaff0", "Later commit marker.",
+      // iPhone TimelineCommentView says the verdict as a lowercase phrase; Mac ReviewEventRow
+      // draws a review with no text as one line, "approved these changes".
+      platform === "mobile" ? ">approved</span>" : ">approved these changes</span>", "Later neutral review marker."];
+    let previous = -1;
+    for (const marker of markers) {
+      const current = timeline.indexOf(marker);
+      assert.ok(current > previous, marker);
+      previous = current;
+    }
+  });
+}
+
+test("the conversation shows before the files and ticket, which load on their own", async () => {
+  const later = {};
+  const calls = [];
+  const open = detailScreen("desktop", "files", false, async (action, { id }) => {
+    calls.push(action);
+    if (action === "cachedDetail") return null;
+    if (action === "detail") return {
+      pr: { id, title: "Split", changedFiles: 1, updatedSha: "abc" }, body: "Body",
+      preferences: { firstDetailTab: "files" }, files: null, filesPending: true, ticketPending: true,
+    };
+    return new Promise(resolve => { later[action] = resolve; });
+  });
+  assert.match(await open("split", { title: "Split" }), /Loading files…/);
+  assert.deepEqual(calls.slice(-2), ["detailFiles", "detailTicket"]);
+  later.detailFiles([{ path: "src/one.rs", additions: 1, deletions: 0 }]);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.doesNotMatch(open.html(), /Loading files…/);
+  assert.match(open.html(), /one\.rs/);
+});
+
+test("the Linear tab says loading from the cached detail on, and a refresh keeps the ticket", async () => {
+  let resolveTicket;
+  const pending = { pr: { id: "linked", title: "T" }, preferences: { firstDetailTab: "ticket" }, linear: null, ticketPending: true };
+  const open = detailScreen("desktop", "ticket", false, async (action) => {
+    if (action === "cachedDetail" || action === "detail") return structuredClone(pending);
+    if (action === "detailTicket") return new Promise(resolve => { resolveTicket = resolve; });
+    return null;
+  });
+  const html = await open("linked", { title: "T", ticketUrl: "https://linear.app/x/issue/A-1" });
+  assert.match(html, /Loading ticket…/);
+  resolveTicket({ title: "A linked issue" });
+  await new Promise(resolve => setImmediate(resolve));
+  assert.match(open.html(), /A linked issue/);
+});
+
+test("the Mac tab row, Linear included when a ticket is likely, shows before the detail arrives", async () => {
+  const open = detailScreen("desktop", "ticket", false, async (action) => action === "detail" ? new Promise(() => {}) : null);
+  open("pending", { title: "APP-8 fix", ticketExpected: true, changedFiles: 2, viewerDidAuthor: false });
+  await new Promise(resolve => setImmediate(resolve));
+  const html = open.html();
+  assert.match(html, /role="tablist"[\s\S]*Linear[\s\S]*Conversation[\s\S]*Files \(2\)[\s\S]*Checks/);
+  assert.match(html, /Loading ticket…/);
+  assert.match(html, /data-detail="approve"[\s\S]*Submit review[\s\S]*Merge/);
+});

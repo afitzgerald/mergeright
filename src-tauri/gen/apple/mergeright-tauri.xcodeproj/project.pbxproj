@@ -1,0 +1,589 @@
+// !$*UTF8*$!
+{
+	archiveVersion = 1;
+	classes = {
+	};
+	objectVersion = 77;
+	objects = {
+
+/* Begin PBXBuildFile section */
+		00BCB5B8E3F5CCD73BEB39E6 /* UserNotifications.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = F69D30378AFA7E5F0129447C /* UserNotifications.framework */; };
+		0DE0327DFC4EBECA6110E83E /* Metal.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = A3EA80DBB464BA1D116594F1 /* Metal.framework */; };
+		0ED2B79EE9D6EB3D5441F017 /* Shortcuts.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3A35787C64AEC4992788B3C6 /* Shortcuts.swift */; };
+		13604B5A811EC95E559D750A /* Security.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 7553FA025483BCA455F43817 /* Security.framework */; };
+		5093B30A039176AE53F6449A /* UIKit.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 7BB7C823A813B6823E13B370 /* UIKit.framework */; };
+		5741915F64C2721F45D722B9 /* Platform.swift in Sources */ = {isa = PBXBuildFile; fileRef = 29B27BC88A2FC8034C81B565 /* Platform.swift */; };
+		57DDEE95E0D20405071720A2 /* THIRD_PARTY_NOTICES.md in Resources */ = {isa = PBXBuildFile; fileRef = 71030BA24E585245C8CB58AE /* THIRD_PARTY_NOTICES.md */; };
+		583AA8E177EAD31B5364B56E /* CoreGraphics.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = CBD067F5469C5CB3F29521CE /* CoreGraphics.framework */; };
+		66B9EEEA3D48FF5733BBE37F /* BackgroundTasks.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 32B8B8879A114354EFF62F03 /* BackgroundTasks.framework */; };
+		73B9FF34E6E794D8E75D7CBA /* MergeRightWidget.swift in Sources */ = {isa = PBXBuildFile; fileRef = A959FEA3DB4EA1522482F91E /* MergeRightWidget.swift */; };
+		85EBD79DD1BB4C5C597B87D7 /* LaunchScreen.storyboard in Resources */ = {isa = PBXBuildFile; fileRef = 3D5FDD830D67E903B7448504 /* LaunchScreen.storyboard */; };
+		9A782BDD4281EE8E5E86A62C /* QuartzCore.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 5A5688DDFE77822A4BAF3E08 /* QuartzCore.framework */; };
+		AB883FD85B734792D2D79BBC /* WidgetSnapshot.swift in Sources */ = {isa = PBXBuildFile; fileRef = 98FE18E888E4DB58FC7C17A0 /* WidgetSnapshot.swift */; };
+		AC9468FAB0A5F0209D5B77E1 /* WidgetKit.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = A824B21AD19E29A87FFC988F /* WidgetKit.framework */; };
+		B42D8619F1628347A456C7CD /* WidgetSnapshot.swift in Sources */ = {isa = PBXBuildFile; fileRef = 98FE18E888E4DB58FC7C17A0 /* WidgetSnapshot.swift */; };
+		B655EEDBC27E8466CD9C5FA5 /* MergeRightWidget.appex in Embed Foundation Extensions */ = {isa = PBXBuildFile; fileRef = 24C63FE2D22AF8F2CDAFD502 /* MergeRightWidget.appex */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
+		C79188072F884A4751E863B5 /* MetalKit.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 3AFC39983EE7B46A688616A2 /* MetalKit.framework */; };
+		CBC6BEF7B0973D23D5969142 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = 5A720D2329182EDFD2F67BC6 /* Assets.xcassets */; };
+		D39DE95ECBE7C3F7DF32F747 /* WebKit.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 2B758096367D78BF11DB3B1A /* WebKit.framework */; };
+		DDBD09B4DBD1299C4BD429F7 /* LICENSE in Resources */ = {isa = PBXBuildFile; fileRef = E0CA9CFEEE4064735B5422B5 /* LICENSE */; };
+		FDB2F68ECD34E3E0ED6384E0 /* main.m in Sources */ = {isa = PBXBuildFile; fileRef = 8EA5C4D5264EE57726176B35 /* main.m */; };
+/* End PBXBuildFile section */
+
+/* Begin PBXContainerItemProxy section */
+		D073E779F47A8D9DF31EA073 /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = 4D9AB3FA2C547E202F696346 /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = C8A3438EBA96B0C45247644A;
+			remoteInfo = MergeRightWidget;
+		};
+/* End PBXContainerItemProxy section */
+
+/* Begin PBXCopyFilesBuildPhase section */
+		E09A1B0EC3FA263156EEB71B /* Embed Foundation Extensions */ = {
+			isa = PBXCopyFilesBuildPhase;
+			buildActionMask = 2147483647;
+			dstPath = "";
+			dstSubfolderSpec = 13;
+			files = (
+				B655EEDBC27E8466CD9C5FA5 /* MergeRightWidget.appex in Embed Foundation Extensions */,
+			);
+			name = "Embed Foundation Extensions";
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXCopyFilesBuildPhase section */
+
+/* Begin PBXFileReference section */
+		02862780D21FD616C582C7B8 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist; path = Info.plist; sourceTree = "<group>"; };
+		16387E577FABA282C3D58E76 /* Platform.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = Platform.h; sourceTree = "<group>"; };
+		24C63FE2D22AF8F2CDAFD502 /* MergeRightWidget.appex */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = "wrapper.app-extension"; path = MergeRightWidget.appex; sourceTree = BUILT_PRODUCTS_DIR; };
+		29B27BC88A2FC8034C81B565 /* Platform.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Platform.swift; sourceTree = "<group>"; };
+		2B758096367D78BF11DB3B1A /* WebKit.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = WebKit.framework; path = System/Library/Frameworks/WebKit.framework; sourceTree = SDKROOT; };
+		32B8B8879A114354EFF62F03 /* BackgroundTasks.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = BackgroundTasks.framework; path = System/Library/Frameworks/BackgroundTasks.framework; sourceTree = SDKROOT; };
+		3A35787C64AEC4992788B3C6 /* Shortcuts.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Shortcuts.swift; sourceTree = "<group>"; };
+		3AFC39983EE7B46A688616A2 /* MetalKit.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = MetalKit.framework; path = System/Library/Frameworks/MetalKit.framework; sourceTree = SDKROOT; };
+		3D5FDD830D67E903B7448504 /* LaunchScreen.storyboard */ = {isa = PBXFileReference; lastKnownFileType = file.storyboard; path = LaunchScreen.storyboard; sourceTree = "<group>"; };
+		4BB5C131B27903766474FF5F /* MergeRightWidget.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = MergeRightWidget.entitlements; sourceTree = "<group>"; };
+		5A5688DDFE77822A4BAF3E08 /* QuartzCore.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = QuartzCore.framework; path = System/Library/Frameworks/QuartzCore.framework; sourceTree = SDKROOT; };
+		5A720D2329182EDFD2F67BC6 /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
+		71030BA24E585245C8CB58AE /* THIRD_PARTY_NOTICES.md */ = {isa = PBXFileReference; lastKnownFileType = net.daringfireball.markdown; path = THIRD_PARTY_NOTICES.md; sourceTree = "<group>"; };
+		7553FA025483BCA455F43817 /* Security.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = Security.framework; path = System/Library/Frameworks/Security.framework; sourceTree = SDKROOT; };
+		7946A6D0370F0800A178699A /* mergeright-tauri_iOS.app */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = wrapper.application; path = "mergeright-tauri_iOS.app"; sourceTree = BUILT_PRODUCTS_DIR; };
+		7BB7C823A813B6823E13B370 /* UIKit.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = UIKit.framework; path = System/Library/Frameworks/UIKit.framework; sourceTree = SDKROOT; };
+		8EA5C4D5264EE57726176B35 /* main.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = main.m; sourceTree = "<group>"; };
+		98FE18E888E4DB58FC7C17A0 /* WidgetSnapshot.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WidgetSnapshot.swift; sourceTree = "<group>"; };
+		A3EA80DBB464BA1D116594F1 /* Metal.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = Metal.framework; path = System/Library/Frameworks/Metal.framework; sourceTree = SDKROOT; };
+		A824B21AD19E29A87FFC988F /* WidgetKit.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = WidgetKit.framework; path = System/Library/Frameworks/WidgetKit.framework; sourceTree = SDKROOT; };
+		A959FEA3DB4EA1522482F91E /* MergeRightWidget.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MergeRightWidget.swift; sourceTree = "<group>"; };
+		CBD067F5469C5CB3F29521CE /* CoreGraphics.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = CoreGraphics.framework; path = System/Library/Frameworks/CoreGraphics.framework; sourceTree = SDKROOT; };
+		E0CA9CFEEE4064735B5422B5 /* LICENSE */ = {isa = PBXFileReference; path = LICENSE; sourceTree = "<group>"; };
+		F69D30378AFA7E5F0129447C /* UserNotifications.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = UserNotifications.framework; path = System/Library/Frameworks/UserNotifications.framework; sourceTree = SDKROOT; };
+/* End PBXFileReference section */
+
+/* Begin PBXFrameworksBuildPhase section */
+		8A4B7F0974F1F45CFD3A4C03 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				66B9EEEA3D48FF5733BBE37F /* BackgroundTasks.framework in Frameworks */,
+				583AA8E177EAD31B5364B56E /* CoreGraphics.framework in Frameworks */,
+				0DE0327DFC4EBECA6110E83E /* Metal.framework in Frameworks */,
+				C79188072F884A4751E863B5 /* MetalKit.framework in Frameworks */,
+				9A782BDD4281EE8E5E86A62C /* QuartzCore.framework in Frameworks */,
+				13604B5A811EC95E559D750A /* Security.framework in Frameworks */,
+				5093B30A039176AE53F6449A /* UIKit.framework in Frameworks */,
+				00BCB5B8E3F5CCD73BEB39E6 /* UserNotifications.framework in Frameworks */,
+				D39DE95ECBE7C3F7DF32F747 /* WebKit.framework in Frameworks */,
+				AC9468FAB0A5F0209D5B77E1 /* WidgetKit.framework in Frameworks */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXFrameworksBuildPhase section */
+
+/* Begin PBXGroup section */
+		426F00F8364E00EB83E3E2F6 /* Frameworks */ = {
+			isa = PBXGroup;
+			children = (
+				32B8B8879A114354EFF62F03 /* BackgroundTasks.framework */,
+				CBD067F5469C5CB3F29521CE /* CoreGraphics.framework */,
+				A3EA80DBB464BA1D116594F1 /* Metal.framework */,
+				3AFC39983EE7B46A688616A2 /* MetalKit.framework */,
+				5A5688DDFE77822A4BAF3E08 /* QuartzCore.framework */,
+				7553FA025483BCA455F43817 /* Security.framework */,
+				7BB7C823A813B6823E13B370 /* UIKit.framework */,
+				F69D30378AFA7E5F0129447C /* UserNotifications.framework */,
+				2B758096367D78BF11DB3B1A /* WebKit.framework */,
+				A824B21AD19E29A87FFC988F /* WidgetKit.framework */,
+			);
+			name = Frameworks;
+			sourceTree = "<group>";
+		};
+		549736ED19A09D958437C919 /* Sources */ = {
+			isa = PBXGroup;
+			children = (
+				8EA5C4D5264EE57726176B35 /* main.m */,
+				16387E577FABA282C3D58E76 /* Platform.h */,
+				29B27BC88A2FC8034C81B565 /* Platform.swift */,
+				3A35787C64AEC4992788B3C6 /* Shortcuts.swift */,
+			);
+			path = Sources;
+			sourceTree = "<group>";
+		};
+		8A01114CCDC04B8B688AEB6C /* Products */ = {
+			isa = PBXGroup;
+			children = (
+				7946A6D0370F0800A178699A /* mergeright-tauri_iOS.app */,
+				24C63FE2D22AF8F2CDAFD502 /* MergeRightWidget.appex */,
+			);
+			name = Products;
+			sourceTree = "<group>";
+		};
+		B543C445D292EAE411FB03FB /* Shared */ = {
+			isa = PBXGroup;
+			children = (
+				98FE18E888E4DB58FC7C17A0 /* WidgetSnapshot.swift */,
+			);
+			path = Shared;
+			sourceTree = "<group>";
+		};
+		BB9EA26762788ED1487E5E22 /* Widget */ = {
+			isa = PBXGroup;
+			children = (
+				02862780D21FD616C582C7B8 /* Info.plist */,
+				4BB5C131B27903766474FF5F /* MergeRightWidget.entitlements */,
+				A959FEA3DB4EA1522482F91E /* MergeRightWidget.swift */,
+			);
+			path = Widget;
+			sourceTree = "<group>";
+		};
+		C307198A6F5F18F05494F63D /* tauri-mergeright */ = {
+			isa = PBXGroup;
+			children = (
+				E0CA9CFEEE4064735B5422B5 /* LICENSE */,
+				71030BA24E585245C8CB58AE /* THIRD_PARTY_NOTICES.md */,
+			);
+			name = "tauri-mergeright";
+			path = ../../..;
+			sourceTree = "<group>";
+		};
+		C82A149CD5B8EA616C8D5FBC = {
+			isa = PBXGroup;
+			children = (
+				5A720D2329182EDFD2F67BC6 /* Assets.xcassets */,
+				3D5FDD830D67E903B7448504 /* LaunchScreen.storyboard */,
+				B543C445D292EAE411FB03FB /* Shared */,
+				549736ED19A09D958437C919 /* Sources */,
+				C307198A6F5F18F05494F63D /* tauri-mergeright */,
+				BB9EA26762788ED1487E5E22 /* Widget */,
+				426F00F8364E00EB83E3E2F6 /* Frameworks */,
+				8A01114CCDC04B8B688AEB6C /* Products */,
+			);
+			sourceTree = "<group>";
+		};
+/* End PBXGroup section */
+
+/* Begin PBXNativeTarget section */
+		2E8A9DC2172EB752D6FDDB8B /* mergeright-tauri_iOS */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = F8BE135ED48F0401FB7CCD88 /* Build configuration list for PBXNativeTarget "mergeright-tauri_iOS" */;
+			buildPhases = (
+				861D8A9CB5FBE2080D8AA1FD /* Build Tauri */,
+				DB51797170EA0F469DDD9565 /* Sources */,
+				86E23716C8AE438952D1D02D /* Resources */,
+				8A4B7F0974F1F45CFD3A4C03 /* Frameworks */,
+				E09A1B0EC3FA263156EEB71B /* Embed Foundation Extensions */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+				822D01694D8903A05AA88B46 /* PBXTargetDependency */,
+			);
+			name = "mergeright-tauri_iOS";
+			packageProductDependencies = (
+			);
+			productName = "mergeright-tauri_iOS";
+			productReference = 7946A6D0370F0800A178699A /* mergeright-tauri_iOS.app */;
+			productType = "com.apple.product-type.application";
+		};
+		C8A3438EBA96B0C45247644A /* MergeRightWidget */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = 6C0F71BEC8ED31570D25E9D8 /* Build configuration list for PBXNativeTarget "MergeRightWidget" */;
+			buildPhases = (
+				FE7BF96BCC4273D6FBEBE65A /* Sources */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+			);
+			name = MergeRightWidget;
+			packageProductDependencies = (
+			);
+			productName = MergeRightWidget;
+			productReference = 24C63FE2D22AF8F2CDAFD502 /* MergeRightWidget.appex */;
+			productType = "com.apple.product-type.app-extension";
+		};
+/* End PBXNativeTarget section */
+
+/* Begin PBXProject section */
+		4D9AB3FA2C547E202F696346 /* Project object */ = {
+			isa = PBXProject;
+			attributes = {
+				BuildIndependentTargetsInParallel = YES;
+				LastUpgradeCheck = 1430;
+				TargetAttributes = {
+					2E8A9DC2172EB752D6FDDB8B = {
+						ProvisioningStyle = Automatic;
+					};
+					C8A3438EBA96B0C45247644A = {
+						ProvisioningStyle = Automatic;
+					};
+				};
+			};
+			buildConfigurationList = 41897EF692A839168107B4F3 /* Build configuration list for PBXProject "mergeright-tauri" */;
+			developmentRegion = en;
+			hasScannedForEncodings = 0;
+			knownRegions = (
+				Base,
+				en,
+			);
+			mainGroup = C82A149CD5B8EA616C8D5FBC;
+			minimizedProjectReferenceProxies = 1;
+			preferredProjectObjectVersion = 77;
+			productRefGroup = 8A01114CCDC04B8B688AEB6C /* Products */;
+			projectDirPath = "";
+			projectRoot = "";
+			targets = (
+				2E8A9DC2172EB752D6FDDB8B /* mergeright-tauri_iOS */,
+				C8A3438EBA96B0C45247644A /* MergeRightWidget */,
+			);
+		};
+/* End PBXProject section */
+
+/* Begin PBXResourcesBuildPhase section */
+		86E23716C8AE438952D1D02D /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				CBC6BEF7B0973D23D5969142 /* Assets.xcassets in Resources */,
+				DDBD09B4DBD1299C4BD429F7 /* LICENSE in Resources */,
+				85EBD79DD1BB4C5C597B87D7 /* LaunchScreen.storyboard in Resources */,
+				57DDEE95E0D20405071720A2 /* THIRD_PARTY_NOTICES.md in Resources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXResourcesBuildPhase section */
+
+/* Begin PBXShellScriptBuildPhase section */
+		861D8A9CB5FBE2080D8AA1FD /* Build Tauri */ = {
+			isa = PBXShellScriptBuildPhase;
+			alwaysOutOfDate = 1;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			inputFileListPaths = (
+			);
+			inputPaths = (
+			);
+			name = "Build Tauri";
+			outputFileListPaths = (
+			);
+			outputPaths = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+			shellPath = /bin/sh;
+			shellScript = "/bin/sh \"$SRCROOT/build-rust.sh\"";
+		};
+/* End PBXShellScriptBuildPhase section */
+
+/* Begin PBXSourcesBuildPhase section */
+		DB51797170EA0F469DDD9565 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				5741915F64C2721F45D722B9 /* Platform.swift in Sources */,
+				0ED2B79EE9D6EB3D5441F017 /* Shortcuts.swift in Sources */,
+				AB883FD85B734792D2D79BBC /* WidgetSnapshot.swift in Sources */,
+				FDB2F68ECD34E3E0ED6384E0 /* main.m in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		FE7BF96BCC4273D6FBEBE65A /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				73B9FF34E6E794D8E75D7CBA /* MergeRightWidget.swift in Sources */,
+				B42D8619F1628347A456C7CD /* WidgetSnapshot.swift in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXSourcesBuildPhase section */
+
+/* Begin PBXTargetDependency section */
+		822D01694D8903A05AA88B46 /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			target = C8A3438EBA96B0C45247644A /* MergeRightWidget */;
+			targetProxy = D073E779F47A8D9DF31EA073 /* PBXContainerItemProxy */;
+		};
+/* End PBXTargetDependency section */
+
+/* Begin XCBuildConfiguration section */
+		078D8657015079640D70F25B /* release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				APPLICATION_EXTENSION_API_ONLY = YES;
+				CODE_SIGN_ENTITLEMENTS = Widget/MergeRightWidget.entitlements;
+				INFOPLIST_FILE = Widget/Info.plist;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+					"@executable_path/../../Frameworks",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = com.fitzgeraldweb.mergeright.tauri.widget;
+				SDKROOT = iphoneos;
+				SKIP_INSTALL = YES;
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = release;
+		};
+		23E0CC5CCB5BAD8C17F1B07E /* debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ALWAYS_EMBED_SWIFT_STANDARD_LIBRARIES = YES;
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				CODE_SIGN_ENTITLEMENTS = "mergeright-tauri_iOS/mergeright-tauri_iOS.entitlements";
+				CODE_SIGN_IDENTITY = "iPhone Developer";
+				ENABLE_USER_SCRIPT_SANDBOXING = NO;
+				INFOPLIST_FILE = "mergeright-tauri_iOS/Info.plist";
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+				);
+				LIBRARY_SEARCH_PATHS = (
+					"$(inherited)",
+					"$(BUILT_PRODUCTS_DIR)/$(CURRENT_ARCH)",
+					"$(SDKROOT)/usr/lib/swift",
+					"$(TOOLCHAIN_DIR)/usr/lib/swift/$(PLATFORM_NAME)",
+				);
+				OTHER_LDFLAGS = (
+					"$(inherited)",
+					"-lapp",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = com.fitzgeraldweb.mergeright.tauri;
+				PRODUCT_NAME = MergeRight;
+				SDKROOT = iphoneos;
+				SWIFT_OBJC_BRIDGING_HEADER = Sources/Platform.h;
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = debug;
+		};
+		2793C8271D2D83972A83B4FE /* release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ALWAYS_SEARCH_USER_PATHS = NO;
+				CLANG_ANALYZER_NONNULL = YES;
+				CLANG_ANALYZER_NUMBER_OBJECT_CONVERSION = YES_AGGRESSIVE;
+				CLANG_CXX_LANGUAGE_STANDARD = "gnu++14";
+				CLANG_CXX_LIBRARY = "libc++";
+				CLANG_ENABLE_MODULES = YES;
+				CLANG_ENABLE_OBJC_ARC = YES;
+				CLANG_ENABLE_OBJC_WEAK = YES;
+				CLANG_WARN_BLOCK_CAPTURE_AUTORELEASING = YES;
+				CLANG_WARN_BOOL_CONVERSION = YES;
+				CLANG_WARN_COMMA = YES;
+				CLANG_WARN_CONSTANT_CONVERSION = YES;
+				CLANG_WARN_DEPRECATED_OBJC_IMPLEMENTATIONS = YES;
+				CLANG_WARN_DIRECT_OBJC_ISA_USAGE = YES_ERROR;
+				CLANG_WARN_DOCUMENTATION_COMMENTS = YES;
+				CLANG_WARN_EMPTY_BODY = YES;
+				CLANG_WARN_ENUM_CONVERSION = YES;
+				CLANG_WARN_INFINITE_RECURSION = YES;
+				CLANG_WARN_INT_CONVERSION = YES;
+				CLANG_WARN_NON_LITERAL_NULL_CONVERSION = YES;
+				CLANG_WARN_OBJC_IMPLICIT_RETAIN_SELF = YES;
+				CLANG_WARN_OBJC_LITERAL_CONVERSION = YES;
+				CLANG_WARN_OBJC_ROOT_CLASS = YES_ERROR;
+				CLANG_WARN_QUOTED_INCLUDE_IN_FRAMEWORK_HEADER = YES;
+				CLANG_WARN_RANGE_LOOP_ANALYSIS = YES;
+				CLANG_WARN_STRICT_PROTOTYPES = YES;
+				CLANG_WARN_SUSPICIOUS_MOVE = YES;
+				CLANG_WARN_UNGUARDED_AVAILABILITY = YES_AGGRESSIVE;
+				CLANG_WARN_UNREACHABLE_CODE = YES;
+				CLANG_WARN__DUPLICATE_METHOD_MATCH = YES;
+				CODE_SIGN_STYLE = Automatic;
+				COPY_PHASE_STRIP = NO;
+				CURRENT_PROJECT_VERSION = 1;
+				DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym";
+				ENABLE_NS_ASSERTIONS = NO;
+				ENABLE_STRICT_OBJC_MSGSEND = YES;
+				GCC_C_LANGUAGE_STANDARD = gnu11;
+				GCC_NO_COMMON_BLOCKS = YES;
+				GCC_WARN_64_TO_32_BIT_CONVERSION = YES;
+				GCC_WARN_ABOUT_RETURN_TYPE = YES_ERROR;
+				GCC_WARN_UNDECLARED_SELECTOR = YES;
+				GCC_WARN_UNINITIALIZED_AUTOS = YES_AGGRESSIVE;
+				GCC_WARN_UNUSED_FUNCTION = YES;
+				GCC_WARN_UNUSED_VARIABLE = YES;
+				IPHONEOS_DEPLOYMENT_TARGET = 27.0;
+				MARKETING_VERSION = 0.1.0;
+				MTL_ENABLE_DEBUG_INFO = NO;
+				MTL_FAST_MATH = YES;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SDKROOT = iphoneos;
+				SWIFT_COMPILATION_MODE = wholemodule;
+				SWIFT_OPTIMIZATION_LEVEL = "-O";
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = release;
+		};
+		8CD7609442FF2203AA5BECBC /* debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ALWAYS_SEARCH_USER_PATHS = NO;
+				CLANG_ANALYZER_NONNULL = YES;
+				CLANG_ANALYZER_NUMBER_OBJECT_CONVERSION = YES_AGGRESSIVE;
+				CLANG_CXX_LANGUAGE_STANDARD = "gnu++14";
+				CLANG_CXX_LIBRARY = "libc++";
+				CLANG_ENABLE_MODULES = YES;
+				CLANG_ENABLE_OBJC_ARC = YES;
+				CLANG_ENABLE_OBJC_WEAK = YES;
+				CLANG_WARN_BLOCK_CAPTURE_AUTORELEASING = YES;
+				CLANG_WARN_BOOL_CONVERSION = YES;
+				CLANG_WARN_COMMA = YES;
+				CLANG_WARN_CONSTANT_CONVERSION = YES;
+				CLANG_WARN_DEPRECATED_OBJC_IMPLEMENTATIONS = YES;
+				CLANG_WARN_DIRECT_OBJC_ISA_USAGE = YES_ERROR;
+				CLANG_WARN_DOCUMENTATION_COMMENTS = YES;
+				CLANG_WARN_EMPTY_BODY = YES;
+				CLANG_WARN_ENUM_CONVERSION = YES;
+				CLANG_WARN_INFINITE_RECURSION = YES;
+				CLANG_WARN_INT_CONVERSION = YES;
+				CLANG_WARN_NON_LITERAL_NULL_CONVERSION = YES;
+				CLANG_WARN_OBJC_IMPLICIT_RETAIN_SELF = YES;
+				CLANG_WARN_OBJC_LITERAL_CONVERSION = YES;
+				CLANG_WARN_OBJC_ROOT_CLASS = YES_ERROR;
+				CLANG_WARN_QUOTED_INCLUDE_IN_FRAMEWORK_HEADER = YES;
+				CLANG_WARN_RANGE_LOOP_ANALYSIS = YES;
+				CLANG_WARN_STRICT_PROTOTYPES = YES;
+				CLANG_WARN_SUSPICIOUS_MOVE = YES;
+				CLANG_WARN_UNGUARDED_AVAILABILITY = YES_AGGRESSIVE;
+				CLANG_WARN_UNREACHABLE_CODE = YES;
+				CLANG_WARN__DUPLICATE_METHOD_MATCH = YES;
+				CODE_SIGN_STYLE = Automatic;
+				COPY_PHASE_STRIP = NO;
+				CURRENT_PROJECT_VERSION = 1;
+				DEBUG_INFORMATION_FORMAT = dwarf;
+				ENABLE_STRICT_OBJC_MSGSEND = YES;
+				ENABLE_TESTABILITY = YES;
+				GCC_C_LANGUAGE_STANDARD = gnu11;
+				GCC_DYNAMIC_NO_PIC = NO;
+				GCC_NO_COMMON_BLOCKS = YES;
+				GCC_OPTIMIZATION_LEVEL = 0;
+				GCC_PREPROCESSOR_DEFINITIONS = (
+					"$(inherited)",
+					"DEBUG=1",
+				);
+				GCC_WARN_64_TO_32_BIT_CONVERSION = YES;
+				GCC_WARN_ABOUT_RETURN_TYPE = YES_ERROR;
+				GCC_WARN_UNDECLARED_SELECTOR = YES;
+				GCC_WARN_UNINITIALIZED_AUTOS = YES_AGGRESSIVE;
+				GCC_WARN_UNUSED_FUNCTION = YES;
+				GCC_WARN_UNUSED_VARIABLE = YES;
+				IPHONEOS_DEPLOYMENT_TARGET = 27.0;
+				MARKETING_VERSION = 0.1.0;
+				MTL_ENABLE_DEBUG_INFO = INCLUDE_SOURCE;
+				MTL_FAST_MATH = YES;
+				ONLY_ACTIVE_ARCH = YES;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SDKROOT = iphoneos;
+				SWIFT_ACTIVE_COMPILATION_CONDITIONS = DEBUG;
+				SWIFT_OPTIMIZATION_LEVEL = "-Onone";
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = debug;
+		};
+		CCF3543669C51F2910AC0C03 /* release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ALWAYS_EMBED_SWIFT_STANDARD_LIBRARIES = YES;
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				CODE_SIGN_ENTITLEMENTS = "mergeright-tauri_iOS/mergeright-tauri_iOS.entitlements";
+				CODE_SIGN_IDENTITY = "iPhone Developer";
+				ENABLE_USER_SCRIPT_SANDBOXING = NO;
+				INFOPLIST_FILE = "mergeright-tauri_iOS/Info.plist";
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+				);
+				LIBRARY_SEARCH_PATHS = (
+					"$(inherited)",
+					"$(BUILT_PRODUCTS_DIR)/$(CURRENT_ARCH)",
+					"$(SDKROOT)/usr/lib/swift",
+					"$(TOOLCHAIN_DIR)/usr/lib/swift/$(PLATFORM_NAME)",
+				);
+				OTHER_LDFLAGS = (
+					"$(inherited)",
+					"-lapp",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = com.fitzgeraldweb.mergeright.tauri;
+				PRODUCT_NAME = MergeRight;
+				SDKROOT = iphoneos;
+				SWIFT_OBJC_BRIDGING_HEADER = Sources/Platform.h;
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = release;
+		};
+		F8D31EEC472B3ACA37174FE9 /* debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				APPLICATION_EXTENSION_API_ONLY = YES;
+				CODE_SIGN_ENTITLEMENTS = Widget/MergeRightWidget.entitlements;
+				INFOPLIST_FILE = Widget/Info.plist;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+					"@executable_path/../../Frameworks",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = com.fitzgeraldweb.mergeright.tauri.widget;
+				SDKROOT = iphoneos;
+				SKIP_INSTALL = YES;
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = debug;
+		};
+/* End XCBuildConfiguration section */
+
+/* Begin XCConfigurationList section */
+		41897EF692A839168107B4F3 /* Build configuration list for PBXProject "mergeright-tauri" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				8CD7609442FF2203AA5BECBC /* debug */,
+				2793C8271D2D83972A83B4FE /* release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = debug;
+		};
+		6C0F71BEC8ED31570D25E9D8 /* Build configuration list for PBXNativeTarget "MergeRightWidget" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				F8D31EEC472B3ACA37174FE9 /* debug */,
+				078D8657015079640D70F25B /* release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = debug;
+		};
+		F8BE135ED48F0401FB7CCD88 /* Build configuration list for PBXNativeTarget "mergeright-tauri_iOS" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				23E0CC5CCB5BAD8C17F1B07E /* debug */,
+				CCF3543669C51F2910AC0C03 /* release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = debug;
+		};
+/* End XCConfigurationList section */
+	};
+	rootObject = 4D9AB3FA2C547E202F696346 /* Project object */;
+}

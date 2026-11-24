@@ -1,0 +1,548 @@
+use serde_json::Value;
+use tauri::AppHandle;
+use url::Url;
+
+#[cfg(any(target_os = "macos", target_os = "ios"))]
+pub fn validate_symbol_names(names: &[String]) -> Result<(), String> {
+    if names.len() > 128
+        || names.iter().any(|name| {
+            name.is_empty()
+                || name.len() > 80
+                || !name
+                    .bytes()
+                    .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'.' || byte == b'@')
+        })
+    {
+        return Err("Invalid system symbol names".into());
+    }
+    Ok(())
+}
+
+/// A symbol request is `name`, or `name@side@weight`: a square of `side` device pixels
+/// (4-256) in a CSS font weight (100-900). A bare name keeps the 64px regular-weight bitmap.
+pub fn symbol_request(key: &str) -> (&str, u16, u16) {
+    let mut parts = key.split('@');
+    let name = parts.next().unwrap_or_default();
+    let side = parts
+        .next()
+        .and_then(|value| value.parse().ok())
+        .filter(|side| (4..=256).contains(side))
+        .unwrap_or(64);
+    let weight = parts
+        .next()
+        .and_then(|value| value.parse().ok())
+        .filter(|weight| (100..=900).contains(weight))
+        .unwrap_or(400);
+    (name, side, weight)
+}
+
+pub fn legacy_preferences() -> Option<Vec<u8>> {
+    #[cfg(any(target_os = "macos", target_os = "ios"))]
+    {
+        use objc2_foundation::{NSBundle, NSString, NSUserDefaults};
+
+        let identifier = NSBundle::mainBundle().bundleIdentifier()?;
+        if identifier.to_string() == "com.fitzgeraldweb.mergeright" {
+            return NSUserDefaults::standardUserDefaults()
+                .dataForKey(&NSString::from_str("preferences"))
+                .map(|data| data.to_vec());
+        }
+    }
+    None
+}
+
+#[cfg(target_os = "ios")]
+pub(crate) mod ios {
+    use std::collections::BTreeMap;
+    use std::ffi::{c_char, c_void, CStr, CString};
+    use std::sync::atomic::{AtomicU64, Ordering};
+    use std::sync::Mutex;
+    use tokio::sync::oneshot;
+
+    extern "C" {
+        fn mergeright_ios_register_main_view(view: *mut c_void);
+        fn mergeright_ios_open_url(url: *const c_char);
+        fn mergeright_ios_copy_text(text: *const c_char);
+        fn mergeright_ios_write_widget(json: *const c_char);
+        fn mergeright_ios_configure_background_refresh(configured: bool);
+        fn mergeright_ios_notify(json: *const c_char);
+        fn mergeright_ios_open_settings();
+        fn mergeright_ios_notification_status(
+            request: u64,
+            authorize: bool,
+            completion: extern "C" fn(u64, i32),
+        );
+        fn mergeright_ios_review_feedback();
+        fn mergeright_ios_paste_token(request: u64, completion: extern "C" fn(u64, *const c_char));
+        fn mergeright_ios_system_symbols(
+            names: *const u8,
+            length: usize,
+            context: *mut c_void,
+            completion: extern "C" fn(*mut c_void, *const u8, usize),
+        );
+    }
+
+    pub fn register_main_view(window: &tauri::WebviewWindow) {
+        let _ = window.with_webview(|webview| {
+            // Tauri invokes this callback on the main thread.
+            unsafe { mergeright_ios_register_main_view(webview.inner()) };
+        });
+    }
+
+    pub fn open(url: &str) {
+        if let Ok(value) = CString::new(url) {
+            // The iOS shim (gen/apple/Sources) copies the string before dispatching to the UI thread.
+            unsafe { mergeright_ios_open_url(value.as_ptr()) };
+        }
+    }
+
+    pub fn copy_text(text: &str) -> Result<(), String> {
+        let value = CString::new(text).map_err(|_| "Clipboard text contains a null character.")?;
+        unsafe { mergeright_ios_copy_text(value.as_ptr()) };
+        Ok(())
+    }
+
+    pub fn widget(json: &str) {
+        if let Ok(value) = CString::new(json) {
+            unsafe { mergeright_ios_write_widget(value.as_ptr()) };
+        }
+    }
+
+    pub fn configure_background_refresh(configured: bool) {
+        unsafe { mergeright_ios_configure_background_refresh(configured) };
+    }
+
+    pub fn notify(json: &str) {
+        if let Ok(value) = CString::new(json) {
+            unsafe { mergeright_ios_notify(value.as_ptr()) };
+        }
+    }
+
+    pub fn open_settings() {
+        unsafe { mergeright_ios_open_settings() };
+    }
+
+    pub fn review_feedback() {
+        unsafe { mergeright_ios_review_feedback() };
+    }
+
+    type Symbols = BTreeMap<String, String>;
+
+    extern "C" fn receive_symbols(context: *mut c_void, bytes: *const u8, length: usize) {
+        // The iOS shim invokes this callback synchronously while its response and our result are live.
+        let response = unsafe { std::slice::from_raw_parts(bytes, length) };
+        let output = unsafe { &mut *context.cast::<Symbols>() };
+        if let Ok(symbols) = serde_json::from_slice(response) {
+            *output = symbols;
+        }
+    }
+
+    #[tauri::command]
+    pub async fn ios_system_symbols(
+        app: tauri::AppHandle,
+        names: Vec<String>,
+    ) -> Result<Symbols, String> {
+        super::validate_symbol_names(&names)?;
+        let json = serde_json::to_vec(&names).map_err(|error| error.to_string())?;
+        let (send, receive) = oneshot::channel();
+        app.run_on_main_thread(move || {
+            let mut result = Symbols::new();
+            unsafe {
+                mergeright_ios_system_symbols(
+                    json.as_ptr(),
+                    json.len(),
+                    (&mut result as *mut Symbols).cast(),
+                    receive_symbols,
+                );
+            }
+            let _ = send.send(result);
+        })
+        .map_err(|error| error.to_string())?;
+        receive.await.map_err(|error| error.to_string())
+    }
+
+    static STATUS_GATE: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+    static STATUS_REQUEST: AtomicU64 = AtomicU64::new(0);
+    static STATUS_REPLY: Mutex<Option<(u64, oneshot::Sender<i32>)>> = Mutex::new(None);
+
+    extern "C" fn status_reply(request: u64, status: i32) {
+        if let Ok(mut reply) = STATUS_REPLY.lock() {
+            if reply.as_ref().is_some_and(|(id, _)| *id == request) {
+                if let Some((_, reply)) = reply.take() {
+                    let _ = reply.send(status);
+                }
+            }
+        }
+    }
+
+    pub async fn status(authorize: bool) -> i32 {
+        let _gate = STATUS_GATE.lock().await;
+        let (reply, receiver) = oneshot::channel();
+        let request = STATUS_REQUEST.fetch_add(1, Ordering::Relaxed);
+        if let Ok(mut current) = STATUS_REPLY.lock() {
+            *current = Some((request, reply));
+        } else {
+            return -1;
+        }
+        unsafe { mergeright_ios_notification_status(request, authorize, status_reply) };
+        receiver.await.unwrap_or(-1)
+    }
+
+    static PASTE_GATE: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+    static PASTE_REQUEST: AtomicU64 = AtomicU64::new(0);
+    static PASTE_REPLY: Mutex<Option<(u64, oneshot::Sender<Option<String>>)>> = Mutex::new(None);
+
+    extern "C" fn paste_reply(request: u64, token: *const c_char) {
+        let Ok(mut reply) = PASTE_REPLY.lock() else {
+            return;
+        };
+        if !reply.as_ref().is_some_and(|(id, _)| *id == request) {
+            return;
+        }
+        let token = if token.is_null() {
+            None
+        } else {
+            // The iOS shim owns the pointer for this callback. Copy the token before it returns.
+            unsafe { CStr::from_ptr(token) }
+                .to_str()
+                .ok()
+                .map(str::to_owned)
+        };
+        if let Some((_, reply)) = reply.take() {
+            let _ = reply.send(token);
+        }
+    }
+
+    pub async fn paste_token() -> Option<String> {
+        let _gate = PASTE_GATE.lock().await;
+        let (reply, receiver) = oneshot::channel();
+        let request = PASTE_REQUEST.fetch_add(1, Ordering::Relaxed);
+        *PASTE_REPLY.lock().ok()? = Some((request, reply));
+        unsafe { mergeright_ios_paste_token(request, paste_reply) };
+        receiver.await.ok().flatten()
+    }
+}
+
+#[cfg(target_os = "ios")]
+pub use ios::register_main_view;
+
+#[cfg(target_os = "macos")]
+mod mac {
+    use super::*;
+    use block2::RcBlock;
+    use objc2::{
+        rc::Retained,
+        runtime::{AnyClass, AnyObject, Bool},
+        MainThreadMarker,
+    };
+    use objc2_app_kit::{NSApplication, NSPasteboard, NSPasteboardTypeString, NSWorkspace};
+    use objc2_foundation::{ns_string, NSBundle, NSError, NSString, NSURL};
+    use objc2_user_notifications::{
+        UNAuthorizationOptions, UNNotificationSettings, UNUserNotificationCenter,
+    };
+
+    #[link(name = "ServiceManagement", kind = "framework")]
+    extern "C" {}
+
+    #[link(name = "Foundation", kind = "framework")]
+    extern "C" {
+        fn NSLog(format: *const NSString, ...);
+    }
+
+    pub fn open(app: &AppHandle, url: &Url) -> Result<(), String> {
+        let url = url.to_string();
+        app.run_on_main_thread(move || {
+            if let Some(url) = NSURL::URLWithString(&NSString::from_str(&url)) {
+                NSWorkspace::sharedWorkspace().openURL(&url);
+            }
+        })
+        .map_err(|error| error.to_string())
+    }
+
+    pub fn copy_text(app: &AppHandle, text: &str) -> Result<(), String> {
+        let text = text.to_owned();
+        app.run_on_main_thread(move || {
+            let pasteboard = NSPasteboard::generalPasteboard();
+            pasteboard.clearContents();
+            pasteboard.setString_forType(&NSString::from_str(&text), unsafe {
+                NSPasteboardTypeString
+            });
+        })
+        .map_err(|error| error.to_string())
+    }
+
+    pub fn badge(app: &AppHandle, count: u64) {
+        let _ = app.run_on_main_thread(move || {
+            let Some(main) = MainThreadMarker::new() else {
+                return;
+            };
+            let label = (count > 0).then(|| NSString::from_str(&count.to_string()));
+            NSApplication::sharedApplication(main)
+                .dockTile()
+                .setBadgeLabel(label.as_deref());
+        });
+    }
+
+    pub fn request_notifications(app: &AppHandle) {
+        let _ = app.run_on_main_thread(|| {
+            if NSBundle::mainBundle().bundleIdentifier().is_none() {
+                return;
+            }
+            let completion = RcBlock::new(|_granted: Bool, _error: *mut NSError| {});
+            UNUserNotificationCenter::currentNotificationCenter()
+                .requestAuthorizationWithOptions_completionHandler(
+                    UNAuthorizationOptions::Alert
+                        | UNAuthorizationOptions::Badge
+                        | UNAuthorizationOptions::Sound,
+                    &completion,
+                );
+        });
+    }
+
+    pub async fn notification_status(app: &AppHandle) -> i32 {
+        let (reply, receiver) = tokio::sync::oneshot::channel();
+        let reply = std::sync::Mutex::new(Some(reply));
+        let scheduled = app.run_on_main_thread(move || {
+            if NSBundle::mainBundle().bundleIdentifier().is_none() {
+                return;
+            }
+            let callback =
+                RcBlock::new(move |settings: std::ptr::NonNull<UNNotificationSettings>| {
+                    let status = unsafe { settings.as_ref() }.authorizationStatus().0 as i32;
+                    if let Ok(mut reply) = reply.lock() {
+                        if let Some(reply) = reply.take() {
+                            let _ = reply.send(status);
+                        }
+                    }
+                });
+            UNUserNotificationCenter::currentNotificationCenter()
+                .getNotificationSettingsWithCompletionHandler(&callback);
+        });
+        if scheduled.is_err() {
+            return 0;
+        }
+        receiver.await.unwrap_or(0)
+    }
+
+    pub fn notify(app: &AppHandle, notice: &Value) {
+        let notice = notice.clone();
+        let _ = app.run_on_main_thread(move || {
+            if NSBundle::mainBundle().bundleIdentifier().is_none() {
+                return;
+            }
+            if let Some(request) = crate::desktop_notifications::request(&notice) {
+                let completion = RcBlock::new(|error: *mut NSError| {
+                    // UserNotifications keeps the callback argument valid during this call.
+                    let Some(error) = (unsafe { error.as_ref() }) else {
+                        return;
+                    };
+                    let message = NSString::from_str(&format!(
+                        "MergeRight notification submission failed ({} {})",
+                        error.domain(),
+                        error.code()
+                    ));
+                    // A fixed format keeps the diagnostic data from being interpreted as a format.
+                    unsafe { NSLog(ns_string!("%@"), std::ptr::from_ref(&*message)) };
+                });
+                UNUserNotificationCenter::currentNotificationCenter()
+                    .addNotificationRequest_withCompletionHandler(&request, Some(&completion));
+            }
+        });
+    }
+
+    pub fn set_login_item(enabled: bool) -> Result<(), String> {
+        if NSBundle::mainBundle().bundleIdentifier().is_none() {
+            return Err("Launch at login requires the packaged MergeRight app.".into());
+        }
+        let service = AnyClass::get(c"SMAppService").ok_or("Launch at login is unavailable.")?;
+        // SMAppService is provided by the linked ServiceManagement framework on macOS 14.
+        let app: Retained<AnyObject> = unsafe { objc2::msg_send![service, mainAppService] };
+        let mut error: *mut NSError = std::ptr::null_mut();
+        let ok: Bool = if enabled {
+            unsafe { objc2::msg_send![&*app, registerAndReturnError: &mut error] }
+        } else {
+            unsafe { objc2::msg_send![&*app, unregisterAndReturnError: &mut error] }
+        };
+        if ok.as_bool() {
+            Ok(())
+        } else if let Some(error) = unsafe { error.as_ref() } {
+            Err(error.localizedDescription().to_string())
+        } else {
+            Err("Could not change launch at login.".into())
+        }
+    }
+}
+
+pub fn open_url(app: &AppHandle, url: &Url) -> Result<(), String> {
+    #[cfg(target_os = "macos")]
+    return mac::open(app, url);
+    #[cfg(target_os = "ios")]
+    {
+        let _ = app;
+        ios::open(url.as_str());
+        Ok(())
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "ios")))]
+    {
+        let _ = (app, url);
+        Err("Opening links is unavailable on this platform.".into())
+    }
+}
+
+pub fn copy_text(app: &AppHandle, text: &str) -> Result<(), String> {
+    #[cfg(target_os = "macos")]
+    return mac::copy_text(app, text);
+    #[cfg(target_os = "ios")]
+    {
+        let _ = app;
+        ios::copy_text(text)
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "ios")))]
+    {
+        let _ = (app, text);
+        Err("Clipboard is unavailable on this platform.".into())
+    }
+}
+
+#[cfg(target_os = "ios")]
+pub async fn paste_token() -> Option<String> {
+    ios::paste_token().await
+}
+
+pub fn configure_background_refresh(configured: bool) {
+    #[cfg(target_os = "ios")]
+    ios::configure_background_refresh(configured);
+    #[cfg(not(target_os = "ios"))]
+    let _ = configured;
+}
+
+pub fn publish_widget(app: &AppHandle, snapshot: &Value) {
+    #[cfg(target_os = "macos")]
+    {
+        let waiting = snapshot["waiting"].as_u64().unwrap_or_default();
+        let ready = snapshot["readyToMerge"].as_u64().unwrap_or_default();
+        mac::badge(app, waiting.saturating_sub(ready));
+    }
+    #[cfg(target_os = "ios")]
+    {
+        let _ = app;
+        ios::widget(&snapshot.to_string());
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "ios")))]
+    let _ = (app, snapshot);
+}
+
+pub fn notify(app: &AppHandle, notice: &Value) {
+    #[cfg(target_os = "macos")]
+    mac::notify(app, notice);
+    #[cfg(target_os = "ios")]
+    {
+        let _ = app;
+        ios::notify(&notice.to_string());
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "ios")))]
+    let _ = (app, notice);
+}
+
+pub async fn request_notifications(app: &AppHandle) -> bool {
+    #[cfg(target_os = "macos")]
+    {
+        mac::request_notifications(app);
+        true
+    }
+    #[cfg(target_os = "ios")]
+    {
+        let _ = app;
+        ios::status(true).await > 0
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "ios")))]
+    {
+        let _ = app;
+        true
+    }
+}
+
+pub fn review_feedback() {
+    #[cfg(target_os = "ios")]
+    ios::review_feedback();
+}
+
+pub async fn notification_status(app: &AppHandle) -> &'static str {
+    #[cfg(target_os = "macos")]
+    let status = mac::notification_status(app).await;
+    #[cfg(target_os = "ios")]
+    let status = {
+        let _ = app;
+        ios::status(false).await
+    };
+    #[cfg(not(any(target_os = "macos", target_os = "ios")))]
+    let status = {
+        let _ = app;
+        0
+    };
+    match status {
+        -1 => "unknown",
+        1 => "denied",
+        2 => "authorized",
+        3 => "provisional",
+        4 => "ephemeral",
+        _ => "notDetermined",
+    }
+}
+
+pub fn open_notification_settings(app: &AppHandle) -> Result<(), String> {
+    #[cfg(target_os = "macos")]
+    return mac::open(
+        app,
+        &Url::parse("x-apple.systempreferences:com.apple.preference.notifications")
+            .expect("fixed macOS notification settings URL"),
+    );
+    #[cfg(target_os = "ios")]
+    {
+        let _ = app;
+        ios::open_settings();
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "ios")))]
+    let _ = app;
+    #[cfg(not(target_os = "macos"))]
+    Ok(())
+}
+
+pub fn set_login_item(enabled: bool) -> Result<(), String> {
+    #[cfg(target_os = "macos")]
+    return mac::set_login_item(enabled);
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = enabled;
+        Ok(())
+    }
+}
+
+#[cfg(target_os = "macos")]
+pub fn publish_tray(app: &AppHandle, tray: Value, has_selection: bool) {
+    use crate::desktop::{desktop_update, Desktop, TrayState};
+    use tauri::Manager;
+    let Ok(tray) = serde_json::from_value::<TrayState>(tray) else {
+        return;
+    };
+    let handle = app.clone();
+    let _ = app.run_on_main_thread(move || {
+        if let Some(desktop) = handle.try_state::<Desktop>() {
+            let _ = desktop_update(handle.clone(), desktop, tray, has_selection);
+        }
+    });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn symbol_requests_carry_size_and_weight_within_bounds() {
+        assert_eq!(symbol_request("clock.fill"), ("clock.fill", 64, 400));
+        assert_eq!(symbol_request("clock.fill@24@700"), ("clock.fill", 24, 700));
+        assert_eq!(symbol_request("clock.fill@9999@1"), ("clock.fill", 64, 400));
+        assert!(validate_symbol_names(&["clock.fill@24@700".into()]).is_ok());
+        assert!(validate_symbol_names(&["Clock".into()]).is_err());
+    }
+}

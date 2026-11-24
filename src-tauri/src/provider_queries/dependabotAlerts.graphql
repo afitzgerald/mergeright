@@ -1,0 +1,13 @@
+query DependabotAlerts($owner: String!, $name: String!, $after: String) {
+  rateLimit { limit remaining resetAt cost }
+  repository(owner: $owner, name: $name) {
+    vulnerabilityAlerts(first: 100, states: [OPEN], after: $after) {
+      pageInfo { hasNextPage endCursor }
+      nodes {
+        number
+        securityVulnerability { severity package { name } }
+        dependabotUpdate { pullRequest { number } }
+      }
+    }
+  }
+}

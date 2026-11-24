@@ -1,0 +1,119 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import { createDetail } from "../ui/detail.js";
+import { createInboxActions } from "../ui/inbox-actions.js";
+
+// Detail pane on one platform. `detail` is what the engine's "detail" call returns.
+async function open(platform, detail) {
+  const classes = new Set([platform]);
+  const classList = { contains: name => classes.has(name), toggle() {}, remove() {} };
+  globalThis.document = { body: { classList } };
+  const handlers = new Map();
+  const element = {
+    innerHTML: "", classList, style: { setProperty() {} },
+    querySelector: () => null, addEventListener: (type, handler) => handlers.set(type, handler),
+  };
+  const writes = [];
+  const view = createDetail({
+    element, onUpdate: async () => {},
+    engine: async action => {
+      if (action === "write") { writes.push(action); return {}; }
+      return action === "detail" ? detail : null;
+    },
+  });
+  await view.open(detail.pr.id);
+  return {
+    html: () => element.innerHTML, writes, view,
+    click: async (name, value) => {
+      handlers.get("click")({ target: { closest: () => ({ dataset: { detail: name, value } }) } });
+      await new Promise(resolve => setImmediate(resolve));
+      return element.innerHTML;
+    },
+  };
+}
+
+const merge = { reasons: [], final: false, needsApproval: false };
+const base = { id: "p", author: "other", title: "T", state: "open", updatedSha: "h", baseRef: "main", mergeStatus: merge };
+const screen = (platform, pr, extra = {}) =>
+  open(platform, { pr: { ...base, ...pr }, preferences: { firstDetailTab: "conversation" }, ...extra });
+const approveButton = /aria-label="Approve"/;
+
+test("iPhone approve follows viewerCanReview, not mine", async () => {
+  const hidden = await screen("mobile", { mine: false, viewerCanReview: false });
+  assert.doesNotMatch(hidden.html(), /Approve with comment/);
+  const shown = await screen("mobile", { mine: true, viewerCanReview: true });
+  assert.match(shown.html(), /Approve with comment/);
+});
+
+test("Mac offers Approve on someone else's draft and hides it on your own PR", async () => {
+  const draft = await screen("desktop", { draft: true, viewerDidAuthor: false });
+  assert.match(draft.html(), approveButton);
+  const own = await screen("desktop", { viewerDidAuthor: true, mine: true });
+  assert.doesNotMatch(own.html(), approveButton);
+  const phone = await screen("mobile", { draft: true, viewerDidAuthor: false, viewerCanReview: false });
+  assert.doesNotMatch(phone.html(), /Approve with comment/);
+});
+
+test("Mac review composer shows Approve on a draft, disabled when the PR is not open", async () => {
+  const draft = await screen("desktop", { draft: true, viewerDidAuthor: false });
+  assert.match(await draft.click("compose", "review"), /name="event" value="APPROVE">Approve/);
+  const closed = await screen("desktop", { state: "closed", viewerDidAuthor: false });
+  assert.match(await closed.click("compose", "review"), /name="event" value="REQUEST_CHANGES" disabled>Request changes/);
+});
+
+test("Mac approve shortcut works on a draft and not on a closed PR", async () => {
+  const draft = await screen("desktop", { draft: true, viewerDidAuthor: false });
+  await draft.view.shortcut("approve");
+  assert.equal(draft.writes.length, 1);
+  const closed = await screen("desktop", { state: "closed", viewerDidAuthor: false });
+  await closed.view.shortcut("approve");
+  assert.equal(closed.writes.length, 0);
+});
+
+test("the Checks verdict row ignores a running check behind a red rollup", async () => {
+  const red = await screen("mobile", { checks: "failure", viewerCanReview: true }, {
+    checks: [{ state: "failure" }, { state: "in_progress" }],
+  });
+  assert.doesNotMatch(red.html(), /<span>Checks<\/span>/);
+  const pending = await screen("mobile", { checks: "pending", viewerCanReview: true }, { checks: [{ state: "in_progress" }] });
+  assert.match(pending.html(), /<span>Checks<\/span>/);
+});
+
+test("changes requested is loud only when no request card carries it", async () => {
+  const pr = { reviewDecision: "changes_requested", viewerCanReview: true };
+  const none = await screen("mobile", pr, { reviews: [] });
+  assert.match(none.html(), /<span>Reviews<\/span>/);
+  // kim was asked again, so the roster shows a re-request, but her request card still stands.
+  const reviews = [{ id: "r2", author: { login: "kim" }, state: "CHANGES_REQUESTED", createdAt: "2026-01-01T00:00:00Z" }];
+  const carded = await screen("mobile", pr, { reviews, reviewers: [{ login: "kim" }] });
+  assert.doesNotMatch(carded.html(), /<span>Reviews<\/span>/);
+});
+
+test("the Merge verdict row and icon come from the engine's mergeStatus", async () => {
+  const blocked = await screen("mobile", { draft: true, conflicted: true,
+    mergeStatus: { reasons: ["Needs an approving review"], final: false, showInVerdict: true, verdictIcon: "lock" } });
+  assert.match(blocked.html(), /<span>Merge<\/span><small>Needs an approving review/);
+  const bare = await screen("mobile", { draft: true, conflicted: true, mergeStatus: { reasons: [], final: false } });
+  assert.doesNotMatch(bare.html(), /Still a draft|Conflicts to resolve/);
+});
+
+test("Set draft needs an open PR and the viewer to be the author or able to update", async () => {
+  const other = await screen("desktop", { mine: true, viewerDidAuthor: false }, { canUpdate: false });
+  assert.doesNotMatch(other.html(), /aria-label="Convert to draft/);
+  const author = await screen("desktop", { mine: true, viewerDidAuthor: true });
+  assert.match(author.html(), /aria-label="Convert to draft"/);
+  const maintainer = await screen("desktop", { viewerDidAuthor: false }, { canUpdate: true });
+  assert.match(maintainer.html(), /aria-label="Convert to draft/);
+});
+
+test("inbox swipe-approve gate is the engine's viewerCanReview", () => {
+  const noop = () => {};
+  const target = { addEventListener: noop, before: noop, classList: { add: noop, remove: noop }, setAttribute: noop,
+    querySelector: () => null, querySelectorAll: () => [] };
+  globalThis.document = { createElement: () => target, addEventListener: noop, body: { classList: { contains: () => false } } };
+  const actions = createInboxActions({ rows: target, menu: target, mobile: true, findRow: () => undefined,
+    hasQueuedDraft: () => false, run: noop });
+  const row = fields => actions.wrap({ id: "a", state: "open", ...fields }, "");
+  assert.doesNotMatch(row({ mine: false, draft: false, viewerCanReview: false }), /swipe-actions leading/);
+  assert.match(row({ mine: true, draft: false, viewerCanReview: true }), /swipe-actions leading/);
+});

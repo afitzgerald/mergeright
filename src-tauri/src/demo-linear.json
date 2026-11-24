@@ -1,0 +1,433 @@
+{
+  "id": "demo-issue",
+  "identifier": "AUTH-42",
+  "title": "Users are logged out when two tabs refresh at once",
+  "url": "https://linear.app/acme/issue/AUTH-42",
+  "dueDate": "2026-11-07",
+  "createdAt": "2026-10-20T08:30:00.000Z",
+  "priority": 2,
+  "priorityLabel": "High",
+  "description": "## Problem\n\nTwo tabs refresh the token together and the slower write wins.\n\n- [x] Reproduce with two tabs\n- [ ] Ship the fix",
+  "state": {
+    "name": "In Review",
+    "color": "#0f783c",
+    "type": "started",
+    "id": "s3"
+  },
+  "assignee": {
+    "name": "Priya",
+    "id": "u1"
+  },
+  "creator": {
+    "name": "Dana",
+    "id": "u2"
+  },
+  "team": {
+    "id": "demo-team"
+  },
+  "project": {
+    "name": "Session reliability"
+  },
+  "releases": {
+    "nodes": [
+      {
+        "id": "r1",
+        "name": "release/2026.11",
+        "stage": {
+          "color": "#f2c94c"
+        }
+      }
+    ]
+  },
+  "labels": {
+    "nodes": [
+      {
+        "id": "l-bug",
+        "name": "Bug",
+        "color": "#eb5757",
+        "parent": {
+          "id": "g-type",
+          "name": "Issue Type"
+        }
+      },
+      {
+        "id": "l-billing",
+        "name": "Billing: invoices, retries and dunning emails",
+        "color": "#4cb782",
+        "parent": {
+          "id": "g-area",
+          "name": "Area"
+        }
+      },
+      {
+        "id": "l-web",
+        "name": "Web",
+        "color": "#4ea7fc",
+        "parent": null
+      }
+    ]
+  },
+  "subscribers": {
+    "nodes": [
+      {
+        "id": "u1",
+        "name": "Priya"
+      },
+      {
+        "id": "u2",
+        "name": "Dana"
+      },
+      {
+        "id": "u3",
+        "name": "Sam"
+      },
+      {
+        "id": "g1",
+        "name": "Morgan (guest)"
+      }
+    ]
+  },
+  "botActor": {
+    "name": "Jira import",
+    "userDisplayName": "Dana"
+  },
+  "comments": {
+    "nodes": [
+      {
+        "id": "c1",
+        "body": "<!-- triage-bot v1 | needs-repro -->\nReproduced with two tabs on a throttled connection.",
+        "createdAt": "2026-10-21T10:00:00.000Z",
+        "botActor": {
+          "name": "Jira import",
+          "userDisplayName": "Dana"
+        }
+      },
+      {
+        "id": "c2",
+        "body": "Same in Safari. One tab in the background is enough. https://linear.app/demo/profiles/priya can you take a look?",
+        "parentId": "c1",
+        "createdAt": "2026-10-21T15:20:00.000Z",
+        "user": {
+          "name": "Sam"
+        }
+      },
+      {
+        "id": "c3",
+        "body": "**Investigation**\n\n**Root cause: both tabs read the refresh token before either writes it back.** The slower write wins, and it carries a token the server has already rotated.\n\n- Tab A refreshes and stores token 2.\n- Tab B, still holding token 1, refreshes too. The server revokes the whole family.\n\nFix: one refresh at a time, shared between tabs through a `localStorage` lock.",
+        "createdAt": "2026-10-28T14:00:00.000Z",
+        "user": {
+          "name": "Priya"
+        },
+        "botActor": {
+          "name": "MCP",
+          "userDisplayName": null
+        }
+      },
+      {
+        "id": "c4",
+        "body": "Fixed in [#101](https://github.com/acme/widgets/pull/101).\n\n**Manual QA**\n\n1. Open two tabs and let the token expire.\n2. Click in both within a second. Expected: both stay signed in.",
+        "createdAt": "2026-10-29T09:00:00.000Z",
+        "user": {
+          "name": "Priya"
+        },
+        "botActor": {
+          "name": "MCP",
+          "userDisplayName": null
+        }
+      }
+    ]
+  },
+  "attachments": {
+    "nodes": [
+      {
+        "id": "a1",
+        "title": "Fix the token refresh race",
+        "url": "https://github.com/acme/widgets/pull/101"
+      }
+    ]
+  },
+  "history": {
+    "nodes": [
+      {
+        "id": "h1",
+        "createdAt": "2026-10-22T09:00:00.000Z",
+        "actor": {
+          "name": "Morgan"
+        },
+        "toState": {
+          "name": "Todo",
+          "color": "#e2e2e2",
+          "type": "unstarted"
+        },
+        "toTeam": {
+          "name": "Accounts"
+        }
+      },
+      {
+        "id": "h2",
+        "createdAt": "2026-10-22T09:01:00.000Z",
+        "actor": {
+          "name": "Morgan"
+        },
+        "toAssignee": {
+          "name": "Sam"
+        },
+        "fromPriority": 0,
+        "toPriority": 2,
+        "attachment": {
+          "id": "a0",
+          "title": "Support thread",
+          "url": "https://support.example.test/t/88"
+        }
+      },
+      {
+        "id": "h3",
+        "createdAt": "2026-10-28T14:40:00.000Z",
+        "actor": {
+          "name": "Priya"
+        },
+        "relationChanges": [
+          {
+            "identifier": "AUTH-17"
+          }
+        ]
+      },
+      {
+        "id": "h4",
+        "createdAt": "2026-10-28T15:00:00.000Z",
+        "actor": {
+          "name": "Priya"
+        },
+        "attachment": {
+          "id": "a1",
+          "title": "Fix the token refresh race",
+          "url": "https://github.com/acme/widgets/pull/101"
+        }
+      },
+      {
+        "id": "h5",
+        "createdAt": "2026-10-28T15:01:00.000Z",
+        "actor": {
+          "name": "Priya"
+        },
+        "toState": {
+          "name": "In Progress",
+          "color": "#f2c94c",
+          "type": "started"
+        },
+        "toAssignee": {
+          "name": "Priya"
+        }
+      },
+      {
+        "id": "h6",
+        "createdAt": "2026-10-28T15:02:00.000Z",
+        "actor": {
+          "name": "Priya"
+        },
+        "toState": {
+          "name": "In Review",
+          "color": "#0f783c",
+          "type": "started"
+        }
+      }
+    ]
+  },
+  "relations": {
+    "nodes": [
+      {
+        "type": "related",
+        "relatedIssue": {
+          "identifier": "AUTH-17",
+          "title": "Session cookies outlive a revoked refresh token",
+          "url": "https://linear.app/acme/issue/AUTH-17",
+          "state": {
+            "color": "#e2e2e2",
+            "type": "unstarted"
+          }
+        }
+      },
+      {
+        "type": "related",
+        "relatedIssue": {
+          "identifier": "AUTH-9",
+          "title": "Slow sign-in after the token service moved regions",
+          "url": "https://linear.app/acme/issue/AUTH-9",
+          "state": {
+            "color": "#5e6ad2",
+            "type": "completed"
+          }
+        }
+      }
+    ]
+  },
+  "inverseRelations": {
+    "nodes": [
+      {
+        "type": "blocks",
+        "issue": {
+          "identifier": "WEB-310",
+          "title": "Ship multi-tab checkout",
+          "url": "https://linear.app/acme/issue/WEB-310",
+          "state": {
+            "color": "#bec2c8",
+            "type": "backlog"
+          }
+        }
+      }
+    ]
+  },
+  "teamChoices": {
+    "states": {
+      "nodes": [
+        {
+          "id": "s1",
+          "name": "Todo",
+          "type": "unstarted",
+          "color": "#e2e2e2",
+          "position": 1
+        },
+        {
+          "id": "s2",
+          "name": "In Progress",
+          "type": "started",
+          "color": "#f2c94c",
+          "position": 2
+        },
+        {
+          "id": "s3",
+          "name": "In Review",
+          "type": "started",
+          "color": "#0f783c",
+          "position": 3
+        },
+        {
+          "id": "s4",
+          "name": "Done",
+          "type": "completed",
+          "color": "#5e6ad2",
+          "position": 4
+        }
+      ]
+    },
+    "labels": {
+      "nodes": [
+        {
+          "id": "g-type",
+          "name": "Issue Type",
+          "isGroup": true
+        },
+        {
+          "id": "l-bug",
+          "name": "Bug",
+          "color": "#eb5757",
+          "isGroup": false,
+          "parent": {
+            "id": "g-type"
+          }
+        },
+        {
+          "id": "l-feat",
+          "name": "Feature",
+          "color": "#bb87fc",
+          "isGroup": false,
+          "parent": {
+            "id": "g-type"
+          }
+        },
+        {
+          "id": "l-web",
+          "name": "Web",
+          "color": "#4ea7fc",
+          "isGroup": false
+        },
+        {
+          "id": "g-area",
+          "name": "Area",
+          "isGroup": true
+        },
+        {
+          "id": "l-billing",
+          "name": "Billing: invoices, retries and dunning emails",
+          "color": "#4cb782",
+          "isGroup": false,
+          "parent": {
+            "id": "g-area"
+          }
+        },
+        {
+          "id": "l-accounts",
+          "name": "Accounts",
+          "color": "#bb87fc",
+          "isGroup": false,
+          "parent": {
+            "id": "g-area"
+          }
+        },
+        {
+          "id": "g-env",
+          "name": "Environment",
+          "isGroup": true
+        },
+        {
+          "id": "l-prod",
+          "name": "Production",
+          "color": "#f2994a",
+          "isGroup": false,
+          "parent": {
+            "id": "g-env"
+          }
+        },
+        {
+          "id": "l-stage",
+          "name": "Staging",
+          "color": "#95a2b3",
+          "isGroup": false,
+          "parent": {
+            "id": "g-env"
+          }
+        }
+      ]
+    },
+    "members": {
+      "nodes": [
+        {
+          "id": "u1",
+          "name": "Priya",
+          "displayName": "priya",
+          "url": "https://linear.app/demo/profiles/priya"
+        },
+        {
+          "id": "u2",
+          "name": "Dana",
+          "displayName": "dana",
+          "url": "https://linear.app/demo/profiles/dana"
+        },
+        {
+          "id": "u3",
+          "name": "Sam",
+          "displayName": "sam",
+          "url": "https://linear.app/demo/profiles/sam"
+        }
+      ]
+    },
+    "releases": {
+      "nodes": [
+        {
+          "id": "r1",
+          "name": "release/2026.11",
+          "stage": {
+            "color": "#f2c94c"
+          }
+        },
+        {
+          "id": "r2",
+          "name": "release/2026.12",
+          "stage": {
+            "color": "#95999f"
+          }
+        }
+      ]
+    }
+  }
+}

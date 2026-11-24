@@ -1,0 +1,43 @@
+{
+  "pr": {
+    "id": "fixture", "number": 101, "author": "author", "title": "Conversation fixture",
+    "repo": "example/project", "state": "open", "canUpdate": true,
+    "updatedSha": "99aaff0", "baseRef": "main"
+  },
+  "preferences": { "firstDetailTab": "conversation" },
+  "reviews": [
+    {"id": "standing", "author": "Dana", "state": "changes_requested", "body": "Validate the **input marker** first.", "createdAt": "2026-09-02T10:00:00Z"},
+    {"id": "bot", "author": "check-runner", "authorIsBot": true, "state": "changes_requested", "body": "Bot verdict marker.", "createdAt": "2026-09-02T09:02:00Z"},
+    {"id": "withdrawn", "author": "Kim", "state": "changes_requested", "body": "Withdrawn request marker.", "createdAt": "2026-09-02T09:05:00Z"},
+    {"id": "approved", "author": "kim", "state": "approved", "body": "", "createdAt": "2026-09-02T10:30:00Z"},
+    {"id": "neutral", "author": "dana", "state": "commented", "body": "Later neutral review marker.", "createdAt": "2026-09-02T10:40:00Z"},
+    {"id": "pending", "author": "pending", "state": "pending", "body": "  ", "createdAt": "2026-09-02T11:00:00Z"}
+  ],
+  "comments": [
+    {"id": "older", "author": "reviewer", "body": "> Validate the input marker first.\n\nEarlier quote stays chronological.", "createdAt": "2026-09-02T09:01:00Z"},
+    {"id": "gamma", "author": "reviewer", "body": "Unrelated comment marker.", "createdAt": "2026-09-02T09:04:00Z"},
+    {"id": "reply-first", "author": "author", "body": "> Validate the input marker first.\n\nFirst answer marker.", "createdAt": "2026-09-02T10:10:00Z"},
+    {"id": "reply-second", "author": "Dana", "body": "> First answer marker.\n\nSecond answer marker.", "createdAt": "2026-09-02T10:50:00Z"}
+  ],
+  "threads": [
+    {"id": "own-open", "resolved": false, "path": "logic.ts", "line": 3, "comments": [
+      {"id": "own-comment", "author": "Dana", "reviewId": "standing", "body": "Request thread marker.", "createdAt": "2026-09-02T10:00:00Z"}
+    ]},
+    {"id": "own-closed", "resolved": true, "path": "logic.ts", "line": 7, "comments": [
+      {"id": "own-resolved", "author": "Dana", "reviewId": "standing", "body": "Request resolved thread marker.", "createdAt": "2026-09-02T10:00:00Z"}
+    ]},
+    {"id": "independent", "resolved": false, "path": "other.ts", "line": 6, "comments": [
+      {"id": "other-comment", "author": "Kim", "reviewId": "withdrawn", "body": "Other unresolved marker.", "createdAt": "2026-09-02T09:05:00Z"},
+      {"id": "reply-only", "author": "Dana", "reviewId": "standing", "body": "Reply in another review's thread.", "createdAt": "2026-09-02T10:00:00Z"}
+    ]}
+  ],
+  "commits": [
+    {"sha": "99aaff000", "message": "Later commit marker.", "createdAt": "2026-09-02T09:06:00Z", "author": {"user": {"login": "contributor"}}},
+    {"sha": "aabbcc100", "message": "First commit marker.", "createdAt": "2026-09-02T09:02:30Z", "author": "author"},
+    {"sha": "aabbcc200", "message": "Second commit marker.", "createdAt": "2026-09-02T09:03:00Z", "author": "author"}
+  ],
+  "timeline": [
+    {"id": "label", "__typename": "LabeledEvent", "actor": {"login": "author"}, "label": {"name": "label-marker", "color": "0070ff"}, "createdAt": "2026-09-02T09:04:30Z"},
+    {"id": "draft-event", "__typename": "ConvertToDraftEvent", "actor": {"login": "author"}, "createdAt": "2026-09-02T09:05:30Z"}
+  ]
+}

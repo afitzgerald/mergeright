@@ -1,0 +1,54 @@
+.tray-window {
+  display: flex;
+  flex-direction: column;
+  width: 100vw;
+  height: 100vh;
+  font-size: 13px;
+}
+.tray-window header, .tray-window footer {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 5px;
+  min-height: 40px;
+  padding: 5px 9px;
+}
+.tray-window header { border-bottom: 1px solid var(--line); }
+.tray-window footer { border-top: 1px solid var(--line); }
+.tray-window button {
+  border: 0;
+  border-radius: 5px;
+  background: transparent;
+  text-align: start;
+  white-space: nowrap;
+  padding: 4px 5px;
+}
+.tray-window button:hover { background: var(--hover); }
+.tray-window button:disabled { opacity: .5; }
+.tray-window #waiting { font-weight: 650; }
+.tray-window time, .tray-window footer button:first-child { margin-inline-end: auto; }
+.tray-window time { margin-inline: auto 0; }
+.tray-window main { flex: 1; min-height: 0; overflow-y: auto; padding: 4px 0; }
+.tray-window main p { margin: 10px 12px; color: var(--muted); }
+.tray-window section + section { border-top: 1px solid var(--line); margin-top: 4px; padding-top: 4px; }
+.tray-window h2 { font-size: 11px; color: var(--muted); margin: 4px 12px; }
+.tray-window section button {
+  display: grid;
+  grid-template-columns: 17px minmax(0, 1fr) auto;
+  gap: 7px;
+  align-items: center;
+  width: 100%;
+  min-height: 27px;
+  padding-inline: 12px;
+}
+.tray-window .tray-label { overflow: hidden; text-overflow: ellipsis; }
+.tray-window .tray-meta { display: flex; align-items: center; gap: 4px; }
+.tray-window .tray-attention { color: var(--danger); }
+.tray-window .tray-attention.draft { color: var(--muted); }
+.tray-window .tray-attention .ui-icon { width: 12px; height: 12px; }
+.tray-window small, .tray-window time { color: var(--muted); font-size: 11px; }
+.tray-window .ui-icon { width: 16px; height: 16px; vertical-align: middle; }
+.tray-tier[data-tier="0"] { color: var(--good); }
+.tray-tier:is([data-tier="1"], [data-tier="2"], [data-tier="4"], [data-tier="5"]) { color: var(--danger); }
+.tray-tier:is([data-tier="3"], [data-tier="6"], [data-tier="8"]) { color: var(--accent); }
+.tray-window [role="status"] { color: var(--danger); min-width: 0; overflow: hidden; text-overflow: ellipsis; }

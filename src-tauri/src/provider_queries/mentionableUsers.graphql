@@ -1,0 +1,7 @@
+query MentionableUsers($owner: String!, $name: String!, $q: String!) {
+  repository(owner: $owner, name: $name) {
+    users: mentionableUsers(query: $q, first: 10) {
+      nodes { id login name avatarUrl }
+    }
+  }
+}

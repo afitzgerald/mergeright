@@ -1,0 +1,5 @@
+mutation RemoveLabel($pr: ID!, $label: ID!) {
+  removeLabelsFromLabelable(input: { labelableId: $pr, labelIds: [$label] }) {
+    clientMutationId
+  }
+}

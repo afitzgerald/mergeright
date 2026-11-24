@@ -1,0 +1,53 @@
+query InboxSlice($query: String!) {
+  viewer { login }
+  rateLimit { limit remaining resetAt cost }
+  search(type: ISSUE, first: 50, query: $query) {
+    issueCount
+    nodes {
+      ... on PullRequest {
+        id number title url isDraft state createdAt updatedAt viewerCanUpdate body
+        additions deletions changedFiles mergeable reviewDecision
+        headRefName baseRefName headRefOid
+        repository { nameWithOwner isPrivate owner { login } name }
+        author { login avatarUrl __typename ... on User { name } }
+        labels(first: 20) { totalCount nodes { name color } }
+        assignees(first: 10) { nodes { login avatarUrl name } }
+        reviewRequests(first: 20) {
+          totalCount
+          nodes {
+            requestedReviewer {
+              __typename
+              ... on User { login avatarUrl name }
+              ... on Team { name slug }
+            }
+          }
+        }
+        reviews(last: 30) { totalCount nodes { id state submittedAt bodyText: body author { login avatarUrl __typename ... on User { name } } } }
+        viewerLatestReview { state commit { oid } }
+        comments { totalCount }
+        reviewThreads(last: 100) { totalCount nodes { isResolved isOutdated } }
+        commits(last: 1) {
+          nodes {
+            commit {
+              oid committedDate
+              statusCheckRollup {
+                state
+                contexts(first: 100) {
+                  totalCount
+                  nodes {
+                    __typename
+                    ... on CheckRun {
+                      id name conclusion status detailsUrl startedAt completedAt
+                      checkSuite { workflowRun { workflow { name } } }
+                    }
+                    ... on StatusContext { context state targetUrl createdAt }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}

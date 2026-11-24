@@ -1,0 +1,286 @@
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeSet;
+
+#[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct Account {
+    pub id: String,
+    pub host: String,
+    pub login: String,
+    pub display_name: String,
+    pub avatar_url: String,
+    pub enabled: bool,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct Label {
+    pub name: String,
+    pub color: String,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Mergeability {
+    Behind,
+    Blocked,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct PullRequest {
+    pub id: String,
+    pub node_id: String,
+    pub account_id: String,
+    pub title: String,
+    pub url: String,
+    pub owner: String,
+    pub repo: String,
+    pub author: String,
+    pub author_display_name: String,
+    pub author_avatar_url: String,
+    pub body: String,
+    pub updated_sha: String,
+    pub last_reviewed_sha: String,
+    pub stale_reviewers: Vec<String>,
+    pub base_ref: String,
+    pub head_ref: String,
+    pub checks: String,
+    pub check_runs: Vec<serde_json::Value>,
+    pub check_count: Option<u32>,
+    pub review_decision: String,
+    pub has_approved_review: bool,
+    pub state: String,
+    pub number: u32,
+    pub additions: u32,
+    pub deletions: u32,
+    pub changed_files: u32,
+    pub unresolved_threads: u32,
+    pub comment_count: u32,
+    pub updated: i64,
+    pub last_activity_at: Option<i64>,
+    pub created: i64,
+    pub review_requested_at: i64,
+    pub reviewer_count: u32,
+    pub review_count: u32,
+    pub review_pending: bool,
+    pub viewer_review_state: String,
+    pub viewer_reviewed_at: Option<i64>,
+    pub head_committed_at: Option<i64>,
+    pub bot_reviewed_at: Option<i64>,
+    pub has_decisive_review: bool,
+    pub has_human_review: Option<bool>,
+    pub changes_addressed: bool,
+    pub unresolved_count_is_partial: bool,
+    pub draft: bool,
+    pub conflicted: bool,
+    pub requested: bool,
+    pub rerequested: bool,
+    pub mine: bool,
+    pub watched: bool,
+    pub involved_logins: Vec<String>,
+    pub requested_logins: Vec<String>,
+    pub approver_names: Vec<String>,
+    pub followed: bool,
+    pub bot: bool,
+    pub bot_settling: bool,
+    pub awaiting_rereview: bool,
+    /// The latest reviewer whose request for changes stands.
+    pub rereviewer: Option<String>,
+    pub awaiting_reviewer: Option<String>,
+    pub mergeable: bool,
+    pub mergeability: Option<Mergeability>,
+    pub viewer_can_bypass: Option<bool>,
+    pub can_update: bool,
+    pub approvals_required: Option<bool>,
+    pub requires_resolving_threads: Option<bool>,
+    pub labels: Vec<Label>,
+}
+
+impl PullRequest {
+    pub(crate) fn same_file_revision(&self, other: &Self) -> bool {
+        self.account_id == other.account_id
+            && self.id == other.id
+            && self.updated_sha == other.updated_sha
+            && self.base_ref == other.base_ref
+    }
+
+    pub(crate) fn same_checks(&self, other: &Self) -> bool {
+        self.checks == other.checks
+            && self.check_runs == other.check_runs
+            && self.check_count == other.check_count
+            && self.state == other.state
+    }
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct Preferences {
+    pub poll_interval_seconds: u64,
+    pub idle_poll_interval_seconds: u64,
+    pub followed_repos: Vec<String>,
+    pub watched_repos: Vec<String>,
+    pub muted_repos: Vec<String>,
+    pub muted_authors: Vec<String>,
+    pub muted_labels: Vec<String>,
+    pub urgent_labels: Vec<String>,
+    pub deprioritized_labels: Vec<String>,
+    pub first_review_overdue_hours: f64,
+    pub overdue_hours: f64,
+    pub hide_bot_authors: bool,
+    pub hide_drafts: bool,
+    pub show_menu_bar_extra: bool,
+    pub menu_bar_shows_count: bool,
+    pub launch_at_login: bool,
+    pub diff_layout: String,
+    pub diff_font_size: f64,
+    pub file_list_width: f64,
+    pub wrap_long_lines: bool,
+    pub default_merge_method: String,
+    pub confirm_before_merge: bool,
+    pub notify_on_new_review_request: bool,
+    pub notify_on_new_comment: bool,
+    pub notify_on_ci_failure: bool,
+    pub notify_on_approval: bool,
+    pub notify_on_mergeable: bool,
+    pub compact_sidebar: bool,
+    pub sidebar_shelf: bool,
+    pub shelf_delay_ms: u64,
+    pub show_whitespace_changes: bool,
+    pub syntax_highlighting_enabled: bool,
+    pub conversation_zoom: f64,
+    pub ticket_zoom: f64,
+    pub first_detail_tab: String,
+    pub re_request_stale_reviews: bool,
+}
+
+impl Default for Preferences {
+    fn default() -> Self {
+        Self {
+            poll_interval_seconds: 90,
+            idle_poll_interval_seconds: 600,
+            followed_repos: vec![],
+            watched_repos: vec![],
+            muted_repos: vec![],
+            muted_authors: vec![],
+            muted_labels: vec![],
+            urgent_labels: ["urgent", "hotfix", "p0", "security"]
+                .map(str::to_owned)
+                .to_vec(),
+            deprioritized_labels: ["wip", "do-not-merge", "on-hold"]
+                .map(str::to_owned)
+                .to_vec(),
+            first_review_overdue_hours: 4.0,
+            overdue_hours: 24.0,
+            hide_bot_authors: false,
+            hide_drafts: true,
+            show_menu_bar_extra: true,
+            menu_bar_shows_count: true,
+            launch_at_login: false,
+            diff_layout: "unified".into(),
+            diff_font_size: 12.0,
+            file_list_width: 360.0,
+            wrap_long_lines: false,
+            default_merge_method: "merge".into(),
+            confirm_before_merge: true,
+            notify_on_new_review_request: true,
+            notify_on_new_comment: true,
+            notify_on_ci_failure: true,
+            notify_on_approval: true,
+            notify_on_mergeable: true,
+            compact_sidebar: true,
+            sidebar_shelf: true,
+            shelf_delay_ms: 150,
+            show_whitespace_changes: true,
+            syntax_highlighting_enabled: true,
+            conversation_zoom: 1.0,
+            ticket_zoom: 1.0,
+            first_detail_tab: "ticket".into(),
+            re_request_stale_reviews: true,
+        }
+    }
+}
+
+impl Preferences {
+    const MERGE_METHODS: [&str; 3] = ["merge", "squash", "rebase"];
+    const DIFF_LAYOUTS: [&str; 2] = ["unified", "split"];
+    const DETAIL_TABS: [&str; 5] = ["ticket", "conversation", "files", "checks", "stack"];
+
+    pub(crate) fn decode_saved(value: serde_json::Value) -> Self {
+        Self::decode(value).unwrap_or_default()
+    }
+
+    fn decode(value: serde_json::Value) -> Option<Self> {
+        if !value.is_object() {
+            return None;
+        }
+        serde_json::from_value::<Self>(value).ok().filter(|prefs| {
+            Self::MERGE_METHODS.contains(&prefs.default_merge_method.as_str())
+                && Self::DIFF_LAYOUTS.contains(&prefs.diff_layout.as_str())
+                && Self::DETAIL_TABS.contains(&prefs.first_detail_tab.as_str())
+        })
+    }
+
+    pub(crate) fn decode_legacy(bytes: &[u8], phone: bool) -> Option<Self> {
+        let mut values: serde_json::Map<String, serde_json::Value> =
+            serde_json::from_slice(bytes).ok()?;
+        if let Some(ci) = values.remove("notifyOnCIFailure") {
+            values.entry("notifyOnCiFailure").or_insert(ci);
+        }
+        // Enabling this setting must register the installed Mac app with ServiceManagement.
+        values.remove("launchAtLogin");
+        let mut preferences = Self::decode(serde_json::Value::Object(values))?;
+        if phone && preferences.ticket_zoom != 1.0 {
+            if preferences.conversation_zoom == 1.0 {
+                preferences.conversation_zoom = preferences.ticket_zoom;
+            }
+            preferences.ticket_zoom = 1.0;
+        }
+        preferences.normalize();
+        Some(preferences)
+    }
+
+    pub fn normalize(&mut self) {
+        self.poll_interval_seconds = self.poll_interval_seconds.clamp(30, 3600);
+        self.idle_poll_interval_seconds = self.idle_poll_interval_seconds.clamp(60, 86400);
+        self.first_review_overdue_hours = self.first_review_overdue_hours.clamp(0.5, 168.0);
+        self.overdue_hours = self.overdue_hours.clamp(0.5, 336.0);
+        self.diff_font_size = self.diff_font_size.clamp(8.0, 32.0);
+        self.file_list_width = self.file_list_width.clamp(128.0, 600.0);
+        for list in [
+            &mut self.followed_repos,
+            &mut self.watched_repos,
+            &mut self.muted_repos,
+        ] {
+            let mut seen = BTreeSet::new();
+            *list = list
+                .iter()
+                .filter_map(|item| crate::triage::normalized_repository_pattern(item))
+                .filter(|item| seen.insert(item.clone()))
+                .collect();
+        }
+        for list in [
+            &mut self.muted_authors,
+            &mut self.muted_labels,
+            &mut self.urgent_labels,
+            &mut self.deprioritized_labels,
+        ] {
+            let mut seen = BTreeSet::new();
+            *list = list
+                .iter()
+                .map(|item| item.trim().to_lowercase())
+                .filter(|item| !item.is_empty() && seen.insert(item.clone()))
+                .collect();
+        }
+        if !Self::MERGE_METHODS.contains(&self.default_merge_method.as_str()) {
+            self.default_merge_method = "merge".to_owned();
+        }
+        if !Self::DIFF_LAYOUTS.contains(&self.diff_layout.as_str()) {
+            self.diff_layout = "unified".to_owned();
+        }
+    }
+}
+
+pub fn now() -> i64 {
+    chrono::Utc::now().timestamp()
+}

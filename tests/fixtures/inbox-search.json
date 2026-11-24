@@ -1,0 +1,22 @@
+{"rows": [
+  {"id": "dark-red", "number": 11, "title": "Fix dark-mode tokens", "owner": "example", "repo": "example/web", "author": "Ada", "checks": "failure", "labels": [{"name": "color tokens", "color": "ff0000"}]},
+  {"id": "dark-green", "number": 12, "title": "Update dark-mode tokens", "owner": "example", "repo": "example/web", "author": "Dana", "checks": "success", "labels": [{"name": "color tokens", "color": "ff0000"}]},
+  {"id": "dark-draft", "number": 13, "title": "Draft dark-mode tokens", "owner": "example", "repo": "example/web", "author": "Ada", "checks": "failure", "draft": true, "labels": [{"name": "color tokens", "color": "ff0000"}]},
+  {"id": "layout-red", "number": 14, "title": "Fix grid layout", "owner": "example", "repo": "example/web", "author": "Dana", "checks": "failure", "labels": [{"name": "skip review", "color": "aaaaaa"}]},
+  {"id": "foreign-red", "number": 15, "title": "Fix dark-mode tokens", "owner": "outside", "repo": "outside/tools", "author": "Ada", "checks": "failure"},
+  {"id": "contrast-red", "number": 16, "title": "Improve accent contrast", "owner": "example", "repo": "example/web", "author": "Casey", "checks": "failure", "labels": [{"name": "color tokens", "color": "ff0000"}]},
+  {"id": "dark-prefix", "number": 17, "title": "Dark theme copy", "owner": "example", "repo": "example/web", "author": "Ada", "checks": "success"}
+], "queries": [
+  {"ids": ["contrast-red", "dark-draft", "dark-green", "dark-prefix", "dark-red", "foreign-red", "layout-red"], "query": ""},
+  {"ids": ["dark-draft", "dark-green", "dark-red", "foreign-red"], "query": "dark-mode tokens"},
+  {"ids": ["contrast-red", "dark-draft", "dark-red", "foreign-red", "layout-red"], "query": "is:failing"},
+  {"ids": ["dark-draft", "dark-red", "foreign-red"], "query": "\"dark-mode tokens\" is:failing"},
+  {"ids": ["dark-red"], "query": "repo:example/* author:ada author:dana label:\"color tokens\" \"dark-mode tokens\" is:failing -is:draft"},
+  {"ids": ["contrast-red", "dark-red"], "query": "repo:web author:ada author:casey label:\"color tokens\" is:failing -is:draft"},
+  {"ids": ["dark-draft"], "query": "is:failing is:draft"},
+  {"ids": ["contrast-red"], "query": "is:failing -author:ada -author:dana"},
+  {"ids": ["layout-red"], "query": "Org:Example repo:web typo:layout"},
+  {"ids": [], "query": "dark-mode author:missing"},
+  {"ids": ["dark-draft", "dark-green", "dark-red", "foreign-red"], "query": "dark-mode unrelated:tokens"},
+  {"ids": ["contrast-red"], "query": "org:example #16"}
+]}

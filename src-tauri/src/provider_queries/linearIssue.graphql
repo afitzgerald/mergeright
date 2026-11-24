@@ -1,0 +1,7 @@
+fragment Issue on Issue {
+  id identifier title url description dueDate createdAt priority priorityLabel
+  state { id name color type } assignee { id name } creator { id name } team { id } project { name }
+  labels(first: 50) { nodes { id name color parent { id name } } }
+  releases(first: 10) { nodes { id name stage { color } } }
+  subscribers(first: 50) { nodes { id name } }
+}

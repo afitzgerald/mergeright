@@ -1,0 +1,5 @@
+mutation AddLabel($pr: ID!, $label: ID!) {
+  addLabelsToLabelable(input: { labelableId: $pr, labelIds: [$label] }) {
+    clientMutationId
+  }
+}
