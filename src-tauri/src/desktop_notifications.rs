@@ -115,7 +115,7 @@ define_class!(
 );
 
 fn show_pull_request(app: &AppHandle, id: &str) {
-    let Ok(mut link) = url::Url::parse("mergeright-tauri://pr/") else {
+    let Ok(mut link) = url::Url::parse("mergeright://pr/") else {
         return;
     };
     let Ok(mut path) = link.path_segments_mut() else {

@@ -1,0 +1,102 @@
+# Releasing
+
+A release builds the Mac and iPhone apps from one commit with one build number, bundles the
+release notes into both as What's New, and creates a GitHub release named `build-<N>`.
+
+## What a release does
+
+`Scripts/release.sh [both|macos|ios]` runs these steps. `.github/workflows/release.yml` runs the
+same script, so a laptop and CI make the same release.
+
+1. **Checks the tree.** On a laptop it must be a clean `origin/main`.
+2. **Checks dependency age.** Nothing under 72 hours old ships (`Scripts/dependency_age.sh`).
+3. **Picks the build number.** Minutes since an arbitrary epoch. It becomes the tag `build-<N>`
+   and the apps' `CFBundleVersion`. What's New keys on that number, so the two must agree.
+4. **Writes the notes** (`Scripts/release_notes.sh`). GitHub generates notes for the new tag,
+   grouped by `.github/release.yml`. The script adds the last nine releases' notes, each under
+   `# build-N`, newest first. A user who skips a few updates then sees all of them.
+5. **Builds the apps with the notes bundled.**
+   - Mac (`macos`): `cargo tauri build`, then sets `CFBundleVersion` and verifies the notes are
+     in `Contents/Resources/WhatsNew.md`. It signs the app ad hoc with the sandbox entitlements
+     in `src-tauri/macos-appstore.entitlements`, assembles an `.xcarchive` around it by hand,
+     and exports that with `ExportOptions-testflight.plist`. Export re-signs the app with the
+     team's distribution certificate, embeds the Mac App Store profile, wraps it in a package
+     signed with the Mac installer certificate, and uploads it to TestFlight.
+   - iPhone (`ios`): `xcodebuild archive` with `CURRENT_PROJECT_VERSION=<N>`, then the same
+     export, which uploads to TestFlight.
+   - Direct download (`zip`): the unsandboxed Mac app, signed and zipped into the GitHub
+     release. Not part of `both`.
+6. **Creates the GitHub release** after both builds succeed. A failed run leaves no release
+   behind, so the next run's generated notes still cover the same pull requests.
+
+`WhatsNew.md` at the repository root is a placeholder, so local builds have a file to bundle and
+show no What's New sheet. The script swaps the real notes in for the builds and restores the
+placeholder on exit.
+
+## Running it
+
+From a laptop, on a clean `origin/main`:
+
+```sh
+git switch --detach origin/main
+DEVELOPMENT_TEAM=YOURTEAMID Scripts/release.sh            # iOS and Mac to TestFlight, and the release
+RELEASE=0 DEVELOPMENT_TEAM=YOURTEAMID Scripts/release.sh ios   # one platform, no release
+Scripts/release.sh zip                                    # the direct-download Mac app
+```
+
+To check the signing without publishing a build, set `EXPORT_DESTINATION=export`. The signed
+package or ipa then lands in a folder instead of going to App Store Connect:
+
+```sh
+RELEASE=0 EXPORT_DESTINATION=export DEVELOPMENT_TEAM=YOURTEAMID Scripts/release.sh macos
+```
+
+Or start **Actions, Release, Run workflow**, or `gh workflow run release.yml`. The workflow needs
+the repository variable `DEVELOPMENT_TEAM`, and for iOS the five secrets listed in
+[signing.md](signing.md). A run from a branch other than `main` never creates a release.
+
+The `zip` build is signed with `MAC_SIGN_IDENTITY` (a Developer ID Application identity) when
+set, and ad hoc otherwise. The script does not notarize it. See [signing.md](signing.md) for the
+`notarytool` steps.
+
+## The Mac TestFlight build is sandboxed
+
+App Store distribution requires the sandbox, so the TestFlight Mac build gets its own container
+and Keychain scope. It starts signed out, with no cached inbox and no preferences, and never
+shares them with an unsandboxed build beside it. That is the sandbox working, not a bug, but it
+looks like one the first time. The sandbox needs only network access. The app starts no
+subprocess and has no open or save panel.
+
+## Writing notes that read well
+
+Each pull request's title is its line in the notes, and its label picks the heading. Titles are
+final at merge. [CONTRIBUTING.md](../CONTRIBUTING.md) has the rules.
+
+The notes parser (`src-tauri/src/whats_new.rs`) accepts GitHub's generated format: `# build-N`
+for each release, `###` headings for the sections, and bullets. It removes the trailing
+`by @author in <url>` credit and shows no release that is newer than the running build.
+
+## Checking a build
+
+- **Mac:** `ls MergeRight.app/Contents/Resources` must list `WhatsNew.md`, and
+  `/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' MergeRight.app/Contents/Info.plist` must
+  match the tag's number. With a release, the file's first heading is `# build-<N>`. For the
+  TestFlight package, run `pkgutil --expand-full MergeRight.pkg out` and check the app inside.
+  It must carry `com.apple.security.app-sandbox`, `com.apple.application-identifier` and
+  `com.apple.developer.team-identifier` (`codesign -d --entitlements - <app>`), and an
+  `embedded.provisionprofile`. `pkgutil --check-signature` must show the installer certificate.
+- **iPhone:** the same two checks on `Products/Applications/MergeRight.app` inside the
+  `.xcarchive`, and on `PlugIns/MergeRightWidget.appex/Info.plist`.
+- **Seeing the sheet:** launch a build whose `CFBundleVersion` is at or above a release in the
+  file. The sheet opens once per build. Help, What's New opens it again. With `--demo
+  --snapshot out.png` it draws into the capture.
+
+## Not done here
+
+- **Notarization and a dmg for the `zip` build.** See [signing.md](signing.md).
+- **An upload to App Store Connect.** The Mac package was built and exported locally with
+  `EXPORT_DESTINATION=export`, and its signature, entitlements and profile were checked. The
+  iPhone app was archived locally, but its export was not run. Nothing was uploaded, so Apple's
+  own validation has not run. The first real upload may report App Store Connect requirements this repository has not
+  met, such as screenshots or a privacy policy on the record.
+- **A first run of the workflow on GitHub.**

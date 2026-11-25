@@ -1,0 +1,17 @@
+# How `gh release create --generate-notes` groups merged pull requests.
+# Each pull request's title is its line in the release notes. Its label picks the heading.
+changelog:
+  exclude:
+    labels:
+      - internal
+      - documentation
+  categories:
+    - title: New
+      labels:
+        - enhancement
+    - title: Fixed
+      labels:
+        - bug
+    - title: Other changes
+      labels:
+        - "*"

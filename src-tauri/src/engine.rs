@@ -804,20 +804,21 @@ impl Engine {
         );
         let mut browser = None;
         let target = match url.host_str() {
-            Some("pr") if url.scheme() == "mergeright" => {
-                legacy_pr_target(&url, &state.stored.accounts).and_then(|(account_id, node_id)| {
+            // One scheme carries two link shapes. The native app's links name the account and
+            // node (`github|host|login#node`). This app's own links carry the pull request id.
+            Some("pr") => legacy_pr_target(&url, &state.stored.accounts)
+                .and_then(|(account_id, node_id)| {
                     rows.iter()
                         .find(|row| row.pr.account_id == account_id && row.pr.node_id == node_id)
                 })
-            }
-            Some("pr") => {
-                let id = url
-                    .path_segments()
-                    .and_then(|mut segments| segments.next())
-                    .unwrap_or_default();
-                let id = percent_encoding::percent_decode_str(id).decode_utf8_lossy();
-                rows.iter().find(|row| row.pr.id == id)
-            }
+                .or_else(|| {
+                    let id = url
+                        .path_segments()
+                        .and_then(|mut segments| segments.next())
+                        .unwrap_or_default();
+                    let id = percent_encoding::percent_decode_str(id).decode_utf8_lossy();
+                    rows.iter().find(|row| row.pr.id == id)
+                }),
             Some("open") => {
                 let target = external_link_target(&url);
                 let found = target.as_ref().and_then(|url| {
@@ -3016,10 +3017,10 @@ fn reconcile(state: &mut State) {
     }
 }
 
-pub(crate) const URL_SCHEME: &str = "mergeright-tauri";
+pub(crate) const URL_SCHEME: &str = "mergeright";
 
 pub(crate) fn is_merge_right_link(link: &Url) -> bool {
-    matches!(link.scheme(), URL_SCHEME | "mergeright")
+    link.scheme() == URL_SCHEME
 }
 
 fn legacy_pr_target(link: &Url, accounts: &[Account]) -> Option<(String, String)> {
@@ -5698,7 +5699,7 @@ mod tests {
         invoke(
             &engine,
             "deepLink",
-            json!({"url":"mergeright-tauri://pr/demo%3A201"}),
+            json!({"url":"mergeright://pr/demo%3A201"}),
         )
         .await;
         let snapshot = invoke(&engine, "snapshot", json!({})).await;
@@ -5790,7 +5791,7 @@ mod tests {
         invoke(
             &engine,
             "deepLink",
-            json!({"url":"mergeright-tauri://pr/demo%3A201"}),
+            json!({"url":"mergeright://pr/demo%3A201"}),
         )
         .await;
         let accepted = invoke(
@@ -5833,7 +5834,7 @@ mod tests {
         invoke(
             &engine,
             "deepLink",
-            json!({"url":"mergeright-tauri://pr/demo%3A301"}),
+            json!({"url":"mergeright://pr/demo%3A301"}),
         )
         .await;
         let unchanged = invoke(&engine, "snapshot", json!({})).await;
@@ -5854,7 +5855,7 @@ mod tests {
             state.stored.pull_requests.clear();
             state.syncing = true;
         }
-        let link = "mergeright-tauri://open?url=https://example.test/widgets/pull/42/files?search%3Da+b%26path%3Dx%252By%23discussion_r1";
+        let link = "mergeright://open?url=https://example.test/widgets/pull/42/files?search%3Da+b%26path%3Dx%252By%23discussion_r1";
         assert_eq!(
             external_link_target(&Url::parse(link).unwrap())
                 .unwrap()
@@ -5867,7 +5868,7 @@ mod tests {
         assert!(snapshot["openPR"].is_null());
         assert!(snapshot["toast"].is_null());
 
-        let link = format!("mergeright-tauri://pr/{}", fixture.pr.id);
+        let link = format!("mergeright://pr/{}", fixture.pr.id);
         invoke(engine, "deepLink", json!({"url":link})).await;
         assert_eq!(engine.0.state.lock().await.pending_links.len(), 1);
     }

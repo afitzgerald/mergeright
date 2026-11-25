@@ -14,6 +14,7 @@
 		5093B30A039176AE53F6449A /* UIKit.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 7BB7C823A813B6823E13B370 /* UIKit.framework */; };
 		5741915F64C2721F45D722B9 /* Platform.swift in Sources */ = {isa = PBXBuildFile; fileRef = 29B27BC88A2FC8034C81B565 /* Platform.swift */; };
 		57DDEE95E0D20405071720A2 /* THIRD_PARTY_NOTICES.md in Resources */ = {isa = PBXBuildFile; fileRef = 71030BA24E585245C8CB58AE /* THIRD_PARTY_NOTICES.md */; };
+		5E1A0C7D2B94F3A608D1C4E7 /* WhatsNew.md in Resources */ = {isa = PBXBuildFile; fileRef = 9C3F7A1E5D2B8064A1F9E3C2 /* WhatsNew.md */; };
 		583AA8E177EAD31B5364B56E /* CoreGraphics.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = CBD067F5469C5CB3F29521CE /* CoreGraphics.framework */; };
 		66B9EEEA3D48FF5733BBE37F /* BackgroundTasks.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 32B8B8879A114354EFF62F03 /* BackgroundTasks.framework */; };
 		73B9FF34E6E794D8E75D7CBA /* MergeRightWidget.swift in Sources */ = {isa = PBXBuildFile; fileRef = A959FEA3DB4EA1522482F91E /* MergeRightWidget.swift */; };
@@ -68,8 +69,9 @@
 		5A5688DDFE77822A4BAF3E08 /* QuartzCore.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = QuartzCore.framework; path = System/Library/Frameworks/QuartzCore.framework; sourceTree = SDKROOT; };
 		5A720D2329182EDFD2F67BC6 /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
 		71030BA24E585245C8CB58AE /* THIRD_PARTY_NOTICES.md */ = {isa = PBXFileReference; lastKnownFileType = net.daringfireball.markdown; path = THIRD_PARTY_NOTICES.md; sourceTree = "<group>"; };
+		9C3F7A1E5D2B8064A1F9E3C2 /* WhatsNew.md */ = {isa = PBXFileReference; lastKnownFileType = net.daringfireball.markdown; path = WhatsNew.md; sourceTree = "<group>"; };
 		7553FA025483BCA455F43817 /* Security.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = Security.framework; path = System/Library/Frameworks/Security.framework; sourceTree = SDKROOT; };
-		7946A6D0370F0800A178699A /* mergeright-tauri_iOS.app */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = wrapper.application; path = "mergeright-tauri_iOS.app"; sourceTree = BUILT_PRODUCTS_DIR; };
+		7946A6D0370F0800A178699A /* mergeright_iOS.app */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = wrapper.application; path = "mergeright_iOS.app"; sourceTree = BUILT_PRODUCTS_DIR; };
 		7BB7C823A813B6823E13B370 /* UIKit.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = UIKit.framework; path = System/Library/Frameworks/UIKit.framework; sourceTree = SDKROOT; };
 		8EA5C4D5264EE57726176B35 /* main.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = main.m; sourceTree = "<group>"; };
 		98FE18E888E4DB58FC7C17A0 /* WidgetSnapshot.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WidgetSnapshot.swift; sourceTree = "<group>"; };
@@ -133,7 +135,7 @@
 		8A01114CCDC04B8B688AEB6C /* Products */ = {
 			isa = PBXGroup;
 			children = (
-				7946A6D0370F0800A178699A /* mergeright-tauri_iOS.app */,
+				7946A6D0370F0800A178699A /* mergeright_iOS.app */,
 				24C63FE2D22AF8F2CDAFD502 /* MergeRightWidget.appex */,
 			);
 			name = Products;
@@ -162,6 +164,7 @@
 			children = (
 				E0CA9CFEEE4064735B5422B5 /* LICENSE */,
 				71030BA24E585245C8CB58AE /* THIRD_PARTY_NOTICES.md */,
+				9C3F7A1E5D2B8064A1F9E3C2 /* WhatsNew.md */,
 			);
 			name = "tauri-mergeright";
 			path = ../../..;
@@ -184,9 +187,9 @@
 /* End PBXGroup section */
 
 /* Begin PBXNativeTarget section */
-		2E8A9DC2172EB752D6FDDB8B /* mergeright-tauri_iOS */ = {
+		2E8A9DC2172EB752D6FDDB8B /* mergeright_iOS */ = {
 			isa = PBXNativeTarget;
-			buildConfigurationList = F8BE135ED48F0401FB7CCD88 /* Build configuration list for PBXNativeTarget "mergeright-tauri_iOS" */;
+			buildConfigurationList = F8BE135ED48F0401FB7CCD88 /* Build configuration list for PBXNativeTarget "mergeright_iOS" */;
 			buildPhases = (
 				861D8A9CB5FBE2080D8AA1FD /* Build Tauri */,
 				DB51797170EA0F469DDD9565 /* Sources */,
@@ -199,11 +202,11 @@
 			dependencies = (
 				822D01694D8903A05AA88B46 /* PBXTargetDependency */,
 			);
-			name = "mergeright-tauri_iOS";
+			name = "mergeright_iOS";
 			packageProductDependencies = (
 			);
-			productName = "mergeright-tauri_iOS";
-			productReference = 7946A6D0370F0800A178699A /* mergeright-tauri_iOS.app */;
+			productName = "mergeright_iOS";
+			productReference = 7946A6D0370F0800A178699A /* mergeright_iOS.app */;
 			productType = "com.apple.product-type.application";
 		};
 		C8A3438EBA96B0C45247644A /* MergeRightWidget */ = {
@@ -240,7 +243,7 @@
 					};
 				};
 			};
-			buildConfigurationList = 41897EF692A839168107B4F3 /* Build configuration list for PBXProject "mergeright-tauri" */;
+			buildConfigurationList = 41897EF692A839168107B4F3 /* Build configuration list for PBXProject "mergeright" */;
 			developmentRegion = en;
 			hasScannedForEncodings = 0;
 			knownRegions = (
@@ -254,7 +257,7 @@
 			projectDirPath = "";
 			projectRoot = "";
 			targets = (
-				2E8A9DC2172EB752D6FDDB8B /* mergeright-tauri_iOS */,
+				2E8A9DC2172EB752D6FDDB8B /* mergeright_iOS */,
 				C8A3438EBA96B0C45247644A /* MergeRightWidget */,
 			);
 		};
@@ -269,6 +272,7 @@
 				DDBD09B4DBD1299C4BD429F7 /* LICENSE in Resources */,
 				85EBD79DD1BB4C5C597B87D7 /* LaunchScreen.storyboard in Resources */,
 				57DDEE95E0D20405071720A2 /* THIRD_PARTY_NOTICES.md in Resources */,
+				5E1A0C7D2B94F3A608D1C4E7 /* WhatsNew.md in Resources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -339,7 +343,7 @@
 					"@executable_path/Frameworks",
 					"@executable_path/../../Frameworks",
 				);
-				PRODUCT_BUNDLE_IDENTIFIER = com.fitzgeraldweb.mergeright.tauri.widget;
+				PRODUCT_BUNDLE_IDENTIFIER = com.fitzgeraldweb.mergeright.widget;
 				SDKROOT = iphoneos;
 				SKIP_INSTALL = YES;
 				TARGETED_DEVICE_FAMILY = "1,2";
@@ -351,10 +355,10 @@
 			buildSettings = {
 				ALWAYS_EMBED_SWIFT_STANDARD_LIBRARIES = YES;
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
-				CODE_SIGN_ENTITLEMENTS = "mergeright-tauri_iOS/mergeright-tauri_iOS.entitlements";
+				CODE_SIGN_ENTITLEMENTS = "mergeright_iOS/mergeright_iOS.entitlements";
 				CODE_SIGN_IDENTITY = "iPhone Developer";
 				ENABLE_USER_SCRIPT_SANDBOXING = NO;
-				INFOPLIST_FILE = "mergeright-tauri_iOS/Info.plist";
+				INFOPLIST_FILE = "mergeright_iOS/Info.plist";
 				LD_RUNPATH_SEARCH_PATHS = (
 					"$(inherited)",
 					"@executable_path/Frameworks",
@@ -369,7 +373,7 @@
 					"$(inherited)",
 					"-lapp",
 				);
-				PRODUCT_BUNDLE_IDENTIFIER = com.fitzgeraldweb.mergeright.tauri;
+				PRODUCT_BUNDLE_IDENTIFIER = com.fitzgeraldweb.mergeright;
 				PRODUCT_NAME = MergeRight;
 				SDKROOT = iphoneos;
 				SWIFT_OBJC_BRIDGING_HEADER = Sources/Platform.h;
@@ -509,10 +513,10 @@
 			buildSettings = {
 				ALWAYS_EMBED_SWIFT_STANDARD_LIBRARIES = YES;
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
-				CODE_SIGN_ENTITLEMENTS = "mergeright-tauri_iOS/mergeright-tauri_iOS.entitlements";
+				CODE_SIGN_ENTITLEMENTS = "mergeright_iOS/mergeright_iOS.entitlements";
 				CODE_SIGN_IDENTITY = "iPhone Developer";
 				ENABLE_USER_SCRIPT_SANDBOXING = NO;
-				INFOPLIST_FILE = "mergeright-tauri_iOS/Info.plist";
+				INFOPLIST_FILE = "mergeright_iOS/Info.plist";
 				LD_RUNPATH_SEARCH_PATHS = (
 					"$(inherited)",
 					"@executable_path/Frameworks",
@@ -527,7 +531,7 @@
 					"$(inherited)",
 					"-lapp",
 				);
-				PRODUCT_BUNDLE_IDENTIFIER = com.fitzgeraldweb.mergeright.tauri;
+				PRODUCT_BUNDLE_IDENTIFIER = com.fitzgeraldweb.mergeright;
 				PRODUCT_NAME = MergeRight;
 				SDKROOT = iphoneos;
 				SWIFT_OBJC_BRIDGING_HEADER = Sources/Platform.h;
@@ -546,7 +550,7 @@
 					"@executable_path/Frameworks",
 					"@executable_path/../../Frameworks",
 				);
-				PRODUCT_BUNDLE_IDENTIFIER = com.fitzgeraldweb.mergeright.tauri.widget;
+				PRODUCT_BUNDLE_IDENTIFIER = com.fitzgeraldweb.mergeright.widget;
 				SDKROOT = iphoneos;
 				SKIP_INSTALL = YES;
 				TARGETED_DEVICE_FAMILY = "1,2";
@@ -556,7 +560,7 @@
 /* End XCBuildConfiguration section */
 
 /* Begin XCConfigurationList section */
-		41897EF692A839168107B4F3 /* Build configuration list for PBXProject "mergeright-tauri" */ = {
+		41897EF692A839168107B4F3 /* Build configuration list for PBXProject "mergeright" */ = {
 			isa = XCConfigurationList;
 			buildConfigurations = (
 				8CD7609442FF2203AA5BECBC /* debug */,
@@ -574,7 +578,7 @@
 			defaultConfigurationIsVisible = 0;
 			defaultConfigurationName = debug;
 		};
-		F8BE135ED48F0401FB7CCD88 /* Build configuration list for PBXNativeTarget "mergeright-tauri_iOS" */ = {
+		F8BE135ED48F0401FB7CCD88 /* Build configuration list for PBXNativeTarget "mergeright_iOS" */ = {
 			isa = XCConfigurationList;
 			buildConfigurations = (
 				23E0CC5CCB5BAD8C17F1B07E /* debug */,

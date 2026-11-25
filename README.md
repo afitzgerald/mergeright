@@ -10,6 +10,12 @@ MergeRight runs on macOS 27, Ubuntu 24.04 LTS, and iOS 27. Rust handles pull req
 | `src-tauri/src/` | Rust application logic, providers, storage, and desktop integration |
 | `src-tauri/gen/apple/` | iOS host, widget, and Apple platform integrations |
 
+![The inbox, grouped by who needs to act](docs/screenshots/inbox.png)
+
+![A pull request open in the detail pane](docs/screenshots/detail.png)
+
+Both screenshots use the built-in demo data (`--demo`). They come from `--snapshot`, described in [docs/usage.md](docs/usage.md).
+
 ## What you can do
 
 - Triage multiple GitHub accounts in one ranked inbox. Filter by owner, search with qualifiers, follow repositories, or review a stack.
@@ -37,7 +43,7 @@ codesign --verify --deep --strict "$app"
 open "$app" --args --demo
 ```
 
-The ad hoc signature seals the local bundle for testing. Use a build signed by the intended team for distribution and signed acceptance. The debug build includes a fixture inbox. Launch the app without `--demo` to connect a GitHub account in onboarding.
+The ad hoc signature seals the local bundle for testing. It changes every build, so macOS asks for Keychain access again each time. See [docs/signing.md](docs/signing.md) for a stable local certificate. Use a build signed by the intended team for distribution and signed acceptance. The debug build includes a fixture inbox. Launch the app without `--demo` to connect a GitHub account in onboarding.
 
 ## Build and run on Ubuntu
 
@@ -50,7 +56,7 @@ sudo apt install build-essential cmake file pkg-config libwebkit2gtk-4.1-dev \
 cargo install tauri-cli --version '^2' --locked
 cargo tauri build --debug -- --locked
 sudo apt install ./src-tauri/target/debug/bundle/deb/*.deb
-mergeright-tauri --demo
+mergeright --demo
 ```
 
 The debug package includes a fixture inbox. Launch MergeRight from the application menu to connect GitHub or Linear. Sign-in requires a running Secret Service provider such as GNOME Keyring. Build on the architecture you intend to run.
@@ -62,10 +68,10 @@ Use Windows 11 with Microsoft Edge WebView2, Rust with the MSVC toolchain, and [
 ```powershell
 cargo install tauri-cli --version '^2' --locked
 cargo tauri build --debug -- --locked
-.\src-tauri\target\debug\mergeright-tauri.exe --demo
+.\src-tauri\target\debug\mergeright.exe --demo
 ```
 
-The build produces an executable and an NSIS installer under `src-tauri/target/debug/bundle/nsis/`. The demo uses fixture data and keeps settings in memory. The regular app stores GitHub and Linear tokens in Windows Credential Manager. It saves preferences and inbox data to `%APPDATA%\com.fitzgeraldweb.mergeright.tauri\inbox.json`.
+The build produces an executable and an NSIS installer under `src-tauri/target/debug/bundle/nsis/`. The demo uses fixture data and keeps settings in memory. The regular app stores GitHub and Linear tokens in Windows Credential Manager. It saves preferences and inbox data to `%APPDATA%\com.fitzgeraldweb.mergeright\inbox.json`.
 
 ### Windows 11 Arm VM on Apple Silicon
 
@@ -96,13 +102,13 @@ XWIN_ARCH=aarch64 CARGO_PROFILE_DEV_DEBUG=0 CARGO_INCREMENTAL=0 \
   cargo tauri build --debug --runner cargo-xwin --target aarch64-pc-windows-msvc -- --locked
 ```
 
-The executable is `src-tauri/target/aarch64-pc-windows-msvc/debug/mergeright-tauri.exe`. The installer is in the `bundle/nsis/` directory alongside it.
+The executable is `src-tauri/target/aarch64-pc-windows-msvc/debug/mergeright.exe`. The installer is in the `bundle/nsis/` directory alongside it.
 
 Windows guests use Lima's plain mode. Once SSH is ready, copy the executable, installer, and smoke script to the guest's user directory.
 
 ```sh
 windows_build=src-tauri/target/aarch64-pc-windows-msvc/debug
-limactl copy --backend=scp "$windows_build/mergeright-tauri.exe" \
+limactl copy --backend=scp "$windows_build/mergeright.exe" \
   "$windows_build"/bundle/nsis/*-setup.exe tests/desktop-smoke.py mergeright-windows:./
 ```
 
@@ -114,21 +120,21 @@ On Ubuntu, install the driver once. Run the suite against the installed debug pa
 
 ```sh
 sudo apt install webkit2gtk-driver xvfb xauth
-xvfb-run -a -s '-screen 0 1440x1000x24' python3 tests/desktop-smoke.py /usr/bin/mergeright-tauri
+xvfb-run -a -s '-screen 0 1440x1000x24' python3 tests/desktop-smoke.py /usr/bin/mergeright
 ```
 
 To watch the suite, run it from a terminal in the desktop session without Xvfb. Add `--step-delay 0.8` to pause after each click.
 
 ```sh
-GDK_BACKEND=wayland python3 tests/desktop-smoke.py /usr/bin/mergeright-tauri --step-delay 0.8
+GDK_BACKEND=wayland python3 tests/desktop-smoke.py /usr/bin/mergeright --step-delay 0.8
 ```
 
 On macOS, use a desktop session and build with the optional embedded driver and a separate app identifier.
 
 ```sh
 cargo tauri build --debug --no-bundle --features desktop-webdriver \
-  --config '{"identifier":"com.fitzgeraldweb.mergeright.tauri-smoke"}' -- --locked
-python3 tests/desktop-smoke.py src-tauri/target/debug/mergeright-tauri
+  --config '{"identifier":"com.fitzgeraldweb.mergeright.smoke"}' -- --locked
+python3 tests/desktop-smoke.py src-tauri/target/debug/mergeright
 ```
 
 The macOS driver starts on loopback when the feature is enabled in a debug build and the harness supplies a port in demo mode.
@@ -139,10 +145,10 @@ Use the Microsoft Edge WebDriver version that matches the installed WebView2 Run
 
 ```powershell
 cargo install tauri-driver --locked
-py -3 tests/desktop-smoke.py src-tauri/target/debug/mergeright-tauri.exe --native-driver C:/path/to/msedgedriver.exe
+py -3 tests/desktop-smoke.py src-tauri/target/debug/mergeright.exe --native-driver C:/path/to/msedgedriver.exe
 ```
 
-If you copied the build into the VM, run `py -3 desktop-smoke.py mergeright-tauri.exe --native-driver C:/path/to/msedgedriver.exe` from the guest's user directory. Open the NSIS installer separately to check installation and the Start menu entry. To check settings persistence, launch the installed app without `--demo`, change the diff layout in Settings, and reopen the app.
+If you copied the build into the VM, run `py -3 desktop-smoke.py mergeright.exe --native-driver C:/path/to/msedgedriver.exe` from the guest's user directory. Open the NSIS installer separately to check installation and the Start menu entry. To check settings persistence, launch the installed app without `--demo`, change the diff layout in Settings, and reopen the app.
 
 ## Run on iOS
 
@@ -150,17 +156,39 @@ On an Apple Silicon Mac, install the simulator and device Rust targets:
 
 ```sh
 rustup target add aarch64-apple-ios-sim aarch64-apple-ios
-open src-tauri/gen/apple/mergeright-tauri.xcodeproj
+open src-tauri/gen/apple/mergeright.xcodeproj
 ```
 
-Choose the `mergeright-tauri_iOS` scheme and an iPhone simulator, then run. For the fixture inbox, add `--demo` under **Edit Scheme → Run → Arguments**. The Xcode project builds the Rust library and embeds the widget.
+Choose the `mergeright_iOS` scheme and an iPhone simulator, then run. For the fixture inbox, add `--demo` under **Edit Scheme → Run → Arguments**. The Xcode project builds the Rust library and embeds the widget.
 
 For a command-line simulator build:
 
 ```sh
-xcodebuild -project src-tauri/gen/apple/mergeright-tauri.xcodeproj \
-  -scheme mergeright-tauri_iOS -destination 'generic/platform=iOS Simulator' \
+xcodebuild -project src-tauri/gen/apple/mergeright.xcodeproj \
+  -scheme mergeright_iOS -destination 'generic/platform=iOS Simulator' \
   -derivedDataPath src-tauri/gen/apple/build ARCHS=arm64 build
 ```
 
-For an iPhone, set your development team for the app and widget. Both targets need the `group.com.fitzgeraldweb.mergeright.tauri` App Group for the shared widget snapshot. The app uses the `mergeright-tauri://` scheme for widget links.
+For an iPhone, set your development team for the app and widget. Both targets need the `group.com.fitzgeraldweb.mergeright` App Group for the shared widget snapshot. The app uses the `mergeright://` scheme for widget links.
+
+## Make it your own
+
+The bundle ID, App Group and team belong to the original author. To build your own copy:
+
+1. Pick a bundle ID and an App Group you control, then replace `com.fitzgeraldweb.mergeright` in `src-tauri/tauri.conf.json`, `src-tauri/Info.plist`, `src-tauri/gen/apple/project.yml`, `src-tauri/gen/apple/mergeright_iOS/Info.plist`, `src-tauri/gen/apple/mergeright.xcodeproj/project.pbxproj` and `src-tauri/gen/apple/Sources/Platform.swift`. The same string covers the `.widget` and `.refresh` identifiers, and the App Group files below.
+2. Replace `group.com.fitzgeraldweb.mergeright` in `src-tauri/gen/apple/project.yml`, both `.entitlements` files and `src-tauri/gen/apple/Shared/WidgetSnapshot.swift`.
+3. Register both IDs and the App Group on your Apple developer account, and enable the group on the app and widget App IDs. [docs/signing.md](docs/signing.md) has the error you get if you skip this.
+4. Set your development team for the app and widget targets.
+5. `src-tauri/src/platform.rs` copies saved preferences from an app with the original bundle ID when the bundle ID matches. With your own ID it does nothing, which is correct.
+
+The Keychain service name (`app.mergeright.token` in `src-tauri/src/storage.rs`) and the `mergeright://` link scheme are not tied to your account. Change them only if you want to. Another app that uses the same service name can read the stored tokens, subject to Keychain access rules.
+
+## Documentation
+
+| Document | Contents |
+| --- | --- |
+| [docs/usage.md](docs/usage.md) | Accounts and tokens, search syntax, keyboard shortcuts, troubleshooting, limits |
+| [docs/triage.md](docs/triage.md) | How the engine places and ranks a pull request, and when it is ready to merge |
+| [docs/signing.md](docs/signing.md) | Local signing, notarization, TestFlight and CI signing |
+| [docs/releasing.md](docs/releasing.md) | Cutting a release: build number, What's New notes, TestFlight, GitHub release |
+| [CONTRIBUTING.md](CONTRIBUTING.md) | Tests, pull request titles and labels, code conventions |

@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<!-- App Store distribution requires the sandbox, and TestFlight is App Store distribution.
+	     Only Scripts/release.sh's Mac TestFlight build signs with this file. A local build
+	     and the direct-download zip are unsandboxed, as before. The sandboxed build gets its
+	     own container and Keychain scope, so it starts with no token, no cached inbox and no
+	     preferences, and never shares them with an unsandboxed build beside it. -->
+	<key>com.apple.security.app-sandbox</key>
+	<true/>
+	<!-- The one exception the app needs, for the GitHub and Linear APIs and for loading
+	     images and video. Everything else it does works inside the sandbox: the Keychain in
+	     its own scope, opening an https link in the browser, notifications, and launch at
+	     login. It starts no subprocess and has no open or save panel. -->
+	<key>com.apple.security.network.client</key>
+	<true/>
+</dict>
+</plist>

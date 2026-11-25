@@ -591,7 +591,7 @@ mod tests {
     ),
     not(test)
 ))]
-const SERVICE: &str = "app.mergeright.tauri.token";
+const SERVICE: &str = "app.mergeright.token";
 pub const LINEAR: &str = "linear";
 
 // Unit tests use an in-memory store per test thread. The real functions use the login

@@ -733,7 +733,7 @@ async function dispatch(action) {
   if (action.startsWith("bucket:")) return selectBucket(action.slice(7));
   if (action.startsWith("open:")) {
     const id = action.slice(5);
-    await engine("deepLink", { url: `mergeright-tauri://pr/${encodeURIComponent(id)}` });
+    await engine("deepLink", { url: `mergeright://pr/${encodeURIComponent(id)}` });
     await refreshView();
     if (!desktop) rows.querySelector(`[data-pr="${CSS.escape(id)}"]`)?.scrollIntoView({ block: "nearest" });
     return;

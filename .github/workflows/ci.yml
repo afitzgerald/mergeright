@@ -1,0 +1,55 @@
+# Runs the Rust and UI tests on every pull request and every push to main.
+# The crate links macOS frameworks, so it builds only on a macOS runner.
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+# A newer push to the same pull request replaces the run in flight.
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    runs-on: macos-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      # The zero-warnings rule as an exit code. `cargo check` reports every warning without the
+      # cost of linking.
+      - name: Warnings are errors
+        env:
+          RUSTFLAGS: -D warnings
+        run: cargo check --manifest-path src-tauri/Cargo.toml --all-targets
+
+      - name: Rust tests
+        run: cargo test --manifest-path src-tauri/Cargo.toml
+
+      - name: UI tests
+        run: node --test 'tests/*.test.mjs'
+
+  # Nothing under 72 hours old gets in: a crate that Cargo.lock adds or changes, or an action
+  # in a workflow. Actions must also be pinned to a commit SHA. See Scripts/dependency_age.sh.
+  dependency-age:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+
+      - name: Install ripgrep
+        run: sudo apt-get install -y ripgrep
+
+      - name: Check dependency age
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BASE_REF: ${{ github.event_name == 'pull_request' && format('origin/{0}', github.base_ref) || github.event.before }}
+        run: Scripts/dependency_age.sh

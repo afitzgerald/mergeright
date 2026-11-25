@@ -27,7 +27,7 @@ const TRAY_ID: &str = "mergeright-inbox";
 const TRAY_WINDOW: &str = "tray";
 const TRAY_WIDTH: f64 = 380.0;
 const TRAY_EVENT: &str = "desktop://tray-state";
-const COMMAND_EVENT: &str = "desktop://command";
+pub(crate) const COMMAND_EVENT: &str = "desktop://command";
 const DEEP_LINK_EVENT: &str = "desktop://deep-link";
 
 #[tauri::command]

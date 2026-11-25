@@ -185,8 +185,8 @@ private func completeFlush(_ generation: UInt64, _ success: Bool) {
 @MainActor
 private final class Platform: NSObject, UNUserNotificationCenterDelegate {
     static let shared = Platform()
-    nonisolated static let log = Logger(subsystem: "com.fitzgeraldweb.mergeright.tauri", category: "platform")
-    private let taskID = "com.fitzgeraldweb.mergeright.tauri.refresh"
+    nonisolated static let log = Logger(subsystem: "com.fitzgeraldweb.mergeright", category: "platform")
+    private let taskID = "com.fitzgeraldweb.mergeright.refresh"
     private var generation: UInt64 = 0
     private var activeTask: BGAppRefreshTask?
     private var refreshStarted = false

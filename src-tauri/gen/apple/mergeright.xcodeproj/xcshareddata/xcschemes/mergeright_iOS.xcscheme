@@ -16,9 +16,9 @@
             <BuildableReference
                BuildableIdentifier = "primary"
                BlueprintIdentifier = "2E8A9DC2172EB752D6FDDB8B"
-               BuildableName = "mergeright-tauri_iOS.app"
-               BlueprintName = "mergeright-tauri_iOS"
-               ReferencedContainer = "container:mergeright-tauri.xcodeproj">
+               BuildableName = "mergeright_iOS.app"
+               BlueprintName = "mergeright_iOS"
+               ReferencedContainer = "container:mergeright.xcodeproj">
             </BuildableReference>
          </BuildActionEntry>
       </BuildActionEntries>
@@ -33,9 +33,9 @@
          <BuildableReference
             BuildableIdentifier = "primary"
             BlueprintIdentifier = "2E8A9DC2172EB752D6FDDB8B"
-            BuildableName = "mergeright-tauri_iOS.app"
-            BlueprintName = "mergeright-tauri_iOS"
-            ReferencedContainer = "container:mergeright-tauri.xcodeproj">
+            BuildableName = "mergeright_iOS.app"
+            BlueprintName = "mergeright_iOS"
+            ReferencedContainer = "container:mergeright.xcodeproj">
          </BuildableReference>
       </MacroExpansion>
       <Testables>
@@ -58,9 +58,9 @@
          <BuildableReference
             BuildableIdentifier = "primary"
             BlueprintIdentifier = "2E8A9DC2172EB752D6FDDB8B"
-            BuildableName = "mergeright-tauri_iOS.app"
-            BlueprintName = "mergeright-tauri_iOS"
-            ReferencedContainer = "container:mergeright-tauri.xcodeproj">
+            BuildableName = "mergeright_iOS.app"
+            BlueprintName = "mergeright_iOS"
+            ReferencedContainer = "container:mergeright.xcodeproj">
          </BuildableReference>
       </BuildableProductRunnable>
       <CommandLineArguments>
@@ -77,9 +77,9 @@
          <BuildableReference
             BuildableIdentifier = "primary"
             BlueprintIdentifier = "2E8A9DC2172EB752D6FDDB8B"
-            BuildableName = "mergeright-tauri_iOS.app"
-            BlueprintName = "mergeright-tauri_iOS"
-            ReferencedContainer = "container:mergeright-tauri.xcodeproj">
+            BuildableName = "mergeright_iOS.app"
+            BlueprintName = "mergeright_iOS"
+            ReferencedContainer = "container:mergeright.xcodeproj">
          </BuildableReference>
       </BuildableProductRunnable>
       <CommandLineArguments>

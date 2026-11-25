@@ -8,12 +8,19 @@
             <key>CFBundleTypeRole</key>
             <string>Viewer</string>
             <key>CFBundleURLName</key>
-            <string>com.fitzgeraldweb.mergeright.tauri</string>
+            <string>com.fitzgeraldweb.mergeright</string>
             <key>CFBundleURLSchemes</key>
             <array>
-                <string>mergeright-tauri</string>
+                <string>mergeright</string>
             </array>
         </dict>
     </array>
+    <key>LSApplicationCategoryType</key>
+    <string>public.app-category.developer-tools</string>
+    <!-- The app uses only HTTPS through the system, which is exempt from export compliance. -->
+    <key>ITSAppUsesNonExemptEncryption</key>
+    <false/>
+    <key>NSHumanReadableCopyright</key>
+    <string>Copyright © 2026 Alan Fitzgerald and contributors.</string>
 </dict>
 </plist>
