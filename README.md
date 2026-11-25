@@ -10,6 +10,12 @@ MergeRight runs on macOS 27, Ubuntu 24.04 LTS, and iOS 27. Rust handles pull req
 | `src-tauri/src/` | Rust application logic, providers, storage, and desktop integration |
 | `src-tauri/gen/apple/` | iOS host, widget, and Apple platform integrations |
 
+![The inbox, grouped by who needs to act](docs/screenshots/inbox.png)
+
+![A pull request open in the detail pane](docs/screenshots/detail.png)
+
+Both screenshots use the built-in demo data (`--demo`). They come from `--snapshot`, described in [docs/usage.md](docs/usage.md).
+
 ## What you can do
 
 - Triage multiple GitHub accounts in one ranked inbox. Filter by owner, search with qualifiers, follow repositories, or review a stack.
@@ -37,7 +43,7 @@ codesign --verify --deep --strict "$app"
 open "$app" --args --demo
 ```
 
-The ad hoc signature seals the local bundle for testing. Use a build signed by the intended team for distribution and signed acceptance. The debug build includes a fixture inbox. Launch the app without `--demo` to connect a GitHub account in onboarding.
+The ad hoc signature seals the local bundle for testing. It changes every build, so macOS asks for Keychain access again each time. See [docs/signing.md](docs/signing.md) for a stable local certificate. Use a build signed by the intended team for distribution and signed acceptance. The debug build includes a fixture inbox. Launch the app without `--demo` to connect a GitHub account in onboarding.
 
 ## Build and run on Ubuntu
 
@@ -164,3 +170,25 @@ xcodebuild -project src-tauri/gen/apple/mergeright.xcodeproj \
 ```
 
 For an iPhone, set your development team for the app and widget. Both targets need the `group.com.fitzgeraldweb.mergeright` App Group for the shared widget snapshot. The app uses the `mergeright://` scheme for widget links.
+
+## Make it your own
+
+The bundle ID, App Group and team belong to the original author. To build your own copy:
+
+1. Pick a bundle ID and an App Group you control, then replace `com.fitzgeraldweb.mergeright` in `src-tauri/tauri.conf.json`, `src-tauri/Info.plist`, `src-tauri/gen/apple/project.yml`, `src-tauri/gen/apple/mergeright_iOS/Info.plist`, `src-tauri/gen/apple/mergeright.xcodeproj/project.pbxproj` and `src-tauri/gen/apple/Sources/Platform.swift`. The same string covers the `.widget` and `.refresh` identifiers, and the App Group files below.
+2. Replace `group.com.fitzgeraldweb.mergeright` in `src-tauri/gen/apple/project.yml`, both `.entitlements` files and `src-tauri/gen/apple/Shared/WidgetSnapshot.swift`.
+3. Register both IDs and the App Group on your Apple developer account, and enable the group on the app and widget App IDs. [docs/signing.md](docs/signing.md) has the error you get if you skip this.
+4. Set your development team for the app and widget targets.
+5. `src-tauri/src/platform.rs` copies saved preferences from an app with the original bundle ID when the bundle ID matches. With your own ID it does nothing, which is correct.
+
+The Keychain service name (`app.mergeright.token` in `src-tauri/src/storage.rs`) and the `mergeright://` link scheme are not tied to your account. Change them only if you want to. Another app that uses the same service name can read the stored tokens, subject to Keychain access rules.
+
+## Documentation
+
+| Document | Contents |
+| --- | --- |
+| [docs/usage.md](docs/usage.md) | Accounts and tokens, search syntax, keyboard shortcuts, troubleshooting, limits |
+| [docs/triage.md](docs/triage.md) | How the engine places and ranks a pull request, and when it is ready to merge |
+| [docs/signing.md](docs/signing.md) | Local signing, notarization, TestFlight and CI signing |
+| [docs/releasing.md](docs/releasing.md) | Cutting a release: build number, What's New notes, TestFlight, GitHub release |
+| [CONTRIBUTING.md](CONTRIBUTING.md) | Tests, pull request titles and labels, code conventions |

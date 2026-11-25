@@ -1,0 +1,434 @@
+# Triage: what shows where
+
+A live reference for how the Rust engine places a pull request and what the UI shows about it.
+It describes the code as it is. Change it in the same commit as any change to buckets, tiers,
+ordering, merge blockers, notifications or the row layout.
+
+Where the rules live:
+
+| Area | Code |
+|---|---|
+| Hiding, bucket, tier, order, merge blockers, search | `src-tauri/src/triage.rs` (`rank`, `muted`, `merge_blockers`, `stacks`) |
+| Inputs read from GitHub | `src-tauri/src/github.rs` (`map_pull_request`, `branch_rules`) |
+| Setting defaults | `src-tauri/src/model.rs` (`Preferences::default`) |
+| Merge check, menu bar, widget, notifications | `src-tauri/src/engine.rs` |
+| Linear ticket links | `src-tauri/src/linear.rs` |
+| Rows, corner, detail pane | `ui/app.js`, `ui/detail.js` |
+| Demo fixtures | `src-tauri/src/demo.rs` (`fixtures`) |
+
+No Rust test checks the scenario tables in section 10. Those rows were derived by hand from
+`fixtures` and `rank`.
+
+## 1. The inputs
+
+Everything comes from what GitHub reports about a pull request, plus the viewer's settings:
+
+- **whose it is** - yours (`mine`: the author is any enabled account), or someone else's. A bot
+  author counts as someone else and sorts low.
+- **state** - open, merged, closed. Draft or not.
+- **conflicts** - `mergeable == CONFLICTING`.
+- **checks** - `success`, `failure` (also `failed`, `error`), pending (also `queued`,
+  `in_progress`, `expected`), none.
+- **reviews** - each person's latest verdict (`approved`, `changes_requested`, `dismissed`).
+  Bots are ignored for verdicts. Your own latest review sets `viewer_review_state`.
+- **requests** - the review request list (`requested_logins`), and whether you owe a review
+  (section 3).
+- **the branch ruleset** - required approvals, required teams, whether threads must be
+  resolved, whether you can bypass (section 4).
+- **threads** - how many are unresolved. Outdated ones count. A `+` follows the count when
+  GitHub returned only part of the list (`unresolved_count_is_partial`).
+- **labels** - urgent: `urgent`, `hotfix`, `p0`, `security`. Deprioritized: `wip`,
+  `do-not-merge`, `on-hold`. Both lists are editable in Settings > Triage.
+- **stacks** - whether its base is another open pull request's head branch.
+- **review bots** - when a bot last reviewed, against the head commit's date.
+
+Ages are plain hours (`now - timestamp`). There are no working hours.
+
+## 2. Hidden pull requests
+
+`muted` runs before any bucket. A hidden pull request gets no row. A pull request you are asked to review (`requested` or `rerequested`) is never
+hidden.
+
+A pull request is hidden when any of these hold:
+
+- it came from the followed slice and its repository is no longer in Following;
+- its repository matches Muted repositories, its author matches Muted authors, or a label
+  matches Muted labels;
+- *Hide bots* is on and the author is a bot (`bot`, a `[bot]` login, or a known bot name such as
+  `dependabot`, `renovate`, `github-actions`);
+- *Hide drafts* is on (default **on**), it is a draft, and it is not yours;
+- Watched repositories is not empty, and it is not followed, not yours, none of your accounts
+  is an assignee or requested reviewer, and its repository is not in the watch list.
+
+Repository entries are `owner/name` or `owner/*`. The match ignores case.
+
+## 3. Bucket - which column
+
+The first rule that matches wins. The five buckets are `needsMyReview`, `mine`, `watching`,
+`following`, `drafts`.
+
+| # | Rule | Bucket |
+|---|---|---|
+| 1 | From a followed repo, and no review is owed by you | Following |
+| 2 | Any draft, requested or not | Drafts |
+| 3 | You opened it | My pull requests |
+| 4 | A review is owed by you, and the author is not holding it back (below) or it has an urgent label | Needs my review |
+| 5 | Anything else that is not hidden | Watching |
+
+**A review is owed by you** (`obligation`) when any of these hold:
+
+- you are on the request list directly;
+- a team request of yours is still pending (the pull request came from the review-requested
+  search and you have not given a verdict);
+- a required team you are on is short of its ruleset minimum and you have not given a verdict
+  (`owed_by_team`). GitHub clears a team request on the first member's review. This keeps it
+  yours while more approvals are needed;
+- you asked again after a verdict, or your review was dismissed (`rerequested`);
+- you have a started, unsubmitted review on it (`review_pending`).
+
+Your own approval or request for changes ends the obligation until you are asked again.
+
+**The author is holding it back** (`author_blocked`) on someone else's open pull request when
+it has conflicts, a red build, or a review bot is still settling. An urgent label overrides this.
+
+**A review bot is still settling** when a bot has reviewed it and either:
+
+- the head commit is newer than the bot's last review, and that commit is under 2 hours old; or
+- threads are unresolved, and the bot's last review is under 2 hours old.
+
+The window is fixed at 7200 seconds. A bot review with nothing open settles at once. A bot is an
+author with `__typename == Bot` or a login ending in `[bot]` or `-bot`. The rule applies to
+someone else's pull request only. The demo can also force it with a fixture flag
+(`bot_settling`).
+
+## 4. Ready to merge - one definition
+
+`merge_blockers` is the only definition of "ready to merge". It returns every blocker in this
+order. Ready means the list is empty.
+
+| # | Blocker | Final? |
+|---|---|---|
+| 1 | Merged or closed (`Finished`, returned alone) | yes |
+| 2 | Draft | yes |
+| 3 | Conflicts | yes |
+| 4 | Checks failing | no |
+| 5 | Changes requested | no |
+| 6 | Needs an approving review | no |
+| 7 | Unresolved threads | no |
+| 8 | Checks still running | no |
+| 9 | Behind the base branch | no |
+| 10 | Branch rules not satisfied (`Rules`) | no |
+| 11 | GitHub still computing (`Computing`) | no |
+
+Rules 10 and 11 apply only when rules 2 to 9 found nothing. Rule 10 needs
+`mergeability == Blocked`. Rule 11 applies when GitHub's `mergeable` is not `MERGEABLE`.
+
+- **Needs an approving review** applies when the decision is `review_required`, or the decision
+  is empty or `none` and approvals are not known to be unneeded. `approvals_required` is
+  `Some(false)` only when the app read the branch rules and they require none. Unknown keeps
+  "ready means approved".
+- **Unresolved threads** blocks only when the ruleset requires resolving them
+  (`requires_resolving_threads == Some(true)`).
+- **Not implemented in the live app:** rules 9 and 10. Nothing in `github.rs` sets
+  `Mergeability::Behind` or `Mergeability::Blocked`. Only the demo sets `Blocked`.
+
+"Final" means nothing the viewer presses gets it through. The Merge button is disabled only for a
+final blocker. `merge_status` returns `reasons` (all of them), `final`, `computing`,
+`needsApproval`, `showInVerdict` (Behind, Rules or Computing) and `verdictIcon`.
+
+**Bypass.** `branch_rules` reads the branch ruleset rules, then each ruleset's
+`current_user_can_bypass`. The viewer can bypass when every ruleset on the branch allows it
+(`always`, `pull_requests_only` or `exempt`). Rulesets that hold only `deletion`, `creation` or
+`non_fast_forward` rules are skipped. Only rulesets are read, not classic branch protection.
+
+- Rules are fetched for your own pull requests and for others' non-draft pull requests that are
+  not from the followed slice. Others' drafts and followed pull requests get none.
+- Rules are cached for 1 hour, teams for 1 hour, per-ruleset bypass answers for 1 hour. A failed
+  or rate-limited fetch is retried after 5 minutes.
+- A 403 or 404 on the rules endpoint reads as "no rules".
+- **It fails closed.** `requires_bypass` is true when `viewer_can_bypass != Some(false)` and every
+  blocker is non-final and not `Computing`. Unknown counts as "can bypass", so a merge asks first.
+- With `requiresBypass`, the UI offers no plain Merge. The merge menu says "Merge, bypassing
+  rules...". The confirmation lists every blocker being skipped and appears whatever *Ask before
+  merging* says.
+- `check_merge` runs on every merge, including from menu commands. It rejects a final blocker,
+  rejects `Computing`, and rejects a bypass whose confirmed reasons differ from the current
+  reasons. When the viewer cannot bypass, a soft-blocked Merge stays live and GitHub decides.
+- A pull request stacked on another open one is not "ready" (`looks_ready` needs stack
+  position 0). Its reason reads "Merge its base first" when no blocker is listed.
+
+## 5. Tier - which section, which icon
+
+The first rule that matches wins. Tier index is the position in `TIERS`.
+
+| # | Condition | Tier (index) |
+|---|---|---|
+| 1 | Merged or closed | Everything else (9) |
+| 2 | Yours and ready (section 4), not stacked on an open PR | Ready to merge (0) |
+| 3 | Yours, not stacked, and the only blocker is **checks still running** (not a blocked ruleset) | Ready to merge (0), parked at the bottom |
+| 4 | Yours, not a draft, conflicted | Merge conflicts (1) |
+| 5 | Yours, not a draft, red build | Checks failing (2) |
+| 6 | Someone else's, held back by the author, no urgent label, not a draft | Everything else (9), held back |
+| 7 | Re-review owed (`rerequested`), or you decided and a push followed, and not held back (or urgent) | Re-review requested (3) |
+| 8 | Yours, not a draft: unresolved threads, or a request for changes | Unresolved comments (4) |
+| 9 | Yours, not a draft, no reviewer requested, no human review (other than yours), not approved | Needs a reviewer (5) |
+| 10 | Awaiting review for more than 4 hours, not a draft | Review overdue (6) |
+| 11 | No activity for more than 24 hours, not a draft | Overdue (7) |
+| 12 | Awaiting review, not a draft | Awaiting review (8) |
+| 13 | Anything else | Everything else (9) |
+
+**Awaiting review** means *your* verdict when you were asked (`requested`, and you have not
+approved or requested changes). Otherwise it means *anyone's* decisive review: no approval or
+change request on record, and the decision is not `approved` or `changes_requested`.
+
+**Ages.** Review age counts from `review_requested_at`. In live data that is the pull request's
+creation time, not the request time. Overdue age counts from the last activity: the latest of
+`updatedAt`, the head commit date and the newest review. Both comparisons are strict (`>`).
+Tier 3 counts its own age from the push or from your review.
+
+**A push after your verdict** gives tier 3 even when nobody asked again. If you are not asked,
+the row stays in Watching. Only Needs my review rows count as waiting on you.
+
+**Unresolved comments** has four reasons, in this order:
+
+1. unresolved threads ("3 unresolved threads", with `+` when partial);
+2. `awaiting_rereview`: threads are all resolved, a push followed every standing request, and
+   every requester is on the request list again ("changes requested - fixed, waiting on kim");
+3. `changes_addressed`: pushed, not asked again;
+4. no push since the request.
+
+Reason 2 is "in transit" (`re_review_pending`). The row is demoted and shows an hourglass.
+
+**Colours** (`tierTone` in `ui/app.js`):
+
+| Tone | Rows |
+|---|---|
+| green | tier 0 |
+| red | tiers 1, 2, 4, 5 |
+| blue | tiers 3, 6, 8, only in Needs my review |
+| grey | everything else, and any draft in tier 9 |
+| pink | the Urgent section header |
+
+**Icons** by tier index 0 to 9: merge, warning, cross, refresh, bubble, person-plus, overdue
+clock, clock, eye, more. A section of only drafts uses a pencil. The Urgent section uses a flame.
+The section header takes the icon of its first row.
+
+The 4 h and 24 h budgets are `first_review_overdue_hours` and `overdue_hours`. Settings >
+Triage edits them (steppers 1 to 72 and 2 to 240). Stored values clamp to 0.5 to 168 and 0.5 to
+336 hours.
+
+## 6. Order within a section
+
+`rank` sorts by this key. A stack then follows its base.
+
+1. **Urgent label** first. These rows form an **Urgent** section above the tiers. Each keeps its
+   real tier's gutter colour. Any bucket can hold an urgent row.
+2. The tier index.
+3. Demoted rows last (`demoted`): drafts, deprioritized labels, bot authors, held-back pull
+   requests (`author_blocked`), checks-running rows in Ready to merge, and awaiting-re-review
+   rows in Unresolved comments.
+4. Longest waiting first, in 4-hour bands (`WAITING_BAND_HOURS`). The wait is the review age for
+   tiers 5, 6, 8 and the activity age for the rest.
+5. Within a band, fewer changed lines (additions + deletions) first.
+6. Then the exact wait, longest first, then the pull request number.
+7. A stacked pull request sits directly under its base, in stack order. It sorts by the base's
+   key.
+
+**Stacks** (`stacks`): open pull requests with the same account and repository, where one's base
+branch is another's head branch. The newest pull request wins a duplicate head. A fork uses the
+deepest open path. A chain of one is not a stack. The badge reads `position/length`.
+
+## 7. Where it shows
+
+### List row (Mac)
+
+- **Section header** - the tier icon and name.
+- **Row gutter** - the tone colour.
+- **Line 1** - the author avatar (hidden on your own pull requests when only one account is
+  signed in), the title, the number.
+- **Line 2** - the unread dot, the stack badge, the corner, the age.
+- **Line 3** - the first three labels, then `+N`. Only when there are labels.
+
+The row's tooltip is `reason`. The detail header has a "Why this rank" popover listing
+`rankExplanation`.
+
+### List row (iPhone)
+
+- **Line 1** - a pencil for a draft, `repo #1234`, the stack badge, the age.
+- **Line 2** - the title.
+- **Line 3** - author, then the first clause of `reason` (for example "Held back: failing
+  checks for priya to fix first"), then the corner. A "Reviewed, last touched" or "Draft, last
+  touched" reason is not shown.
+
+A held-back row on the Mac says why only through `reason` in its tooltip. The phone spells it out.
+
+### Row corner (`rowCorner`)
+
+| Row | Corner |
+|---|---|
+| Watching, Following | Merged or Closed text when finished. A merge icon when `looksReadyToMerge`. Otherwise: check result (passed, failed, running), conflict, changes requested, approval seal (human approvals only), unresolved thread count. |
+| Needs my review | Failed checks, conflict, changes requested. These show only on an urgent row, since otherwise those rows go to Watching. |
+| My pull requests | Only `inTransit`: a checks clock (CI still running on a row parked in Ready to merge) or an hourglass (waiting on the named reviewer's re-review). |
+| Drafts | Nothing. |
+
+### Age label
+
+Hidden in My pull requests, and on Needs my review rows other than Everything else. Shown on
+Drafts, Watching, Following, and Needs my review rows in Everything else.
+
+### Counts and badges
+
+"Waiting on you" (`waiting_on_viewer`) is the Needs my review bucket, non-draft, tiers 0 to 8.
+Everything else is excluded.
+
+| Surface | Number |
+|---|---|
+| Sidebar Needs my review badge, menu bar count (`attentionCount`) | waiting on you |
+| Sidebar My pull requests badge | `readyCount`: rows where `ready` is true |
+| Mac dock badge | waiting on you (`waiting - ready` from the widget snapshot) |
+| iPhone icon badge, widget count | waiting on you plus `ready` rows in My pull requests (tier 0 and `ready`, so parked checks-running rows do not count) |
+
+The menu bar lists up to 8 Needs my review rows and up to 5 of your rows that are `ready` or
+have `checks == failure`. The widget shows the first 3 rows: waiting rows first, then ready rows.
+The widget adds "as of HH:MM" once its snapshot is 30 minutes old.
+
+### Detail pane
+
+- **Security banner** - on a pull request that resolves Dependabot alerts: "Merging this pull
+  request will resolve a **high** severity Dependabot alert on aws-sdk", or "N Dependabot alerts,
+  up to **severity**, on ..." for several. The worst severity tints it. It opens the alert or the
+  repository's alert list. The engine fetches alerts that point at this pull request. Demo: #104.
+- **Action bar** - Approve (only where you can review), Submit review, Merge, and a
+  `merge-reason` line beside Merge showing the first blocker (`mergeStatus.reasons[0]`). A re-review
+  arrow shows when your re-review was requested. Merge is disabled only by a final blocker.
+  Approve and Request changes need `viewerCanReview`: open, not a draft, not yours per account.
+- **Conversation** - standing change requests are pinned first: the latest non-bot review per
+  person, where it is `changes_requested`. Their own threads sit in the card. A request answered
+  since (a commit landed after it, or all its threads resolved) says "Answered since - stands
+  until <reviewer> reviews again". Unresolved threads follow, then the timeline.
+- **Files** - a file the base branch also changed since the fork carries a "conflict is likely"
+  mark (`baseChangedPaths`).
+- **Team progress** (`n/m team`) - drawn from `teamApproval`. Only the demo supplies it. The live
+  engine does not compute it.
+
+### Detail page (iPhone)
+
+`verdict` folds status into rows. The loud rows show. The rest fold into one line ("Checks 17
+passed, 2 running - Reviews 1 waiting - Ready to merge") that opens on a tap.
+
+| Row | Loud when |
+|---|---|
+| Reviews | a review was dismissed, a change request has no card, or approval is needed, you cannot approve, and it is not a draft |
+| Checks | the rollup is pending, cancelled, or the check list is truncated (a red build is quiet: the failure card carries it) |
+| Merge | `showInVerdict` (Behind, Rules or Computing), or stacked with no reason |
+
+The Merge row icon comes from `verdictIcon`: merge (ready), conflict, pencil (draft or
+finished), down-circle (behind), circle (computing), lock (anything else). The primary button
+(`phonePrimary`) is Merge, Approve, See the failing build, Ask for a review, or Comment.
+
+## 8. Linear
+
+Linear does not change a bucket, tier or order. It adds a ticket link.
+
+- `linear::mentions_issue` matches a key like `APP-12` in the title or head branch. With Linear
+  configured, the row gets `ticketExpected` so the detail knows a ticket is likely.
+- The engine batches `lookup_references` for the visible pull requests. It prefers a Linear
+  attachment on the PR URL, then the issue found by the key. A match sets `ticketUrl`.
+- A row with `ticketUrl` gets "Copy Linear Link". The detail opens on the Ticket tab by default
+  (`first_detail_tab`).
+
+## 9. Notifications
+
+`notifications` compares the previous and the new sync. It skips the first sync (empty
+snapshot) and pull requests not in the previous snapshot. It does not apply the hide rules
+(section 2). Each event has a key (`id|kind|signature`) and fires once.
+
+On your own pull requests:
+
+- **comment** - the comment count or unresolved thread count rose;
+- **ciFailure** - checks turned red ("CI failed: Unit, Lint +2 more");
+- **approval** - the decision became `approved` ("Approved by Ada");
+- **mergeable** - it became ready (section 4) and is not stacked on an open base. Not while CI
+  runs, and not on the sync that first read the branch rules.
+
+On others':
+
+- **reviewRequest** - you are newly on the request list (after a deferral, below);
+- **reReview** - `rerequested` turned on.
+
+Neither fires while the author is held back by conflicts or a red build. Once the block clears,
+the request fires then. The settings `notify_on_*` toggle each kind, all on by default.
+
+More than 4 notices in one sync collapse into one summary ("N pull requests need your
+attention"). There are no quiet hours. Use macOS or iOS Focus.
+
+## 10. Every scenario in the demo
+
+The demo fixtures live in `src-tauri/src/demo.rs` (`fixtures`, `pull_requests`). The viewer is
+`octocat`. `acme/platform`, `acme/web` and `acme/infra` have rules: approvals required, threads
+must be resolved, and the viewer may bypass. `acme/docs` and `openkit/*` have no rules and no
+bypass. Soft-blocked pull requests of yours in the protected repositories offer only a confirmed
+bypass merge. Conflicts (#205) and drafts offer none.
+
+Pull requests #401 to #403 are in the followed slice. They show only once `openkit/*` is added
+under Following, because the default settings follow nothing.
+
+### Needs my review
+
+| # | Situation | Tier |
+|---|---|---|
+| 107 | `security` label, asked through your team, 2 h old | Urgent section, Awaiting review |
+| 102 | Asked through your team, 3 h old | Awaiting review, blue |
+| 110 | Asked, a colleague approved, 3 h old | Awaiting review, blue |
+| 109 | Your approval was dismissed, asked again | Re-review requested |
+| 106 | You approved, asked again | Re-review requested |
+| 105 | Asked, a colleague approved, open 60 h | Review overdue, blue |
+| 108 | `on-hold` label, open 30 h | Review overdue, sorts last |
+| 104 | Dependabot, open 14 h | Review overdue, sorts low (bot) |
+
+### Mine and Drafts
+
+| # | Situation | Tier |
+|---|---|---|
+| 201 | Approved, green; base of a two-deep stack (1/2) | Ready to merge |
+| 209 | Approved, CI still running | Ready to merge, at the bottom |
+| 205 | Approved but conflicted | Merge conflicts |
+| 203 | Red build, and a request for changes behind it | Checks failing |
+| 206 | Approved, three open threads | Unresolved comments |
+| 207 | Changes requested in the review summary alone | Unresolved comments |
+| 210 | Changes requested, fixed, kim asked again | Unresolved comments, at the bottom (hourglass) |
+| 202 | Top of the stack (2/2), nobody asked | Needs a reviewer |
+| 208 | Waiting 52 h on its reviewer | Review overdue, grey |
+| 204, 211 | Your drafts, 211 with a red build | Everything else, Drafts (pencil) |
+| 111 | Someone else's draft, and you were asked | Everything else, Drafts (pencil) |
+
+### Watching and Following
+
+| # | Situation | Bucket, tier |
+|---|---|---|
+| 100 | Every reviewer status at once | Watching, Everything else |
+| 301 | You approved, ready | Watching, Everything else (merge icon) |
+| 304 | Approved, quiet for 170 h | Watching, Overdue |
+| 302 | You only commented, 34 h old, no decisive review | Watching, Review overdue (grey) |
+| 103 | You were asked, but it is conflicted | Watching, Everything else (held back) |
+| 101 | You requested changes, asked again, their build is red | Watching, Everything else (held back) |
+| 112 | You were asked, a review bot has not settled | Watching, Everything else (held back) |
+| 303, 305 | Merged, closed | Watching, Everything else ("Merged", "Closed") |
+| 401 | Followed repo, fresh, checks running | Following, Awaiting review (grey) |
+| 402 | Followed repo, approved, green | Following, Everything else (merge icon) |
+| 403 | Followed repo, Renovate with a red build | Following, Everything else (held back) |
+
+`demo.rs` hard-codes the detail pane's team progress per number (for example #109 and #110 show
+`code-owners 0/1`, #105 and #106 show `developers 1/2`). The live app has no equivalent.
+
+## 11. Known gaps
+
+- **Behind the base branch** and **branch rules not satisfied** - never set from GitHub. Only the
+  demo sets `Blocked`. See section 4.
+- **Team progress** - the live app shows none. `owed_by_team` uses the team minimums for the
+  bucket decision only.
+- **Conflicting hunks** - not shown. The Files tab marks every file both sides touched since the
+  fork, including ones whose edits merge cleanly. GitHub's compare stops at 300 files.
+- **Classic branch protection** - not read. Only rulesets set approvals, thread rules and bypass.
+- **Not verified here:** the iPhone detail page's Files button, Blocking cards and quote-reply
+  behaviour, and the Siri answer.
