@@ -2,15 +2,18 @@ use serde_json::Value;
 use tauri::AppHandle;
 use url::Url;
 
-#[cfg(any(target_os = "macos", target_os = "ios"))]
+#[cfg(any(target_os = "macos", target_os = "ios", test))]
 pub fn validate_symbol_names(names: &[String]) -> Result<(), String> {
     if names.len() > 128
         || names.iter().any(|name| {
             name.is_empty()
                 || name.len() > 80
-                || !name
-                    .bytes()
-                    .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'.' || byte == b'@')
+                || !name.bytes().all(|byte| {
+                    byte.is_ascii_lowercase()
+                        || byte.is_ascii_digit()
+                        || byte == b'.'
+                        || byte == b'@'
+                })
         })
     {
         return Err("Invalid system symbol names".into());
@@ -20,6 +23,7 @@ pub fn validate_symbol_names(names: &[String]) -> Result<(), String> {
 
 /// A symbol request is `name`, or `name@side@weight`: a square of `side` device pixels
 /// (4-256) in a CSS font weight (100-900). A bare name keeps the 64px regular-weight bitmap.
+#[cfg(any(target_os = "macos", target_os = "ios", test))]
 pub fn symbol_request(key: &str) -> (&str, u16, u16) {
     let mut parts = key.split('@');
     let name = parts.next().unwrap_or_default();
@@ -382,7 +386,23 @@ pub fn open_url(app: &AppHandle, url: &Url) -> Result<(), String> {
         ios::open(url.as_str());
         Ok(())
     }
-    #[cfg(not(any(target_os = "macos", target_os = "ios")))]
+    #[cfg(target_os = "linux")]
+    {
+        let _ = app;
+        gtk::gio::AppInfo::launch_default_for_uri(url.as_str(), gtk::gio::AppLaunchContext::NONE)
+            .map_err(|error| format!("Could not open the link: {error}"))
+    }
+    #[cfg(target_os = "windows")]
+    {
+        let _ = app;
+        open::that(url.as_str()).map_err(|error| format!("Could not open the link: {error}"))
+    }
+    #[cfg(not(any(
+        target_os = "macos",
+        target_os = "ios",
+        target_os = "linux",
+        target_os = "windows"
+    )))]
     {
         let _ = (app, url);
         Err("Opening links is unavailable on this platform.".into())
@@ -397,7 +417,31 @@ pub fn copy_text(app: &AppHandle, text: &str) -> Result<(), String> {
         let _ = app;
         ios::copy_text(text)
     }
-    #[cfg(not(any(target_os = "macos", target_os = "ios")))]
+    #[cfg(target_os = "linux")]
+    {
+        if text.contains('\0') {
+            return Err("Clipboard text contains a null character.".into());
+        }
+        let text = text.to_owned();
+        app.run_on_main_thread(move || {
+            let clipboard = gtk::Clipboard::get(&gtk::gdk::SELECTION_CLIPBOARD);
+            clipboard.set_text(&text);
+            clipboard.store();
+        })
+        .map_err(|error| error.to_string())
+    }
+    #[cfg(target_os = "windows")]
+    {
+        let _ = app;
+        clipboard_win::set_clipboard_string(text)
+            .map_err(|error| format!("Could not copy text to the clipboard: {error}"))
+    }
+    #[cfg(not(any(
+        target_os = "macos",
+        target_os = "ios",
+        target_os = "linux",
+        target_os = "windows"
+    )))]
     {
         let _ = (app, text);
         Err("Clipboard is unavailable on this platform.".into())

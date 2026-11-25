@@ -582,7 +582,15 @@ mod tests {
     }
 }
 
-#[cfg_attr(test, allow(dead_code))]
+#[cfg(all(
+    any(
+        target_os = "macos",
+        target_os = "ios",
+        target_os = "linux",
+        target_os = "windows"
+    ),
+    not(test)
+))]
 const SERVICE: &str = "app.mergeright.tauri.token";
 pub const LINEAR: &str = "linear";
 
@@ -619,7 +627,13 @@ pub fn secret(id: &str) -> Option<String> {
         .and_then(|token| String::from_utf8(token).ok())
 }
 
-#[cfg(not(any(target_os = "macos", target_os = "ios", test)))]
+#[cfg(not(any(
+    target_os = "macos",
+    target_os = "ios",
+    target_os = "linux",
+    target_os = "windows",
+    test
+)))]
 pub fn secret(_: &str) -> Option<String> {
     None
 }
@@ -654,7 +668,13 @@ pub fn save_secret(id: &str, token: &str) -> Result<(), String> {
     result.map_err(|error| format!("Could not save the credential to Keychain: {error}"))
 }
 
-#[cfg(not(any(target_os = "macos", target_os = "ios", test)))]
+#[cfg(not(any(
+    target_os = "macos",
+    target_os = "ios",
+    target_os = "linux",
+    target_os = "windows",
+    test
+)))]
 pub fn save_secret(_: &str, _: &str) -> Result<(), String> {
     Err("No credential store is configured for this platform.".into())
 }
@@ -671,7 +691,87 @@ pub fn remove_secret(id: &str) -> Result<(), String> {
     }
 }
 
-#[cfg(not(any(target_os = "macos", target_os = "ios", test)))]
+#[cfg(not(any(
+    target_os = "macos",
+    target_os = "ios",
+    target_os = "linux",
+    target_os = "windows",
+    test
+)))]
 pub fn remove_secret(_: &str) -> Result<(), String> {
     Ok(())
+}
+
+#[cfg(all(target_os = "windows", not(test)))]
+pub fn secret(id: &str) -> Option<String> {
+    keyring::Entry::new(SERVICE, id)
+        .and_then(|entry| entry.get_password())
+        .ok()
+}
+
+#[cfg(all(target_os = "windows", not(test)))]
+pub fn save_secret(id: &str, token: &str) -> Result<(), String> {
+    keyring::Entry::new(SERVICE, id)
+        .and_then(|entry| entry.set_password(token))
+        .map_err(|error| {
+            format!("Could not save the credential to Windows Credential Manager: {error}")
+        })
+}
+
+#[cfg(all(target_os = "windows", not(test)))]
+pub fn remove_secret(id: &str) -> Result<(), String> {
+    match keyring::Entry::new(SERVICE, id).and_then(|entry| entry.delete_credential()) {
+        Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
+        Err(error) => Err(format!(
+            "Could not remove the credential from Windows Credential Manager: {error}"
+        )),
+    }
+}
+
+#[cfg(all(target_os = "linux", not(test)))]
+pub use linux_secrets::{remove_secret, save_secret, secret};
+
+#[cfg(all(target_os = "linux", not(test)))]
+mod linux_secrets {
+    use super::SERVICE;
+    use gtk::gio::Cancellable;
+    use libsecret::{Schema, SchemaAttributeType, SchemaFlags};
+
+    fn schema() -> Schema {
+        Schema::new(
+            SERVICE,
+            SchemaFlags::NONE,
+            [("account", SchemaAttributeType::String)].into(),
+        )
+    }
+
+    pub fn secret(id: &str) -> Option<String> {
+        libsecret::password_lookup_sync(
+            Some(&schema()),
+            [("account", id)].into(),
+            Cancellable::NONE,
+        )
+        .ok()
+        .flatten()
+        .map(|token| token.to_string())
+    }
+
+    pub fn save_secret(id: &str, token: &str) -> Result<(), String> {
+        libsecret::password_store_sync(
+            Some(&schema()),
+            [("account", id)].into(),
+            Some(libsecret::COLLECTION_DEFAULT.as_str()),
+            "MergeRight provider token",
+            token,
+            Cancellable::NONE,
+        )
+        .map_err(|error| format!("Could not save the credential to the system keyring: {error}"))
+    }
+
+    pub fn remove_secret(id: &str) -> Result<(), String> {
+        libsecret::password_clear_sync(Some(&schema()), [("account", id)].into(), Cancellable::NONE)
+            .map_err(|error| {
+                format!("Could not remove the credential from the system keyring: {error}")
+            })
+    }
 }

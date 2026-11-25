@@ -7,9 +7,9 @@ const videoFile = /\.(?:mov|mp4|m4v|webm)$/i;
 const color = (value) => /^#[\da-f]{6}$/i.test(value) ? value : "var(--muted)";
 const stateGlyph = (type) => ({ started: "halfCircle", completed: "doneFilled", canceled: "cross", backlog: "dottedCircle", triage: "down" })[type] ?? "circle";
 const stateIcon = (item) => `<span class="ticket-state" style="color:${color(item?.color)}">${icon(stateGlyph(item?.type))}</span>`;
-const newState = () => ({
+const newState = (mac = true) => ({
   fields: new Map(), drafts: new Map(), sending: new Set(), errors: new Map(), unfolded: new Set(),
-  commentRequests: new Map(),
+  commentRequests: new Map(), mac,
   busy: false, picking: false,
 });
 function commentUUID() {
@@ -200,7 +200,7 @@ function composer(state, parent = "", viewer) {
     <div class="ticket-draft"><textarea rows="${reply ? 1 : 2}" aria-label="${placeholder}" placeholder="${placeholder}"${state.sending.has(parent) ? " readonly" : ""}>${escape(draft)}</textarea>
       <div class="ticket-mentions" hidden></div></div>
     ${reply ? `<button type="submit" class="ticket-send" aria-label="Send reply" title="Reply"${disabled}>${icon("arrowUp")}</button>` :
-      `<div class="ticket-comment-actions"><button type="submit" class="ticket-send" aria-label="Comment" title="Comment (⌥⌘↵)"${disabled}>${icon("arrowUp")}</button></div>`}
+      `<div class="ticket-comment-actions"><button type="submit" class="ticket-send" aria-label="Comment" title="Comment (${state.mac !== false ? "⌥⌘↵" : "Ctrl+Alt+Enter"})"${disabled}>${icon("arrowUp")}</button></div>`}
     ${state.errors.has(parent) ? `<p class="negative" role="status">${escape(state.errors.get(parent))}</p>` : ""}
   </form>`;
 }
@@ -251,13 +251,13 @@ export function renderTicket(issue, state = newState(), error, fallback = {}) {
   </section>`;
 }
 
-export function createTicketView({ element, getIssue, getPullRequest, write, reload }) {
-  let state = newState();
+export function createTicketView({ element, getIssue, getPullRequest, write, reload, mac = true }) {
+  let state = newState(mac);
   let rendered;
 
   function reset() {
     clearTimeout(state.dateTimer);
-    state = newState();
+    state = newState(mac);
     rendered = undefined;
   }
 
@@ -539,7 +539,7 @@ export function createTicketView({ element, getIssue, getPullRequest, write, rel
     const form = event.target.form;
     if (form?.dataset.ticketComment === undefined) return;
     if (event.key === "Escape") form.querySelector(".ticket-mentions").hidden = true;
-    if (event.key !== "Enter" || !event.altKey || !event.metaKey || form.dataset.ticketComment !== "") return;
+    if (event.key !== "Enter" || !event.altKey || !(mac ? event.metaKey : event.ctrlKey) || form.dataset.ticketComment !== "") return;
     event.preventDefault();
     form.requestSubmit();
   });

@@ -43,9 +43,9 @@
 .file-preview-markdown ul, .file-preview-markdown ol { padding-inline-start: 22px; }
 .file-preview-markdown pre { overflow-x: auto; padding: 10px; background: var(--panel); }
 
-.mac .file-preview-viewport.markdown-preview { height: 560px; }
-.mac .file-preview-markdown { font-size: 13px; line-height: 1.3; }
-.mac .file-preview-markdown :is(p, blockquote) { line-height: inherit; }
+.desktop .file-preview-viewport.markdown-preview { height: 560px; }
+.desktop .file-preview-markdown { font-size: 13px; line-height: 1.3; }
+.desktop .file-preview-markdown :is(p, blockquote) { line-height: inherit; }
 @container (max-width: 559px) {
   .markdown-preview .file-preview-panes { grid-template-columns: minmax(0, 1fr); }
 }

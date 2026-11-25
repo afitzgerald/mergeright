@@ -1,0 +1,11 @@
+{
+  "bundle": {
+    "targets": ["deb"],
+    "linux": {
+      "deb": {
+        "depends": ["libsecret-1-0"],
+        "recommends": ["gnome-keyring"]
+      }
+    }
+  }
+}

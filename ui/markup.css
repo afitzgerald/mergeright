@@ -12,7 +12,7 @@
 :is(.markdown, .file-preview-markdown) .md-heading {
   margin: 0 0 8px;
   padding-top: 2px;
-  font: 600 0.95em/1.2 system-ui, sans-serif;
+  font: 600 0.95em/1.2 var(--ui-font);
   word-break: normal;
 }
 :is(.markdown, .file-preview-markdown) h1.md-heading { font-size: 1.18em; }

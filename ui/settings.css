@@ -27,7 +27,7 @@
   color: var(--settings-text);
   padding: 0;
   background: var(--settings-bg);
-  font: 13px/1.34 -apple-system, BlinkMacSystemFont, system-ui, sans-serif;
+  font: 13px/1.34 var(--ui-font);
 }
 @media (prefers-color-scheme: dark) {
   #settings-dialog {

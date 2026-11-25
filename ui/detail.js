@@ -360,6 +360,7 @@ export function createDetail({ element, engine, onClose, onUpdate, onSelect, row
   const scrollPages = new Map();
   const scopePaths = new Map();
   const mobile = document.body.classList.contains("mobile");
+  const mac = document.body.classList.contains("mac");
   const syncFileDivider = mobile ? undefined : installFileListResizing(element, {
     getWidth: () => settings.fileListWidth,
     saveWidth: width => saveReadingPreference("fileListWidth", width),
@@ -427,7 +428,7 @@ export function createDetail({ element, engine, onClose, onUpdate, onSelect, row
   observePreviewImages(element);
   observeAttachments(element, engine, () => selected);
   const labelPicker = createDetailLabelPicker({
-    mobile, engine,
+    mobile, native: mac, engine,
     selected: () => selected,
     trigger: () => element.querySelector('[data-detail="manageLabels"]'),
     refresh: (id) => Promise.all([onUpdate?.(), selected === id ? load() : undefined]),
@@ -440,7 +441,7 @@ export function createDetail({ element, engine, onClose, onUpdate, onSelect, row
   });
 
   const ticketView = createTicketView({
-    element,
+    element, mac: mac || mobile,
     getIssue: () => data?.linear?.issue ?? data?.linear,
     getPullRequest: () => selected,
     write: (kind, payload) => engine("write", { ...payload, kind }),
@@ -1337,7 +1338,7 @@ export function createDetail({ element, engine, onClose, onUpdate, onSelect, row
           <div class="markdown composer-preview-body" hidden></div></div>
         ${queued.length ? `<ul class="queue">${queued.map((item,i) => `<li><span>${escape(item.path)}:${escape(lineLabel(item))} · ${escape(item.body)}</span>${button("Remove", "removeLine", i)}</li>`).join("")}</ul>` : ""}
         <p class="composer-message" role="status" ${message ? "" : "hidden"}>${escape(message)}</p>
-        <div class="composer-footer"><small>⌘↵ to submit</small><span></span>
+        <div class="composer-footer"><small>${mac ? "⌘↵" : "Ctrl+Enter"} to submit</small><span></span>
           ${button("Cancel", "cancelCompose")}
           ${choose("Comment", "COMMENT")}
           ${canReact ? `${choose("Request changes", "REQUEST_CHANGES", !open)}${choose("Approve", "APPROVE", !open)}` : ""}
@@ -1391,7 +1392,7 @@ export function createDetail({ element, engine, onClose, onUpdate, onSelect, row
     const value = drafts.get(selected)?.comment ?? "";
     return `<form class="desktop-comment" data-write="comment">
       <label><span class="sr-only">Leave a comment</span><textarea name="body" placeholder="Leave a comment…" required>${escape(value)}</textarea></label>
-      <div><small>⌥⌘↵ to send</small><button ${value.trim() ? "" : "disabled"}>Comment</button></div></form>`;
+      <div><small>${mac ? "⌥⌘↵" : "Ctrl+Alt+Enter"} to send</small><button ${value.trim() ? "" : "disabled"}>Comment</button></div></form>`;
   }
 
   // Mac draws the gutter symbol on an opaque disc; the icon's own background is its mask.
@@ -2231,7 +2232,7 @@ export function createDetail({ element, engine, onClose, onUpdate, onSelect, row
     const header = `<header class="file-heading"${file.status === "removed" ? ' data-removed' : ""}>${reviewButton(folded ? "Expand file" : "Collapse file","foldFile",folded ? "chevron" : "down",{hiddenTitle:true})}
         <h3 title="${escape(file.path)}">${mobile ? `<bdi>${escape(file.path)}</bdi>` : escape(file.path)}</h3>${mobile ? "" : fileStatusBadge(file.status)}${diffStats(file, true)}
         ${!mobile && !folded && kind === "markdown" ? markdownPreviewButton(showingPreview) : ""}
-        ${reviewButton(marked ? "Remove bookmark" : "Bookmark", "bookmark", "bookmark", {kind:"file-bookmark",value:file.path,hiddenTitle:true,symbol:marked ? "bookmark.fill" : "bookmark"})}</header>`;
+        ${reviewButton(marked ? "Remove bookmark" : "Bookmark", "bookmark", "bookmark", {kind:"file-bookmark",value:file.path,hiddenTitle:true,pressed:marked,symbol:marked ? "bookmark.fill" : "bookmark"})}</header>`;
     if (part === "header") return header;
     const intro = `${file.previousPath ? `<p class="muted">Renamed from ${escape(file.previousPath)}</p>` : ""}
       ${!mobile && !folded && contents === undefined && !showingPreview ? outdatedPanel(file.path) : ""}`;
@@ -3354,9 +3355,18 @@ ${escape(text)}</pre>` : "";
         if (!queue.disabled) event.target.form.requestSubmit(queue);
       }
     }
-    if (event.key === "Enter" && event.metaKey && event.altKey && event.target.matches(".desktop-comment textarea")) {
+    if (event.key === "Enter" && (mac ? event.metaKey : event.ctrlKey) && event.altKey && event.target.matches(".desktop-comment textarea")) {
       event.preventDefault();
       event.target.form.requestSubmit();
+    }
+    if (!mobile && !mac && !event.isComposing && event.key === "Enter" && event.ctrlKey &&
+        !event.altKey && event.target.matches('.mac-review-composer textarea')) {
+      const form = event.target.form;
+      const submit = form.querySelector('button[type="submit"].primary:not(:disabled)');
+      if (submit) {
+        event.preventDefault();
+        form.requestSubmit(submit);
+      }
     }
     if (event.key === "Enter" && !event.isComposing && event.target.matches("[data-diff-find]")) {
       event.preventDefault();
@@ -3556,7 +3566,8 @@ ${escape(text)}</pre>` : "";
           return;
         }
       }
-      if (event.defaultPrevented || !event.metaKey || !event.shiftKey || event.altKey || event.ctrlKey || event.key.toLowerCase() !== "p") return;
+      if (event.defaultPrevented || !(mac ? event.metaKey && !event.ctrlKey : event.ctrlKey && !event.metaKey) ||
+          !event.shiftKey || event.altKey || event.key.toLowerCase() !== "p") return;
       if (tab !== "files" || !path || isFolded(path) || filePreviewKind(scopedFiles().find(item => item.path === path), commit) !== "markdown") return;
       event.preventDefault();
       shortcut("toggleMarkdownPreview");

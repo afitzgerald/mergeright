@@ -204,14 +204,14 @@ async fn mergeright(
         .await
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(desktop)]
 #[tauri::command]
 async fn open_settings_window(app: tauri::AppHandle) -> Result<(), String> {
     if let Some(window) = app.get_webview_window("settings") {
         window.show().map_err(|error| error.to_string())?;
         return window.set_focus().map_err(|error| error.to_string());
     }
-    tauri::WebviewWindowBuilder::new(
+    let settings = tauri::WebviewWindowBuilder::new(
         &app,
         "settings",
         tauri::WebviewUrl::App("settings-window.html".into()),
@@ -220,16 +220,19 @@ async fn open_settings_window(app: tauri::AppHandle) -> Result<(), String> {
     .inner_size(720.0, 550.0)
     .resizable(false)
     .minimizable(false)
-    .maximizable(false)
-    .title_bar_style(tauri::TitleBarStyle::Overlay)
-    .hidden_title(true)
-    .center()
-    .build()
-    .map(|_| ())
-    .map_err(|error| error.to_string())
+    .maximizable(false);
+    #[cfg(target_os = "macos")]
+    let settings = settings
+        .title_bar_style(tauri::TitleBarStyle::Overlay)
+        .hidden_title(true);
+    settings
+        .center()
+        .build()
+        .map(|_| ())
+        .map_err(|error| error.to_string())
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(desktop)]
 #[tauri::command]
 async fn close_settings_window(window: tauri::WebviewWindow) -> Result<(), String> {
     if window.label() == "settings" {
@@ -240,8 +243,8 @@ async fn close_settings_window(window: tauri::WebviewWindow) -> Result<(), Strin
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-    let builder = tauri::Builder::default().setup(|app| {
-        let demo = std::env::args_os().any(|arg| arg == "--demo");
+    let demo = std::env::args_os().any(|arg| arg == "--demo");
+    let builder = tauri::Builder::default().setup(move |app| {
         let path = app.path().app_data_dir()?;
         let engine = Engine::new(Some(app.handle().clone()), &path, demo);
         #[cfg(target_os = "ios")]
@@ -257,6 +260,15 @@ pub fn run() {
             }
         }
         app.manage(engine.clone());
+        #[cfg(target_os = "windows")]
+        if let Some(window) = app.get_webview_window("main") {
+            if let (Ok(Some(monitor)), Ok(size)) = (window.current_monitor(), window.outer_size()) {
+                let work_area = monitor.work_area().size;
+                if size.width > work_area.width || size.height > work_area.height {
+                    let _ = window.maximize();
+                }
+            }
+        }
         #[cfg(target_os = "macos")]
         {
             desktop::init(app, demo)?;
@@ -266,6 +278,17 @@ pub fn run() {
         engine.start();
         Ok(())
     });
+
+    #[cfg(all(target_os = "macos", debug_assertions, feature = "desktop-webdriver"))]
+    let builder = match std::env::var(tauri_plugin_wdio_webdriver::PORT_ENV_VAR)
+        .ok()
+        .and_then(|value| value.parse::<u16>().ok())
+    {
+        Some(port) if demo && port != 0 => {
+            builder.plugin(tauri_plugin_wdio_webdriver::init_with_port(port))
+        }
+        _ => builder,
+    };
 
     #[cfg(target_os = "macos")]
     let builder = builder
@@ -297,7 +320,13 @@ pub fn run() {
         mergeright,
         platform::ios::ios_system_symbols
     ]);
-    #[cfg(not(any(target_os = "macos", target_os = "ios")))]
+    #[cfg(all(desktop, not(target_os = "macos")))]
+    let builder = builder.invoke_handler(tauri::generate_handler![
+        mergeright,
+        open_settings_window,
+        close_settings_window
+    ]);
+    #[cfg(not(any(desktop, target_os = "ios")))]
     let builder = builder.invoke_handler(tauri::generate_handler![mergeright]);
 
     const IDLE: u8 = 0;

@@ -2,7 +2,7 @@ import { escape, externalLink, inlineMarkdownWithoutLinks } from "./markup.js";
 import { icon } from "./icons.js";
 import { accountBudget } from "./account-budget.js";
 
-const panes = [
+const desktopPanes = [
   ["general", "General", "gear"], ["accounts", "Accounts", "people"], ["sync", "Sync", "refresh"],
   ["triage", "Triage", "numberList"], ["filters", "Filters", "scope"],
   ["notifications", "Notifications", "bell"], ["diff", "Diff", "plusMinus"],
@@ -214,7 +214,7 @@ function formatSync(epoch, desktop) {
   return `${Math.floor(seconds / 86400)}d`;
 }
 
-function desktopPane(pane, state, replaceLinear) {
+function desktopPane(pane, state, replaceLinear, mac) {
   const prefs = state.preferences;
   switch (pane) {
     case "accounts":
@@ -263,9 +263,9 @@ function desktopPane(pane, state, replaceLinear) {
         toggle("Show the full list on hover", "sidebarShelf", prefs, !prefs.compactSidebar) +
         picker("Hover delay", "shelfDelayMs", [[0, "None"], [150, "150 ms"], [300, "300 ms"], [600, "600 ms"]],
           prefs, !prefs.compactSidebar || !prefs.sidebarShelf)) +
-        group("Menu bar", toggle("Show menu bar item", "showMenuBarExtra", prefs) +
+        (mac ? group("Menu bar", toggle("Show menu bar item", "showMenuBarExtra", prefs) +
           toggle("Show waiting count", "menuBarShowsCount", prefs, !prefs.showMenuBarExtra)) +
-        group("Startup", toggle("Launch at login", "launchAtLogin", prefs)) +
+          group("Startup", toggle("Launch at login", "launchAtLogin", prefs)) : "") +
         group("Pull requests", picker("Open on", "firstDetailTab",
           [["conversation", "Conversation"], ["ticket", "Linear"], ["files", "Files"], ["checks", "Checks"]], prefs)) +
         group("Merging", picker("Default method", "defaultMergeMethod", mergeOptions, prefs) +
@@ -332,7 +332,9 @@ function tokenCreationURL(host, desktop) {
   return target.href;
 }
 
-export function createSettings({ dialog, engine, desktop, onUpdate, onTabVisibilityChange, standalone = false }) {
+export function createSettings({ dialog, engine, desktop, mac = desktop, onUpdate, onTabVisibilityChange, standalone = false }) {
+  const panes = mac ? desktopPanes : desktopPanes.filter(([id]) => id !== "notifications");
+  const credentialStore = mac ? "Keychain" : "system credential store";
   let state;
   let generation = 0;
   let permissionRead = 0;
@@ -443,7 +445,7 @@ export function createSettings({ dialog, engine, desktop, onUpdate, onTabVisibil
   }
 
   async function refreshPermission(requested = generation) {
-    if (!dialog.open || dialog.hidden || !state || view !== "main") return;
+    if ((desktop && !mac) || !dialog.open || dialog.hidden || !state || view !== "main") return;
     const read = ++permissionRead;
     const status = await engine("notificationStatus").catch(() => undefined);
     if (status && dialog.open && requested === generation && read === permissionRead && status !== state.notificationStatus) {
@@ -462,6 +464,7 @@ export function createSettings({ dialog, engine, desktop, onUpdate, onTabVisibil
   }
 
   async function requestOnboardingConsent(manual = false) {
+    if (desktop && !mac) return;
     if (!manual && (!onboardingConsent || !firstSyncReady || document.hidden)) return;
     if (requestingOnboardingConsent) return;
     requestingOnboardingConsent = true;
@@ -512,7 +515,7 @@ export function createSettings({ dialog, engine, desktop, onUpdate, onTabVisibil
     return `<aside class="settings-sidebar"><nav aria-label="Settings panes">${panes.map(([id, title, symbol]) =>
       `<button type="button" data-settings="pane" data-value="${id}" aria-current="${pane === id ? "page" : "false"}">
         <span class="settings-pane-icon" aria-hidden="true">${icon(symbol)}</span>${title}</button>`).join("")}</nav></aside>
-      <div class="settings-content">${desktopPane(pane, state, replaceLinear)}</div>`;
+      <div class="settings-content">${desktopPane(pane, state, replaceLinear, mac)}</div>`;
   }
 
   function render(preserveListEntry = false) {
@@ -574,7 +577,7 @@ export function createSettings({ dialog, engine, desktop, onUpdate, onTabVisibil
           <ul><li>${icon("eye")}Ranks what is blocked on you, and tells you why.</li>
             <li>${icon("numberList", "", "checklist")}Reads CI logs and shows the lines that actually failed.</li>
             <li>${icon("stack", "", "square.stack.3d.up")}Detects stacked pull requests and orders them.</li>
-            <li>${icon("lock")}Tokens live in the Keychain. No servers of ours in the path.</li></ul>
+            <li>${icon("lock")}Tokens live in the ${credentialStore}. No servers of ours in the path.</li></ul>
         </div><footer class="settings-form-footer">${button("Skip", "close")}${button("Continue", "continue", "settings-primary")}</footer>`;
         return;
       }
@@ -582,7 +585,9 @@ export function createSettings({ dialog, engine, desktop, onUpdate, onTabVisibil
         article.innerHTML = `<div class="settings-welcome">
           <h2 class="settings-connected" id="settings-title">✓ Signed in as ${escape(justSignedIn)}</h2>
           <p>The first sync pulls every open pull request you author, review or watch. Add more accounts any time in Settings → Accounts.</p>
-          <p class="settings-small">Press ⌘R to refresh, ⌘1–⌘5 to switch buckets, ⌘↩ to open the current pull request in a browser.</p>
+          <p class="settings-small">${mac
+            ? "Press ⌘R to refresh, ⌘1–⌘5 to switch buckets, ⌘↩ to open the current pull request in a browser."
+            : "Press Ctrl+R to refresh, Ctrl+1–5 to switch buckets, or Ctrl+Enter to open the current pull request in a browser."}</p>
           </div><footer class="settings-form-footer">${button("Start", "start", "settings-primary")}</footer>`;
         return;
       }
@@ -711,7 +716,7 @@ export function createSettings({ dialog, engine, desktop, onUpdate, onTabVisibil
     const remove = `${desktop ? "Remove" : "Sign out"} ${account.login}`;
     confirmation.className = "settings-remove-confirmation";
     confirmation.setAttribute("aria-label", title);
-    confirmation.innerHTML = `<h2>${title}</h2>${desktop ? `<p>Its token is deleted from the Keychain. You will need to sign in to ${escape(hostname(account.host))} again to get it back.</p>` : ""}
+    confirmation.innerHTML = `<h2>${title}</h2>${desktop ? `<p>Its token is deleted from the ${credentialStore}. You will need to sign in to ${escape(hostname(account.host))} again to get it back.</p>` : ""}
       <form method="dialog">
         <button type="submit" value="cancel" autofocus>Cancel</button>
         <button type="submit" value="remove" class="negative">${escape(remove)}</button>
