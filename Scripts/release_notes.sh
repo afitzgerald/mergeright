@@ -16,9 +16,9 @@ gh api "repos/${GITHUB_REPOSITORY}/releases/generate-notes" \
   echo "# $tag"
   cat "$dir/notes.md"
   # Not this tag: a re-run after its release exists would list it twice.
-  for t in $(gh release list --limit 10 --json tagName \
+  for t in $(gh release list --repo "$GITHUB_REPOSITORY" --limit 10 --json tagName \
                -q ".[] | select(.tagName != \"$tag\") | .tagName" | head -n 9); do
     printf '\n# %s\n' "$t"
-    gh release view "$t" --json body -q .body
+    gh release view "$t" --repo "$GITHUB_REPOSITORY" --json body -q .body
   done
 } > "$dir/WhatsNew.md"

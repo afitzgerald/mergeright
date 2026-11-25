@@ -59,6 +59,32 @@ The `zip` build is signed with `MAC_SIGN_IDENTITY` (a Developer ID Application i
 set, and ad hoc otherwise. The script does not notarize it. See [signing.md](signing.md) for the
 `notarytool` steps.
 
+## Publish to the private Homebrew tap
+
+On your Mac, set `MAC_SIGN_IDENTITY`, configure the `mergeright-notary` keychain profile
+as described in [signing.md](signing.md), and run `Scripts/release.sh brew` on a clean
+`origin/main`. Set `RELEASE=0` to exercise signing and notarization without publishing.
+
+For the optional manual Actions build, select **brew** on `main` and leave **release**
+checked. Use an Apple Silicon runner with the macOS 27 SDK and these repository settings:
+
+| Setting | Value |
+| --- | --- |
+| Variable `MAC_SIGN_IDENTITY` | Full Developer ID Application identity from `security find-identity -v -p codesigning` |
+| Secrets `DEVELOPER_ID_P12`, `DEVELOPER_ID_PASSWORD` | Base64-encoded Developer ID Application certificate and private key exported as PKCS#12, and its password |
+| Secrets `ASC_KEY_P8`, `ASC_KEY_ID`, `ASC_ISSUER_ID` | Base64-encoded App Store Connect team API key and its key and issuer IDs for notarization |
+
+The script staples and validates the app before creating the final ZIP. It publishes that
+ZIP to the private GitHub release, then writes `Casks/mergeright.rb` on `main` using the
+uploaded asset ID and GitHub's SHA-256. The repository doubles as the tap. Installers need
+repository read access. The publishing identity needs Contents write access and permission
+to update that file on `main`.
+
+If the release succeeded but the cask write failed, run `Scripts/publish-cask.sh N` from
+this checkout with an authorized GitHub CLI login. Use the number from tag `build-N`. The
+command can be retried. TestFlight and direct-download releases leave the cask at its last
+Homebrew build.
+
 ## The Mac TestFlight build is sandboxed
 
 App Store distribution requires the sandbox, so the TestFlight Mac build gets its own container
