@@ -620,6 +620,7 @@ button.reviewer-chip:hover { color: var(--accent); }
 .phone-verdict .verdict-row [data-ios-symbol="eye.circle.fill"] { color: var(--accent); }
 .phone-verdict { border-radius: 10px; background: light-dark(var(--surface), var(--phone-grouped-background)); padding: 3px 0; margin-bottom: 14px; }
 .phone-verdict .verdict-row { width: 100%; min-height: 37px; display: flex; gap: 9px; align-items: center; justify-content: flex-start; padding: 7px 12px; border: 0; background: transparent; text-align: start; color: var(--text); font-size: calc(16px * var(--reading-type-scale, 1)); }
+.phone-verdict .verdict-row.phone-rerequested { color: var(--accent); font-weight: 600; }
 .phone-verdict .verdict-row + .verdict-row { background: linear-gradient(var(--review-rule),var(--review-rule)) no-repeat 40px top / calc(100% - 40px) 1px; }
 .phone-verdict .verdict-row > small { margin-inline-start: auto; color: var(--muted); font-size: calc(13px * var(--reading-type-scale, 1)); }
 .phone-verdict .quiet-verdict { font-size: calc(13px * var(--reading-type-scale, 1)); color: var(--muted); }

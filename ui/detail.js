@@ -958,6 +958,7 @@ export function createDetail({ element, engine, onClose, onUpdate, onSelect, row
     const quietLine = [!loudChecks && !failed && `Checks ${result}`, !loudReviews && `Reviews ${reviews.toLowerCase()}`,
       !loudMerge && !merge && "Ready to merge"].filter(Boolean).join(" · ");
     return `<div class="phone-verdict">
+      ${needsRereview(pr) && !finishedMergeState(pr) ? `<div class="verdict-row phone-rerequested">${icon("refresh", "", "arrow.clockwise.circle.fill")}<span>Re-review requested</span></div>` : ""}
       ${rows.filter(([loud]) => loud).map(([, markup]) => markup).join("")}
       ${rows.some(([loud]) => !loud) ? `<button class="verdict-row quiet-verdict" type="button" data-detail="quiet" aria-expanded="${quietStatus}">
         ${icon("done")}<span>${escape(quietLine || "Status details")}</span>${icon("down")}
@@ -987,6 +988,10 @@ export function createDetail({ element, engine, onClose, onUpdate, onSelect, row
       }
     }
     return [...anchors.values()];
+  }
+
+  function needsRereview(pr) {
+    return pr.rerequested || pr.tier === 3;
   }
 
   function phoneNavigation(pr, onDetail) {
@@ -1245,7 +1250,7 @@ export function createDetail({ element, engine, onClose, onUpdate, onSelect, row
     const mergeLabel = bypass ? "Merge, bypassing rules…" : "Merge…";
     const mergeChoices = canMerge ? mergeMethodMenu(mergeLabel, bypass) : "";
     const queuedLabel = queued.length ? `${queued.length} line ${queued.length === 1 ? "comment" : "comments"} queued · Review` : "";
-    const rerequested = !mobile && (pr.rerequested || pr.tier === 3)
+    const rerequested = !mobile && needsRereview(pr)
       ? `<span class="review-rerequested" title="Your re-review was requested" role="img" aria-label="Your re-review was requested">${icon("refresh", "", "arrow.clockwise.circle.fill")}</span>` : "";
     const approved = !mobile && pr.viewerReviewState === "approved";
     const approve = (prominent = false) => reviewButton("Approve", "approve",

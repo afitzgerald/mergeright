@@ -19,6 +19,12 @@ response mapping, caches. Trivial code needs none.
 Change that document in the same commit as any change to buckets, tiers, ordering, the merge
 blocker or the row and detail layout.
 
+## Screenshots for UI changes
+
+Capture a screenshot of each affected platform for visible UI changes. Show the affected screen
+in the state that demonstrates the change. Include the screenshots when sharing the result for
+review and in the pull request description.
+
 ## Pull request titles are release notes
 
 Releases use GitHub's generated notes, and the app shows them as What's New
