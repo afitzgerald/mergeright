@@ -12,6 +12,49 @@ pub struct Account {
     pub enabled: bool,
 }
 
+/// Reads the account list the native app saved: a JSON array under its `accounts` defaults key.
+/// The native `keychainRef` becomes this app's account id. Both apps keep tokens under the same
+/// Keychain service with the account name set to that string, so the token the native app saved
+/// is found with no copy. Entries for another provider, entries missing a host, login or
+/// reference, and repeats of a reference or of a host and login are dropped.
+pub(crate) fn decode_legacy_accounts(bytes: &[u8]) -> Vec<Account> {
+    let Ok(items) = serde_json::from_slice::<Vec<serde_json::Value>>(bytes) else {
+        return Vec::new();
+    };
+    let mut seen = BTreeSet::new();
+    let mut identities = BTreeSet::new();
+    items
+        .iter()
+        .filter_map(|item| {
+            let text = |key: &str| {
+                item.get(key)
+                    .and_then(serde_json::Value::as_str)
+                    .map(str::trim)
+                    .filter(|value| !value.is_empty())
+            };
+            if text("provider").is_some_and(|provider| provider != "github") {
+                return None;
+            }
+            let id = text("keychainRef").or_else(|| text("id"))?;
+            let login = text("login")?;
+            let host = crate::engine::account_host(text("host")?).ok()?;
+            // The same user on the same host is one account, whatever its references say.
+            let new_identity = identities.insert(format!("{host}|{}", login.to_ascii_lowercase()));
+            (seen.insert(id.to_owned()) && new_identity).then(|| Account {
+                id: id.to_owned(),
+                host,
+                login: login.to_owned(),
+                display_name: text("displayName").unwrap_or(login).to_owned(),
+                avatar_url: text("avatarURL").unwrap_or_default().to_owned(),
+                enabled: item
+                    .get("isEnabled")
+                    .and_then(serde_json::Value::as_bool)
+                    .unwrap_or(true),
+            })
+        })
+        .collect()
+}
+
 #[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct Label {

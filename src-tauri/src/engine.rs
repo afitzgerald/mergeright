@@ -219,7 +219,14 @@ impl Engine {
     pub fn new(app: Option<AppHandle>, path: &Path, demo_mode: bool) -> Self {
         let storage = Storage::new(path, demo_mode);
         let (mut stored, error) = match storage
-            .load_or_import(|| app.as_ref().and_then(|_| platform::legacy_preferences()))
+            .load_or_import_with(
+                || app.as_ref().and_then(|_| platform::legacy_preferences()),
+                || {
+                    app.as_ref()
+                        .map(|_| platform::legacy_accounts())
+                        .unwrap_or_default()
+                },
+            )
         {
             Ok(data) => {
                 storage.prune_files(&data.accounts);
@@ -1357,6 +1364,7 @@ impl Engine {
                 candidate.accounts.push(added.clone());
                 added
             };
+            candidate.had_accounts = true;
             let old = storage::secret(&account.id);
             storage::save_secret(&account.id, token)?;
             if let Err(error) = self.commit(&mut state, candidate) {
@@ -2853,7 +2861,7 @@ async fn refresh_expired(expires: &mut Option<oneshot::Receiver<()>>) {
     }
 }
 
-fn account_host(host: &str) -> Result<String, String> {
+pub(crate) fn account_host(host: &str) -> Result<String, String> {
     let host = host.trim();
     let value = if host.contains("://") {
         host.to_owned()
