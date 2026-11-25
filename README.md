@@ -36,16 +36,18 @@ The web review screen renders Markdown, bundled Mermaid diagrams and authenticat
 The private tap serves Apple Silicon Macs running macOS 27 or later. After the first Homebrew release, sign in to GitHub CLI with an account that can read this repository, then run:
 
 ```sh
+brew install gh
+gh auth login --hostname github.com
 gh auth setup-git
 brew tap afitzgerald/mergeright https://github.com/afitzgerald/mergeright-tauri.git
 brew trust --cask afitzgerald/mergeright/mergeright
-HOMEBREW_MERGERIGHT_TOKEN="$(gh auth token --hostname github.com)" brew install --cask afitzgerald/mergeright/mergeright
+brew install --cask afitzgerald/mergeright/mergeright
 ```
 
-For updates, run `brew update`, then use the same token when upgrading:
+For updates, run `brew update`, then upgrade while signed in to GitHub CLI:
 
 ```sh
-HOMEBREW_MERGERIGHT_TOKEN="$(gh auth token --hostname github.com)" brew upgrade --cask afitzgerald/mergeright/mergeright
+brew upgrade --cask afitzgerald/mergeright/mergeright
 ```
 
 ## Build and run on macOS
