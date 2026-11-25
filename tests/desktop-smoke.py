@@ -1,0 +1,324 @@
+"""Drive the installed or debug-built MergeRight desktop app with WebDriver."""
+
+import argparse
+from contextlib import suppress
+import http.client
+import json
+import math
+import os
+from pathlib import Path
+import signal
+import socket
+import subprocess
+import sys
+import tempfile
+import time
+import urllib.error
+import urllib.request
+
+
+ELEMENT = "element-6066-11e4-a52e-4f735466cecf"
+
+
+class DriverError(RuntimeError):
+    def __init__(self, response):
+        self.code = response.get("error")
+        super().__init__(response.get("message") or self.code or str(response))
+
+
+def wait_for(description, check, timeout=12):
+    deadline = time.monotonic() + timeout
+    while True:
+        result = check()
+        if result:
+            return result
+        if time.monotonic() >= deadline:
+            raise RuntimeError(f"Timed out waiting for {description}")
+        time.sleep(0.1)
+
+
+class Driver:
+    def __init__(self, port, step_delay):
+        self.base_url = f"http://127.0.0.1:{port}"
+        self.client = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+        self.session = ""
+        self.step_delay = step_delay
+
+    def request(self, method, path, payload=None):
+        body = json.dumps(payload).encode() if payload is not None else None
+        request = urllib.request.Request(
+            self.base_url + path, body, {"Content-Type": "application/json"}, method=method
+        )
+        try:
+            with self.client.open(request, timeout=35) as response:
+                return json.load(response)["value"]
+        except urllib.error.HTTPError as error:
+            raise DriverError(json.load(error)["value"]) from error
+
+    def ready(self):
+        try:
+            return self.request("GET", "/status").get("ready")
+        except OSError:
+            return False
+
+    def command(self, method, path, payload=None):
+        return self.request(method, self.session + path, payload)
+
+    def js(self, script, *args):
+        # Assertions can be retried if the driver drops the connection.
+        for attempt in range(3):
+            try:
+                return self.command("POST", "/execute/sync", {"script": script, "args": args})
+            except (http.client.RemoteDisconnected, ConnectionResetError):
+                if attempt == 2:
+                    raise
+                time.sleep(0.1)
+
+    def element(self, selector):
+        return self.command("POST", "/element", {"using": "css selector", "value": selector})[ELEMENT]
+
+    def interact(self, selector, endpoint, payload):
+        def act():
+            try:
+                self.command("POST", f"/element/{self.element(selector)}/{endpoint}", payload)
+            except DriverError as error:
+                if error.code in (
+                    "no such element", "stale element reference", "element not interactable",
+                    "element click intercepted",
+                ):
+                    return False
+                raise
+            return True
+
+        wait_for(f"{endpoint} on {selector}", act)
+
+    def click(self, selector):
+        self.interact(selector, "click", {})
+        if self.step_delay:
+            time.sleep(self.step_delay)
+
+    def type(self, selector, text):
+        self.interact(selector, "value", {"text": text, "value": list(text)})
+
+    def visible(self, selector):
+        return self.js(
+            "return [...document.querySelectorAll(arguments[0])].some(e => "
+            "e.checkVisibility({visibilityProperty:true}));",
+            selector,
+        )
+
+    def see(self, selector):
+        wait_for(selector, lambda: self.visible(selector))
+
+
+def smoke(app, mac):
+    app.see("body.desktop #rows [data-pr]")
+    for bucket in ("mine", "watching", "following", "drafts", "needsMyReview"):
+        item = f'#buckets [data-bucket="{bucket}"]'
+        app.click(item)
+        app.see(item + '[aria-current="page"]')
+    app.click("#refresh")
+    app.type("#search", "payment webhook")
+    wait_for(
+        "the payment webhook search result",
+        lambda: app.js(
+            'const rows = document.querySelectorAll("#rows [data-pr]"); '
+            'return rows.length === 1 && rows[0].textContent.includes("payment webhook");'
+        ),
+    )
+    app.click("#rows [data-pr]")
+    app.see(".review-tabs")
+    app.click("#toggle-focus:not(:disabled)")
+    wait_for("focus mode to hide the inbox", lambda: not app.visible("#rows"))
+    app.click("#toggle-focus")
+    app.see("body:not(.focus-mode) #rows")
+    print("PASS inbox buckets, refresh, search, selection, and focus mode", flush=True)
+
+    for tab in ("conversation", "checks", "files"):
+        button = f'.review-tabs [data-value="{tab}"]'
+        app.click(button)
+        app.see(button + '[aria-selected="true"]')
+    app.click('#diff-layout [data-layout="split"]')
+    app.see('#diff-layout [data-layout="split"][aria-pressed="true"]')
+    app.click('#diff-layout [data-layout="unified"]')
+    app.see('#diff-layout [data-layout="unified"][aria-pressed="true"]')
+    app.click('.file-list [data-detail="file"]')
+    app.click('.pull-diff-options summary')
+    app.click('.pull-diff-options[open] [data-detail="find"]')
+    app.type("[data-diff-find]", "card")
+    app.see(".diff-find-count")
+    app.click('[data-detail="closeFind"]')
+    print("PASS conversation, checks, changed files, diff layout, and diff search", flush=True)
+
+    app.click('.review-tabs [data-value="conversation"]')
+    comment = "MergeRight desktop smoke fixture comment"
+    app.type(".desktop-comment textarea", comment)
+    app.click(".desktop-comment button:not([disabled])")
+    wait_for(
+        "the submitted fixture comment",
+        lambda: app.js(
+            'return [...document.querySelectorAll("#detail .markdown")].some(e => '
+            'e.textContent.includes(arguments[0]));',
+            comment,
+        ),
+    )
+    app.click('[data-detail="openReviewerPicker"]')
+    app.type("dialog.reviewer-picker[open] input", "zoe")
+    app.click("dialog.reviewer-picker[open] [data-reviewer-index]")
+    wait_for("reviewer picker to close", lambda: not app.visible("dialog.reviewer-picker[open]"))
+    app.see('.reviewer-roster .reviewer-chip[title^="Zoe ·"]')
+    print("PASS fixture comment submission and reviewer request", flush=True)
+
+    main = app.command("GET", "/window")
+    app.click('[data-detail="manageLabels"]')
+    if mac:
+        app.command("POST", "/window", {"handle": "label-panel"})
+    app.type("dialog.pr-label-picker[open] input", "desktop-smoke")
+    app.click("[data-label-create]:not(:disabled)")
+    app.see('.pr-label-option[aria-pressed="true"]:not(:disabled)')
+    app.click("[data-label-done]")
+    if mac:
+        app.command("POST", "/window", {"handle": main})
+    wait_for(
+        "the new label on the pull request",
+        lambda: app.js('return document.querySelector(".header-title .review-labels")'
+                       '?.textContent.includes("desktop-smoke");'),
+    )
+    print("PASS adding and applying a fixture label", flush=True)
+
+    watching = '#buckets [data-bucket="watching"]'
+    app.click(watching)
+    app.see(watching + '[aria-current="page"]')
+    clear_search = '#filter-notice [data-action="clearSearch"]'
+    app.click(clear_search)
+    wait_for("search to clear", lambda: not app.visible(clear_search))
+    app.type("#search", "token refresh race")
+    wait_for(
+        "the token refresh search result",
+        lambda: app.js('const rows = document.querySelectorAll("#rows [data-pr]"); '
+                       'return rows.length === 1 && rows[0].textContent.includes("token refresh race");'),
+    )
+    app.click("#rows [data-pr]")
+    app.click('.review-tabs [data-value="ticket"]')
+    app.see('.ticket-heading [aria-label="Mark complete"]')
+    app.click('.ticket-heading [aria-label="Mark complete"]:not(:disabled)')
+    app.see('.ticket-heading [aria-label="Reopen issue"]')
+    print("PASS completing a fixture Linear issue", flush=True)
+
+    existing_windows = set(app.command("GET", "/window/handles"))
+    app.click("#desktop-settings")
+    settings = wait_for(
+        "the Settings window",
+        lambda: next(iter(set(app.command("GET", "/window/handles")) - existing_windows), None),
+    )
+    app.command("POST", "/window", {"handle": settings})
+    app.see("#settings-dialog[open]")
+    app.see('[data-preference="compactSidebar"]')
+    for pane in ("accounts", "sync", "triage", "filters", "diff"):
+        button = f'[data-settings="pane"][data-value="{pane}"]'
+        app.click(button)
+        app.see(button + '[aria-current="page"]')
+    app.click('[data-settings="layout"][data-value="split"]')
+    app.see('[data-settings="layout"][data-value="split"][aria-pressed="true"]')
+    app.command("DELETE", "/window")
+    app.command("POST", "/window", {"handle": main})
+    app.see("#rows [data-pr]")
+    print("PASS Settings navigation and diff preference", flush=True)
+
+
+def unused_port():
+    with socket.socket() as connection:
+        connection.bind(("127.0.0.1", 0))
+        return connection.getsockname()[1]
+
+
+def stop_process(process):
+    if os.name == "nt":
+        if process.poll() is None:
+            subprocess.run(
+                ["taskkill", "/PID", str(process.pid), "/T", "/F"],
+                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False,
+            )
+    else:
+        try:
+            os.killpg(process.pid, signal.SIGTERM)
+        except ProcessLookupError:
+            pass
+    try:
+        process.wait(timeout=5)
+    except subprocess.TimeoutExpired:
+        process.kill()
+        process.wait()
+
+
+def run(binary, native_driver, step_delay=0):
+    mac = sys.platform == "darwin"
+    port = unused_port()
+    driver = Driver(port, step_delay)
+    env = os.environ.copy()
+    if mac:
+        env["TAURI_WEBDRIVER_PORT"] = str(port)
+        command = [str(binary), "--demo"]
+        capabilities = {"wdio:tauriServiceOptions": {"windowLabel": "main"}}
+    elif sys.platform.startswith("linux"):
+        env["TAURI_WEBVIEW_AUTOMATION"] = "true"
+        command = [str(native_driver or "WebKitWebDriver"), f"--port={port}", "--host=local"]
+        capabilities = {"webkitgtk:browserOptions": {"binary": str(binary), "args": ["--demo"]}}
+    elif os.name == "nt":
+        native_port = unused_port()
+        while native_port == port:
+            native_port = unused_port()
+        command = ["tauri-driver", "--port", str(port), "--native-port", str(native_port)]
+        if native_driver:
+            command += ["--native-driver", str(native_driver)]
+        capabilities = {"tauri:options": {"application": str(binary), "args": ["--demo"]}}
+    else:
+        raise RuntimeError(f"No desktop WebDriver recipe for {sys.platform}")
+
+    with tempfile.TemporaryDirectory(prefix="mergeright-smoke-") as isolation:
+        for directory in ("DATA", "CONFIG", "CACHE"):
+            env[f"XDG_{directory}_HOME"] = str(Path(isolation) / directory.lower())
+        env["WEBVIEW2_USER_DATA_FOLDER"] = str(Path(isolation) / "webview2")
+        with tempfile.TemporaryFile() as log:
+            process = subprocess.Popen(
+                command, env=env, stdout=log, stderr=subprocess.STDOUT,
+                start_new_session=os.name != "nt",
+            )
+
+            def driver_ready():
+                exit_status = process.poll()
+                if exit_status is not None:
+                    raise RuntimeError(f"WebDriver exited before accepting connections (exit code {exit_status})")
+                return driver.ready()
+
+            try:
+                wait_for("the WebDriver server", driver_ready, timeout=30)
+                session = driver.request("POST", "/session", {"capabilities": {"alwaysMatch": capabilities}})
+                driver.session = "/session/" + session["sessionId"]
+                try:
+                    if os.name == "nt":
+                        driver.command("POST", "/window/maximize", {})
+                    smoke(driver, mac)
+                finally:
+                    with suppress(DriverError, OSError):
+                        driver.command("DELETE", "")
+            except Exception:
+                log.seek(0, os.SEEK_END)
+                log.seek(max(0, log.tell() - 6000))
+                print(log.read().decode(errors="replace"), file=sys.stderr)
+                raise
+            finally:
+                stop_process(process)
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("binary", type=Path, help="Path to the MergeRight desktop executable")
+    parser.add_argument("--native-driver", type=Path, help="Override the Ubuntu or Windows WebDriver executable")
+    parser.add_argument("--step-delay", type=float, default=0, help="Seconds to pause after a click")
+    options = parser.parse_args()
+    if not options.binary.is_file():
+        parser.error(f"Application executable not found: {options.binary}")
+    if not math.isfinite(options.step_delay) or options.step_delay < 0:
+        parser.error("--step-delay must be a finite number of seconds at or above zero")
+    run(options.binary.resolve(), options.native_driver, options.step_delay)

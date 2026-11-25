@@ -2,7 +2,7 @@
 name = "mergeright-tauri"
 version = "0.1.0"
 edition = "2021"
-description = "A pull request inbox for macOS and iOS"
+description = "A pull request inbox for macOS, Ubuntu, Windows, and iOS"
 license = "MIT"
 
 [lib]
@@ -28,11 +28,21 @@ base64 = "0.22"
 percent-encoding = "2"
 uuid = { version = "1", features = ["v4"] }
 
+[target.'cfg(target_os = "linux")'.dependencies]
+gtk = "0.18"
+libsecret = "0.4"
+
+[target.'cfg(target_os = "windows")'.dependencies]
+clipboard-win = { version = "5", features = ["std"] }
+keyring = { version = "3.6", features = ["windows-native"] }
+open = { version = "5", features = ["shellexecute-on-windows"] }
+
 [target.'cfg(any(target_os = "macos", target_os = "ios"))'.dependencies]
 security-framework = "3"
 objc2-foundation = { version = "0.3", default-features = false, features = ["NSBundle", "NSData", "NSString", "NSUserDefaults"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
+tauri-plugin-wdio-webdriver = { version = "1.5", optional = true }
 objc2 = "0.6"
 objc2-foundation = { version = "0.3", default-features = false, features = ["NSArray", "NSDictionary", "NSURL", "NSError", "NSDate", "NSDateFormatter", "NSNotification", "NSOperation", "NSUserDefaults", "block2"] }
 objc2-app-kit = { version = "0.3", default-features = false, features = ["NSWorkspace", "NSApplication", "NSBezierPath", "NSBitmapImageRep", "NSColor", "NSDockTile", "NSFontDescriptor", "NSGraphics", "NSGraphicsContext", "NSImage", "NSImageRep", "NSPasteboard", "NSScreen", "NSView", "NSWindow", "objc2-core-foundation", "objc2-core-graphics", "objc2-quartz-core"] }
@@ -45,6 +55,7 @@ objc2-user-notifications = { version = "0.3", default-features = false, features
 
 [features]
 custom-protocol = ["tauri/custom-protocol"]
+desktop-webdriver = ["dep:tauri-plugin-wdio-webdriver"]
 
 [dev-dependencies]
 tokio = { version = "1", features = ["test-util"] }

@@ -9,15 +9,17 @@ import { accountBudget } from "./account-budget.js";
 import { installMacTitlebar } from "./mac-titlebar.js";
 import { prLabelChip } from "./pr-labels.js";
 
-const desktop = !/iPhone|iPad|iPod/.test(navigator.userAgent) && navigator.maxTouchPoints < 2;
+const mac = /Macintosh/.test(navigator.userAgent) && navigator.maxTouchPoints < 2;
+const desktop = mac || !/iPhone|iPad|iPod|Macintosh/.test(navigator.userAgent);
 document.body.classList.toggle("mobile", !desktop);
-document.body.classList.toggle("mac", desktop && /Macintosh/.test(navigator.userAgent));
+document.body.classList.toggle("desktop", desktop);
+document.body.classList.toggle("mac", mac);
 document.body.classList.toggle("window-active", document.hasFocus());
 window.addEventListener("focus", () => document.body.classList.add("window-active"));
 window.addEventListener("blur", () => document.body.classList.remove("window-active"));
 
 const { invoke } = window.__TAURI__.core;
-if (document.body.classList.contains("mac")) {
+if (mac) {
   installMacTitlebar(document.querySelector(".app-toolbar"), invoke);
 }
 const { listen } = window.__TAURI__.event;
@@ -92,7 +94,7 @@ const detailView = createDetail({
   onUpdate: refreshView,
 });
 const settingsView = createSettings({
-  dialog: $("settings-dialog"), engine, desktop, onUpdate: refreshView,
+  dialog: $("settings-dialog"), engine, desktop, mac, onUpdate: refreshView,
   onTabVisibilityChange: renderPhoneTabs,
 });
 const rowActions = createInboxActions({
@@ -372,7 +374,7 @@ function render() {
   renderStatus();
   renderSurface();
   renderToast();
-  if (desktop && !current.storageError) updateTray();
+  if (mac && !current.storageError) updateTray();
 }
 
 function hostname(value) {
@@ -615,7 +617,7 @@ function renderSurface() {
     const title = noAccount ? "No account yet" : "No pull request selected";
     if (empty.querySelector(".empty-icon") && empty.querySelector("h2")?.textContent === title) return;
     const hint = noAccount ? "Add a GitHub account to start pulling in pull requests." :
-      "Pick one in the middle column, or press ⌘R to fetch the latest.";
+      "Pick one in the middle column, or refresh to fetch the latest.";
     empty.innerHTML = `<span class="empty-icon">${icon(noAccount ? "personPlus" : "sidebar", "", noAccount ? "person.crop.circle.badge.plus" : "sidebar.right")}</span><h2>${title}</h2><p>${hint}</p>`;
   }).catch(report);
 }
@@ -896,9 +898,18 @@ document.addEventListener("keydown", (event) => {
     if (detailView.closeDiffFind()) event.preventDefault();
     return;
   }
-  // AppKit handles the native menu shortcuts on Mac. Other WebViews use the same commands.
-  if (document.body.classList.contains("mac") || (!event.metaKey && !event.ctrlKey) || event.altKey) return;
+  if (mac || (!event.metaKey && !event.ctrlKey) || event.altKey) return;
   const key = event.key.toLowerCase();
+  if (desktop && event.ctrlKey && !event.shiftKey) {
+    const buckets = ["needsMyReview", "mine", "watching", "following", "drafts"];
+    const action = /^[1-5]$/.test(key) ? `bucket:${buckets[Number(key) - 1]}` :
+      { r: "refresh", f: "search", enter: "openBrowser", ",": "settings" }[key];
+    if (action) {
+      event.preventDefault();
+      dispatch(action).catch(report);
+      return;
+    }
+  }
   if ((key === "f" && detailView.search()) || (key === "g" && detailView.stepDiffFind(event.shiftKey ? -1 : 1))) {
     event.preventDefault();
   }
@@ -939,12 +950,14 @@ if (desktop) {
     rows.querySelector(`[data-pr="${CSS.escape(id)}"]`)?.focus({ preventScroll: true });
     selectPR(id, true).catch(report);
   });
-  listen("desktop://command", ({ payload }) => dispatch(payload).catch(report)).catch(report);
-  const openLinks = async () => {
-    for (const url of await invoke("desktop_take_links")) await engine("deepLink", { url });
-    await refreshView();
-  };
-  listen("desktop://deep-link", () => openLinks().catch(report)).then(openLinks).catch(report);
+  if (mac) {
+    listen("desktop://command", ({ payload }) => dispatch(payload).catch(report)).catch(report);
+    const openLinks = async () => {
+      for (const url of await invoke("desktop_take_links")) await engine("deepLink", { url });
+      await refreshView();
+    };
+    listen("desktop://deep-link", () => openLinks().catch(report)).then(openLinks).catch(report);
+  }
 } else {
   listen("ios://deep-link", () => refreshView().catch(report)).catch(report);
   listen("ios://accounts-changed", () => refreshView().catch(report)).catch(report);

@@ -222,7 +222,7 @@ export function createLabelPicker({ mobile, engine, trigger, refresh, dismiss })
 export function createDetailLabelPicker(options) {
   const browser = createLabelPicker(options);
   const tauri = globalThis.window?.__TAURI__;
-  if (options.mobile || !tauri?.core?.invoke || !tauri?.event?.listen) return browser;
+  if (!options.native || !tauri?.core?.invoke || !tauri?.event?.listen) return browser;
   const {invoke} = tauri.core;
   const {listen} = tauri.event;
   let opening = false;

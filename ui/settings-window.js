@@ -3,7 +3,10 @@ import { createSettings } from "./settings.js";
 const { invoke } = window.__TAURI__.core;
 const engine = (action, payload = {}) => invoke("mergeright", { action, payload });
 const dialog = document.getElementById("settings-dialog");
-const settings = createSettings({ dialog, engine, desktop: true, standalone: true, onUpdate: async () => {} });
+const mac = /Macintosh/.test(navigator.userAgent);
+document.body.classList.add("desktop");
+document.body.classList.toggle("mac", mac);
+const settings = createSettings({ dialog, engine, desktop: true, mac, standalone: true, onUpdate: async () => {} });
 await settings.open();
 
 document.addEventListener("click", (event) => {

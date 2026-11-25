@@ -2,7 +2,7 @@
 
 MergeRight gathers open pull requests from your GitHub and GitHub Enterprise accounts. Its inbox groups them by who needs to act and explains why each pull request has its rank.
 
-MergeRight runs on macOS 27 and iOS 27. Rust handles pull request data and triage. A Tauri webview hosts the shared interface.
+MergeRight runs on macOS 27, Ubuntu 24.04 LTS, and iOS 27. Rust handles pull request data and triage. A Tauri webview hosts the shared interface.
 
 | Location | Responsibility |
 | --- | --- |
@@ -14,7 +14,7 @@ MergeRight runs on macOS 27 and iOS 27. Rust handles pull request data and triag
 
 - Triage multiple GitHub accounts in one ranked inbox. Filter by owner, search with qualifiers, follow repositories, or review a stack.
 - Read the conversation, inspect failed checks, and review files in a unified or split diff. Bookmark files, queue inline comments, submit a review, reply to a thread, or resolve it. While the selected PR has pending checks, the Rust engine polls its CI every 15 seconds.
-- Merge or close a pull request, request reviewers, and manage repository labels. On a linked Linear issue, edit workflow fields, releases, grouped labels and subscribers, open related issues, or reply in a comment thread. Provider credentials live in the Apple Keychain.
+- Merge or close a pull request, request reviewers, and manage repository labels. On a linked Linear issue, edit workflow fields, releases, grouped labels and subscribers, open related issues, or reply in a comment thread. Provider credentials live in Apple Keychain or Ubuntu's Secret Service keyring.
 - Open a PR from the Mac menu bar or an iPhone widget. iOS uses a small native adapter for background refresh, notifications, and sharing the ranked snapshot with WidgetKit.
 
 The Rust engine and shared web interface implement these workflows. The iOS app includes Swift for Apple platform integrations and the widget.
@@ -38,6 +38,111 @@ open "$app" --args --demo
 ```
 
 The ad hoc signature seals the local bundle for testing. Use a build signed by the intended team for distribution and signed acceptance. The debug build includes a fixture inbox. Launch the app without `--demo` to connect a GitHub account in onboarding.
+
+## Build and run on Ubuntu
+
+From an Ubuntu 24.04 desktop session, install Rust, then run these commands from the repository root.
+
+```sh
+sudo apt update
+sudo apt install build-essential cmake file pkg-config libwebkit2gtk-4.1-dev \
+  libxdo-dev libssl-dev libayatana-appindicator3-dev librsvg2-dev libsecret-1-dev gnome-keyring
+cargo install tauri-cli --version '^2' --locked
+cargo tauri build --debug -- --locked
+sudo apt install ./src-tauri/target/debug/bundle/deb/*.deb
+mergeright-tauri --demo
+```
+
+The debug package includes a fixture inbox. Launch MergeRight from the application menu to connect GitHub or Linear. Sign-in requires a running Secret Service provider such as GNOME Keyring. Build on the architecture you intend to run.
+
+## Build and test on Windows
+
+Use Windows 11 with Microsoft Edge WebView2, Rust with the MSVC toolchain, and [Visual Studio C++ Build Tools](https://v2.tauri.app/start/prerequisites/#windows). On Arm64, include the ARM64 C++ tools and a Windows SDK.
+
+```powershell
+cargo install tauri-cli --version '^2' --locked
+cargo tauri build --debug -- --locked
+.\src-tauri\target\debug\mergeright-tauri.exe --demo
+```
+
+The build produces an executable and an NSIS installer under `src-tauri/target/debug/bundle/nsis/`. The demo uses fixture data and keeps settings in memory. The regular app stores GitHub and Linear tokens in Windows Credential Manager. It saves preferences and inbox data to `%APPDATA%\com.fitzgeraldweb.mergeright.tauri\inbox.json`.
+
+### Windows 11 Arm VM on Apple Silicon
+
+Lima 2.3 provides an experimental Windows template. The template installs from an English (United States) Arm64 ISO, uses QEMU and TPM emulation, and opens a console window. Download the ISO from [Microsoft](https://www.microsoft.com/en-us/software-download/windows11arm64) and verify its SHA-256 against the language entry on that page. [Lima Windows guest guide](https://github.com/lima-vm/lima/blob/v2.3.0/website/content/en/docs/usage/guests/windows.md)
+
+```sh
+brew install qemu swtpm
+windows_iso="$HOME/.lima/_downloads/Windows11-Arm64-en-us.iso"
+shasum -a 256 "$windows_iso"
+limactl start --yes --timeout=45m --name=mergeright-windows --arch=aarch64 --cpus=4 --memory=8 --disk=64 \
+  --set ".images = [{\"location\": \"$windows_iso\", \"arch\": \"aarch64\"}]" template:windows-11
+```
+
+Set `windows_iso` to the path of the verified ISO. First boot runs Windows Setup and can reboot several times before SSH is ready. Use `limactl screenshot mergeright-windows -o /tmp/windows-setup.png` to check the installer. After Setup finishes, reuse the VM with `limactl start mergeright-windows` and shut it down with `limactl stop mergeright-windows`.
+
+Keep host storage available for both the ISO and the expanding guest disk during Setup. Lima configures a virtual disk of 64 GiB in the example. To keep the VM on another volume, set `LIMA_HOME` to a directory on that volume before creating it.
+
+### Cross-build the Windows Arm64 installer from macOS
+
+This produces an unsigned installer and a standalone debug executable for a Windows test machine with WebView2.
+
+```sh
+brew install llvm lld cmake makensis
+rustup target add aarch64-pc-windows-msvc
+cargo install cargo-xwin --version '=0.24.1' --locked
+export PATH="$(brew --prefix llvm)/bin:$(brew --prefix lld)/bin:$PATH"
+XWIN_ARCH=aarch64 CARGO_PROFILE_DEV_DEBUG=0 CARGO_INCREMENTAL=0 \
+  cargo tauri build --debug --runner cargo-xwin --target aarch64-pc-windows-msvc -- --locked
+```
+
+The executable is `src-tauri/target/aarch64-pc-windows-msvc/debug/mergeright-tauri.exe`. The installer is in the `bundle/nsis/` directory alongside it.
+
+Windows guests use Lima's plain mode. Once SSH is ready, copy the executable, installer, and smoke script to the guest's user directory.
+
+```sh
+windows_build=src-tauri/target/aarch64-pc-windows-msvc/debug
+limactl copy --backend=scp "$windows_build/mergeright-tauri.exe" \
+  "$windows_build"/bundle/nsis/*-setup.exe tests/desktop-smoke.py mergeright-windows:./
+```
+
+## Desktop UI smoke tests
+
+The same WebDriver suite runs against the desktop app in `--demo` mode. It covers inbox navigation and search, pull request details and diffs, comments, reviewer requests, labels, a Linear issue, and Settings. It needs Python 3 and closes the test process when it finishes.
+
+On Ubuntu, install the driver once. Run the suite against the installed debug package or pass the path to a debug executable.
+
+```sh
+sudo apt install webkit2gtk-driver xvfb xauth
+xvfb-run -a -s '-screen 0 1440x1000x24' python3 tests/desktop-smoke.py /usr/bin/mergeright-tauri
+```
+
+To watch the suite, run it from a terminal in the desktop session without Xvfb. Add `--step-delay 0.8` to pause after each click.
+
+```sh
+GDK_BACKEND=wayland python3 tests/desktop-smoke.py /usr/bin/mergeright-tauri --step-delay 0.8
+```
+
+On macOS, use a desktop session and build with the optional embedded driver and a separate app identifier.
+
+```sh
+cargo tauri build --debug --no-bundle --features desktop-webdriver \
+  --config '{"identifier":"com.fitzgeraldweb.mergeright.tauri-smoke"}' -- --locked
+python3 tests/desktop-smoke.py src-tauri/target/debug/mergeright-tauri
+```
+
+The macOS driver starts on loopback when the feature is enabled in a debug build and the harness supplies a port in demo mode.
+
+On Windows, run the suite from the signed-in desktop session. If starting it over SSH, run the command as a scheduled task with **Run only when user is logged on**. Put `tauri-driver.exe` on `PATH`. The cross-built driver also needs the [Microsoft Visual C++ Redistributable](https://learn.microsoft.com/en-us/cpp/windows/latest-supported-vc-redist/) for the guest's architecture.
+
+Use the Microsoft Edge WebDriver version that matches the installed WebView2 Runtime. Check the [runtime registry entry](https://learn.microsoft.com/microsoft-edge/webview2/concepts/distribution#detect-if-a-webview2-runtime-is-already-installed) again after Windows updates. [Microsoft WebView2 test guide](https://learn.microsoft.com/microsoft-edge/webview2/how-to/webdriver)
+
+```powershell
+cargo install tauri-driver --locked
+py -3 tests/desktop-smoke.py src-tauri/target/debug/mergeright-tauri.exe --native-driver C:/path/to/msedgedriver.exe
+```
+
+If you copied the build into the VM, run `py -3 desktop-smoke.py mergeright-tauri.exe --native-driver C:/path/to/msedgedriver.exe` from the guest's user directory. Open the NSIS installer separately to check installation and the Start menu entry. To check settings persistence, launch the installed app without `--demo`, change the diff layout in Settings, and reopen the app.
 
 ## Run on iOS
 

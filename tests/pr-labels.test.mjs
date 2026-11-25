@@ -29,7 +29,7 @@ function picker(engine, refresh, native) {
   });
   if (native) window.__TAURI__ = native.bridge;
   const create = native ? createDetailLabelPicker : createLabelPicker;
-  const view = create({mobile: false, engine, trigger, refresh, selected: () => native?.selected ?? "pr"});
+  const view = create({mobile: false, native: Boolean(native), engine, trigger, refresh, selected: () => native?.selected ?? "pr"});
   return {
     ...view, list, error,
     filter(value) { input.value = value; input.fire("input"); },

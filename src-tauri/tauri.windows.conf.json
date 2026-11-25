@@ -1,0 +1,11 @@
+{
+  "app": {
+    "security": {
+      "csp": "default-src 'self'; script-src 'self' http://tauri.localhost/vendor/mermaid.min.js http://tauri.localhost/mermaid-frame.js; img-src 'self' https: data: blob:; media-src https: blob:; style-src 'self' 'unsafe-inline' http://tauri.localhost/mermaid-frame.css; connect-src ipc: http://ipc.localhost"
+    }
+  },
+  "bundle": {
+    "targets": ["nsis"],
+    "icon": ["icons/icon.ico"]
+  }
+}

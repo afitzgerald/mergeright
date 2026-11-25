@@ -126,55 +126,55 @@
 .ticket-mentions button { display: block; width: 100%; padding: 6px 8px; text-align: start; border: 0; background: none; }
 .ticket-mentions button:is(:hover, :focus-visible) { background: var(--hover); }
 .ticket-mentions small { color: var(--muted); }
-.mac .detail .ticket-panel {
+.desktop .detail .ticket-panel {
   --ticket-rule: light-dark(var(--review-rule), color-mix(in srgb, var(--detail), var(--text) 11%));
 }
-.mac .ticket-heading h3, .mac .ticket-section h3 { font-size: 13px; font-weight: 600; }
-.mac .ticket-heading > a:hover { color: var(--accent); }
-.mac .ticket-heading .ui-icon { width: 13px; height: 13px; }
-.mac .ticket-fields { gap: 9px; font-size: 12px; }
-.mac .ticket-pair { row-gap: 9px; }
-.mac .ticket-fields .ticket-relation { align-items: center; min-height: 15px; }
-.mac .ticket-relation .ui-icon { width: 13px; height: 13px; vertical-align: top; }
-.mac .ticket-panel .markdown { line-height: 16px; }
-.mac .ticket-panel .markdown :is(p, blockquote, .md-list, .md-heading):not(:last-child) {
+.desktop .ticket-heading h3, .desktop .ticket-section h3 { font-size: 13px; font-weight: 600; }
+.desktop .ticket-heading > a:hover { color: var(--accent); }
+.desktop .ticket-heading .ui-icon { width: 13px; height: 13px; }
+.desktop .ticket-fields { gap: 9px; font-size: 12px; }
+.desktop .ticket-pair { row-gap: 9px; }
+.desktop .ticket-fields .ticket-relation { align-items: center; min-height: 15px; }
+.desktop .ticket-relation .ui-icon { width: 13px; height: 13px; vertical-align: top; }
+.desktop .ticket-panel .markdown { line-height: 16px; }
+.desktop .ticket-panel .markdown :is(p, blockquote, .md-list, .md-heading):not(:last-child) {
   margin-block-end: var(--ticket-markdown-block-gap, 6px);
 }
-.mac .ticket-panel .markdown :is(p, blockquote) { line-height: inherit; }
-.mac .ticket-panel .markdown .md-heading { font: 650 13px/16px -apple-system, system-ui, sans-serif; padding-top: 0; }
-.mac .ticket-panel .markdown a { text-decoration: none; }
-.mac .ticket-panel .markdown a:is(:hover, :focus-visible) { text-decoration: underline; }
-.mac .ticket-attachments { font-size: 12px; }
-.mac .ticket-feed, .mac .ticket-comment header { font-size: 12px; }
-.mac .ticket-comment .markdown { --ticket-markdown-block-gap: 7.5px; font-size: 13px; }
-.mac .ticket-thread { background: var(--detail); }
-.mac .ticket-composer.ticket-reply { align-items: center; }
-.mac .ticket-panel .ticket-reply textarea { min-height: 17px; padding: 0; font-size: 13px; }
-.mac .ticket-composer textarea { field-sizing: content; max-height: 114px; }
-.mac .ticket-composer textarea::placeholder { color: var(--muted); opacity: 1; }
-.mac .ticket-panel .ticket-composer:not(.ticket-reply) { background: var(--detail); }
-.mac .ticket-panel .ticket-composer:not(.ticket-reply) textarea { min-height: 34px; font-size: 13px; }
-.mac .ticket-panel .ticket-date input {
+.desktop .ticket-panel .markdown :is(p, blockquote) { line-height: inherit; }
+.desktop .ticket-panel .markdown .md-heading { font: 650 13px/16px var(--ui-font); padding-top: 0; }
+.desktop .ticket-panel .markdown a { text-decoration: none; }
+.desktop .ticket-panel .markdown a:is(:hover, :focus-visible) { text-decoration: underline; }
+.desktop .ticket-attachments { font-size: 12px; }
+.desktop .ticket-feed, .desktop .ticket-comment header { font-size: 12px; }
+.desktop .ticket-comment .markdown { --ticket-markdown-block-gap: 7.5px; font-size: 13px; }
+.desktop .ticket-thread { background: var(--detail); }
+.desktop .ticket-composer.ticket-reply { align-items: center; }
+.desktop .ticket-panel .ticket-reply textarea { min-height: 17px; padding: 0; font-size: 13px; }
+.desktop .ticket-composer textarea { field-sizing: content; max-height: 114px; }
+.desktop .ticket-composer textarea::placeholder { color: var(--muted); opacity: 1; }
+.desktop .ticket-panel .ticket-composer:not(.ticket-reply) { background: var(--detail); }
+.desktop .ticket-panel .ticket-composer:not(.ticket-reply) textarea { min-height: 34px; font-size: 13px; }
+.desktop .ticket-panel .ticket-date input {
   inline-size: max-content; max-inline-size: 94px; min-height: 19px; padding: 0; border: 0; border-radius: 6px;
   color: var(--text); background: light-dark(#ebebec, color-mix(in srgb, var(--detail) 70%, #000));
   font-variant-numeric: tabular-nums;
 }
-.mac .ticket-date input::-webkit-calendar-picker-indicator { width: 12px; padding: 0; opacity: .7; }
-.mac .ticket-date-stepper {
+.desktop .ticket-date input::-webkit-calendar-picker-indicator { width: 12px; padding: 0; opacity: .7; }
+.desktop .ticket-date-stepper {
   position: relative; flex: none; display: grid; margin-inline: 2px -3px; border-radius: 5px;
   background: color-mix(in srgb, var(--text) 8%, transparent);
 }
-.mac .ticket-date-stepper::after {
+.desktop .ticket-date-stepper::after {
   content: ""; position: absolute; inset: 50% 3px auto; pointer-events: none;
   border-top: 1px solid color-mix(in srgb, var(--text) 60%, transparent);
 }
-.mac .ticket-date-stepper .ticket-action { width: 14px; height: 9.5px; color: var(--text); }
-.mac .ticket-date-stepper .ticket-action:is(:hover, :focus-visible) { background: var(--ticket-rule); }
-.mac .ticket-date-stepper .ui-icon { width: 11px; height: 11px; stroke-width: 2.2; }
+.desktop .ticket-date-stepper .ticket-action { width: 14px; height: 9.5px; color: var(--text); }
+.desktop .ticket-date-stepper .ticket-action:is(:hover, :focus-visible) { background: var(--ticket-rule); }
+.desktop .ticket-date-stepper .ui-icon { width: 11px; height: 11px; stroke-width: 2.2; }
 .ticket-date [data-ticket-action="clearDue"] { color: color-mix(in srgb, var(--muted) 48%, var(--detail)); }
 .ticket-date.negative [data-ticket-action="clearDue"] { color: color-mix(in srgb, var(--pink) 25%, var(--detail)); }
-.mac .ticket-date [data-ticket-action="clearDue"]:is(:hover, :focus-visible) { color: var(--muted); }
-.mac .ticket-date [data-ticket-action="clearDue"] .ui-icon { width: 15px; height: 15px; }
+.desktop .ticket-date [data-ticket-action="clearDue"]:is(:hover, :focus-visible) { color: var(--muted); }
+.desktop .ticket-date [data-ticket-action="clearDue"] .ui-icon { width: 15px; height: 15px; }
 .ticket-date [data-ticket-action="clearDue"] .ui-icon circle { fill: currentColor; stroke: none; }
 .ticket-date [data-ticket-action="clearDue"] .ui-icon path { stroke: var(--detail); stroke-width: 1.3; }
 .mobile .ticket-panel { padding: 16px; }
