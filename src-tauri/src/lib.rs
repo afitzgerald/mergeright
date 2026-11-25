@@ -19,6 +19,8 @@ mod desktop_labels;
 #[cfg(target_os = "macos")]
 mod desktop_notifications;
 #[cfg(target_os = "macos")]
+mod desktop_snapshot;
+#[cfg(target_os = "macos")]
 mod desktop_symbols;
 
 use engine::Engine;
@@ -274,6 +276,9 @@ pub fn run() {
             desktop::init(app, demo)?;
             // The in-window picker remains available if the auxiliary window cannot open.
             let _ = desktop_labels::init(app);
+            if let Some(request) = desktop_snapshot::request() {
+                desktop_snapshot::run(app.handle(), request);
+            }
         }
         engine.start();
         Ok(())
