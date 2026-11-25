@@ -24,6 +24,8 @@ targets:
         buildPhase: resources
       - path: ../../../THIRD_PARTY_NOTICES.md
         buildPhase: resources
+      - path: ../../../WhatsNew.md
+        buildPhase: resources
       - Shared
     info:
       path: mergeright_iOS/Info.plist

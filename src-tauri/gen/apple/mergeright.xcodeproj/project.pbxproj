@@ -14,6 +14,7 @@
 		5093B30A039176AE53F6449A /* UIKit.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 7BB7C823A813B6823E13B370 /* UIKit.framework */; };
 		5741915F64C2721F45D722B9 /* Platform.swift in Sources */ = {isa = PBXBuildFile; fileRef = 29B27BC88A2FC8034C81B565 /* Platform.swift */; };
 		57DDEE95E0D20405071720A2 /* THIRD_PARTY_NOTICES.md in Resources */ = {isa = PBXBuildFile; fileRef = 71030BA24E585245C8CB58AE /* THIRD_PARTY_NOTICES.md */; };
+		5E1A0C7D2B94F3A608D1C4E7 /* WhatsNew.md in Resources */ = {isa = PBXBuildFile; fileRef = 9C3F7A1E5D2B8064A1F9E3C2 /* WhatsNew.md */; };
 		583AA8E177EAD31B5364B56E /* CoreGraphics.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = CBD067F5469C5CB3F29521CE /* CoreGraphics.framework */; };
 		66B9EEEA3D48FF5733BBE37F /* BackgroundTasks.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 32B8B8879A114354EFF62F03 /* BackgroundTasks.framework */; };
 		73B9FF34E6E794D8E75D7CBA /* MergeRightWidget.swift in Sources */ = {isa = PBXBuildFile; fileRef = A959FEA3DB4EA1522482F91E /* MergeRightWidget.swift */; };
@@ -68,6 +69,7 @@
 		5A5688DDFE77822A4BAF3E08 /* QuartzCore.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = QuartzCore.framework; path = System/Library/Frameworks/QuartzCore.framework; sourceTree = SDKROOT; };
 		5A720D2329182EDFD2F67BC6 /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
 		71030BA24E585245C8CB58AE /* THIRD_PARTY_NOTICES.md */ = {isa = PBXFileReference; lastKnownFileType = net.daringfireball.markdown; path = THIRD_PARTY_NOTICES.md; sourceTree = "<group>"; };
+		9C3F7A1E5D2B8064A1F9E3C2 /* WhatsNew.md */ = {isa = PBXFileReference; lastKnownFileType = net.daringfireball.markdown; path = WhatsNew.md; sourceTree = "<group>"; };
 		7553FA025483BCA455F43817 /* Security.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = Security.framework; path = System/Library/Frameworks/Security.framework; sourceTree = SDKROOT; };
 		7946A6D0370F0800A178699A /* mergeright_iOS.app */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = wrapper.application; path = "mergeright_iOS.app"; sourceTree = BUILT_PRODUCTS_DIR; };
 		7BB7C823A813B6823E13B370 /* UIKit.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = UIKit.framework; path = System/Library/Frameworks/UIKit.framework; sourceTree = SDKROOT; };
@@ -162,6 +164,7 @@
 			children = (
 				E0CA9CFEEE4064735B5422B5 /* LICENSE */,
 				71030BA24E585245C8CB58AE /* THIRD_PARTY_NOTICES.md */,
+				9C3F7A1E5D2B8064A1F9E3C2 /* WhatsNew.md */,
 			);
 			name = "tauri-mergeright";
 			path = ../../..;
@@ -269,6 +272,7 @@
 				DDBD09B4DBD1299C4BD429F7 /* LICENSE in Resources */,
 				85EBD79DD1BB4C5C597B87D7 /* LaunchScreen.storyboard in Resources */,
 				57DDEE95E0D20405071720A2 /* THIRD_PARTY_NOTICES.md in Resources */,
+				5E1A0C7D2B94F3A608D1C4E7 /* WhatsNew.md in Resources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
