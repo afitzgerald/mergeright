@@ -69,13 +69,30 @@ export XC_BUILD=${XC_BUILD:-$(( ($(date +%s) - 1750000000) / 60 ))}
 GITHUB_REPOSITORY=${GITHUB_REPOSITORY:-$(gh repo view "$(git remote get-url origin)" --json nameWithOwner -q .nameWithOwner)}
 export GITHUB_REPOSITORY
 dir=${RUNNER_TEMP:-$(mktemp -d)}
+tag="build-$XC_BUILD"
+title="Build $XC_BUILD"
+if [ "$platform" = brew ]; then
+    # Remote tags also cover releases whose cask update still needs a retry.
+    mac_version=$(git ls-remote --tags --refs origin 'refs/tags/mac-v*' | python3 -c '
+import json, re, sys
+versions = [tuple(map(int, json.load(open("src-tauri/tauri.conf.json"))["version"].split(".")))]
+for line in sys.stdin:
+    match = re.fullmatch(r"[0-9a-f]+\s+refs/tags/mac-v(\d+)\.(\d+)\.(\d+)", line.strip())
+    if match:
+        versions.append(tuple(map(int, match.groups())))
+major, minor, patch = max(versions)
+print(f"{major}.{minor}.{patch + 1}")')
+    tag="mac-v$mac_version"
+    title="MergeRight $mac_version (build $XC_BUILD)"
+    echo "Building $title"
+fi
 
 # WhatsNew.md is tracked as a placeholder so every build has a file to bundle. A release swaps
 # the real notes in for the builds and puts the placeholder back on exit.
 placeholder=$(cat WhatsNew.md)
 trap 'printf "%s\n" "$placeholder" > WhatsNew.md' EXIT
 if [ "$RELEASE" = 1 ]; then
-    Scripts/release_notes.sh "build-$XC_BUILD" "$dir"
+    Scripts/release_notes.sh "$tag" "$dir"
     cp "$dir/WhatsNew.md" WhatsNew.md
     cat WhatsNew.md
 fi
@@ -92,7 +109,11 @@ export_options() {
 # build's notes, because without them What's New silently shows nothing. Leaves it unsigned
 # and prints its path.
 mac_app() {
-    cargo tauri build --bundles app --no-sign >&2
+    if [ "$platform" = brew ]; then
+        cargo tauri build --bundles app --no-sign --config "{\"version\":\"$mac_version\"}" >&2
+    else
+        cargo tauri build --bundles app --no-sign >&2
+    fi
     local app=src-tauri/target/release/bundle/macos/MergeRight.app
     /usr/libexec/PlistBuddy -c "Set :CFBundleVersion $XC_BUILD" "$app/Contents/Info.plist"
     if [ "$RELEASE" = 1 ] && ! rg -q "^# build-$XC_BUILD\$" "$app/Contents/Resources/WhatsNew.md"; then
@@ -128,8 +149,8 @@ if [ "$platform" = zip ] || [ "$platform" = brew ]; then
         xcrun stapler staple "$app"
         xcrun stapler validate "$app"
         spctl --assess --type execute "$app"
-        ditto -c -k --keepParent "$app" "$dir/MergeRight-$XC_BUILD-arm64.zip"
-        assets+=("$dir/MergeRight-$XC_BUILD-arm64.zip")
+        ditto -c -k --keepParent "$app" "$dir/MergeRight-$mac_version-arm64.zip"
+        assets+=("$dir/MergeRight-$mac_version-arm64.zip")
     else
         assets+=("$dir/MergeRight-$XC_BUILD.zip")
     fi
@@ -186,9 +207,9 @@ fi
 # After the builds, so a failed run leaves no release behind and the next one's generated
 # notes still cover its pull requests.
 if [ "$RELEASE" = 1 ]; then
-    gh release create "build-$XC_BUILD" --repo "$GITHUB_REPOSITORY" --target "$(git rev-parse HEAD)" \
-        --title "Build $XC_BUILD" --notes-file "$dir/notes.md" ${assets[@]+"${assets[@]}"}
+    gh release create "$tag" --repo "$GITHUB_REPOSITORY" --target "$(git rev-parse HEAD)" \
+        --title "$title" --notes-file "$dir/notes.md" ${assets[@]+"${assets[@]}"}
     if [ "$platform" = brew ]; then
-        Scripts/publish-cask.sh "$XC_BUILD"
+        Scripts/publish-cask.sh "$mac_version"
     fi
 fi

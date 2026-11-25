@@ -13,12 +13,16 @@ tag=$1 dir=$2
 gh api "repos/${GITHUB_REPOSITORY}/releases/generate-notes" \
   -f tag_name="$tag" -q .body > "$dir/notes.md"
 {
-  echo "# $tag"
+  echo "# build-${XC_BUILD:-${tag#build-}}"
   cat "$dir/notes.md"
   # Not this tag: a re-run after its release exists would list it twice.
-  for t in $(gh release list --repo "$GITHUB_REPOSITORY" --limit 10 --json tagName \
-               -q ".[] | select(.tagName != \"$tag\") | .tagName" | head -n 9); do
-    printf '\n# %s\n' "$t"
-    gh release view "$t" --repo "$GITHUB_REPOSITORY" --json body -q .body
-  done
+  gh release list --repo "$GITHUB_REPOSITORY" --limit 10 --json tagName,name |
+    jq -r --arg tag "$tag" '[.[] | select(.tagName != $tag) |
+      [.tagName, (if (.tagName | startswith("mac-v")) then
+        (.name | capture("\\(build (?<n>[0-9]+)\\)$") | "build-" + .n)
+        else .tagName end)]] | .[:9][] | @tsv' |
+    while IFS=$'\t' read -r previous heading; do
+        printf '\n# %s\n' "$heading"
+        gh release view "$previous" --repo "$GITHUB_REPOSITORY" --json body -q .body
+    done
 } > "$dir/WhatsNew.md"
