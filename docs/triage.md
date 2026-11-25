@@ -313,6 +313,9 @@ The widget adds "as of HH:MM" once its snapshot is 30 minutes old.
 
 ### Detail page (iPhone)
 
+When your re-review is due, the pull request overview shows "Re-review requested" directly under
+Files, above the other status rows.
+
 `verdict` folds status into rows. The loud rows show. The rest fold into one line ("Checks 17
 passed, 2 running - Reviews 1 waiting - Ready to merge") that opens on a tap.
 

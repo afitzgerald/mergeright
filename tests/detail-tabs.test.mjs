@@ -198,8 +198,24 @@ test("Mac detail shows re-review and prior approval beside the review actions", 
     assert.match(html, /class="review-rerequested"[^>]*aria-label="Your re-review was requested"[^]*?class="review-control approve-action approved"/);
   }
   assert.doesNotMatch(await mac("fresh"), /review-rerequested|approve-action approved/);
-  const phone = detailScreen("mobile", "conversation", false, fixture);
-  assert.doesNotMatch(await phone("asked"), /review-rerequested|approve-action approved/);
+});
+
+test("iPhone shows the re-review indicator on the pull request overview", async () => {
+  const path = "example.js";
+  const open = detailScreen("mobile", "conversation", false, async (action, { id }) => action === "detail" ? {
+    pr: { id, state: id === "merged" ? "merged" : "open", rerequested: ["asked", "merged"].includes(id) },
+    ranked: { tier: id === "new-head" ? 3 : 5 },
+    files: [{ path, patch: "@@ -1 +1 @@\n-old\n+new" }],
+  } : null);
+  const indicator = /class="phone-files-link"[^]*?<\/button>\s*<div class="phone-verdict">\s*<div class="verdict-row phone-rerequested">[^]*?<span>Re-review requested<\/span><\/div>\s*<button class="verdict-row quiet-verdict"/;
+  assert.match(await open("asked"), indicator);
+  assert.doesNotMatch(await open.click("tab", "files"), /phone-rerequested/);
+  assert.doesNotMatch(await open.click("file", path), /phone-rerequested/);
+  await open.click("backFiles");
+  assert.match(await open.click("backDetail"), indicator);
+  assert.match(await open("new-head"), indicator);
+  assert.doesNotMatch(await open("fresh"), /phone-rerequested/);
+  assert.doesNotMatch(await open("merged"), /phone-rerequested/);
 });
 
 test("iPhone expands quiet status after Files in review, check, and merge order", async () => {
