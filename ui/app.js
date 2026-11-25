@@ -398,6 +398,13 @@ function tierTone(row) {
   return "neutral";
 }
 
+// Last scroll offset of a drawn list. A re-render, or a placeholder flash while
+// a sync runs, would otherwise leave the list back at the top.
+let listScroll = 0;
+rows.addEventListener("scroll", () => {
+  if (!rows.querySelector(":scope > .placeholder")) listScroll = rows.scrollTop;
+}, { passive: true });
+
 function renderRows() {
   if (!desktop) rows.dataset.inboxTab = mobileTab(bucket);
   const sections = visibleSections();
@@ -415,7 +422,8 @@ function renderRows() {
       </section>`;
     }).join(""));
     if (activeElement) rows.querySelector(`[data-pr="${CSS.escape(activeElement)}"]`)?.focus({ preventScroll: true });
-    applyScrollRestoration();
+    if (restoreScroll) applyScrollRestoration();
+    else rows.scrollTop = listScroll;
     rowActions.refresh();
     return;
   }
@@ -725,7 +733,7 @@ function changeInboxBucket(id) {
 
 function applyScrollRestoration() {
   if (!restoreScroll) return;
-  rows.scrollTop = inboxScroll.get(restoreScroll) ?? 0;
+  rows.scrollTop = listScroll = inboxScroll.get(restoreScroll) ?? 0;
   restoreScroll = undefined;
 }
 
