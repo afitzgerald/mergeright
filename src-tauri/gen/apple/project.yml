@@ -1,4 +1,4 @@
-name: mergeright-tauri
+name: mergeright
 options:
   deploymentTarget:
     iOS: "27.0"
@@ -13,7 +13,7 @@ settings:
     CODE_SIGN_STYLE: Automatic
     TARGETED_DEVICE_FAMILY: "1,2"
 targets:
-  mergeright-tauri_iOS:
+  mergeright_iOS:
     type: application
     platform: iOS
     sources:
@@ -26,14 +26,14 @@ targets:
         buildPhase: resources
       - Shared
     info:
-      path: mergeright-tauri_iOS/Info.plist
+      path: mergeright_iOS/Info.plist
       properties:
         CFBundleDisplayName: MergeRight
         CFBundleShortVersionString: $(MARKETING_VERSION)
         CFBundleVersion: $(CURRENT_PROJECT_VERSION)
         CFBundleURLTypes:
-          - CFBundleURLName: com.fitzgeraldweb.mergeright.tauri
-            CFBundleURLSchemes: [mergeright-tauri]
+          - CFBundleURLName: com.fitzgeraldweb.mergeright
+            CFBundleURLSchemes: [mergeright]
         LSRequiresIPhoneOS: true
         UILaunchStoryboardName: LaunchScreen
         UISupportedInterfaceOrientations:
@@ -46,16 +46,16 @@ targets:
           - UIInterfaceOrientationLandscapeLeft
           - UIInterfaceOrientationLandscapeRight
         UIBackgroundModes: [fetch]
-        BGTaskSchedulerPermittedIdentifiers: [com.fitzgeraldweb.mergeright.tauri.refresh]
+        BGTaskSchedulerPermittedIdentifiers: [com.fitzgeraldweb.mergeright.refresh]
         ITSAppUsesNonExemptEncryption: false
     entitlements:
-      path: mergeright-tauri_iOS/mergeright-tauri_iOS.entitlements
+      path: mergeright_iOS/mergeright_iOS.entitlements
       properties:
-        com.apple.security.application-groups: [group.com.fitzgeraldweb.mergeright.tauri]
+        com.apple.security.application-groups: [group.com.fitzgeraldweb.mergeright]
     scheme: {}
     settings:
       base:
-        PRODUCT_BUNDLE_IDENTIFIER: com.fitzgeraldweb.mergeright.tauri
+        PRODUCT_BUNDLE_IDENTIFIER: com.fitzgeraldweb.mergeright
         PRODUCT_NAME: MergeRight
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
         ALWAYS_EMBED_SWIFT_STANDARD_LIBRARIES: YES
@@ -101,9 +101,9 @@ targets:
     entitlements:
       path: Widget/MergeRightWidget.entitlements
       properties:
-        com.apple.security.application-groups: [group.com.fitzgeraldweb.mergeright.tauri]
+        com.apple.security.application-groups: [group.com.fitzgeraldweb.mergeright]
     settings:
       base:
-        PRODUCT_BUNDLE_IDENTIFIER: com.fitzgeraldweb.mergeright.tauri.widget
+        PRODUCT_BUNDLE_IDENTIFIER: com.fitzgeraldweb.mergeright.widget
         APPLICATION_EXTENSION_API_ONLY: YES
         SKIP_INSTALL: YES

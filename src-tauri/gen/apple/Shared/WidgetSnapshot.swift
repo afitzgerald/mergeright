@@ -69,7 +69,7 @@ extension WidgetSnapshot {
 }
 
 enum AppGroup {
-    private static let identifier = "group.com.fitzgeraldweb.mergeright.tauri"
+    private static let identifier = "group.com.fitzgeraldweb.mergeright"
     private static var snapshotURL: URL? {
         FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: identifier)?
             .appendingPathComponent("widget-inbox.json")
@@ -109,9 +109,9 @@ enum AppGroup {
 
     static func deepLink(prID: String) -> URL {
         var components = URLComponents()
-        components.scheme = "mergeright-tauri"
+        components.scheme = "mergeright"
         components.host = "pr"
         components.path = "/" + prID
-        return components.url ?? URL(string: "mergeright-tauri://pr")!
+        return components.url ?? URL(string: "mergeright://pr")!
     }
 }

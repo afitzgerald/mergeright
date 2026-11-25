@@ -8,10 +8,10 @@
             <key>CFBundleTypeRole</key>
             <string>Viewer</string>
             <key>CFBundleURLName</key>
-            <string>com.fitzgeraldweb.mergeright.tauri</string>
+            <string>com.fitzgeraldweb.mergeright</string>
             <key>CFBundleURLSchemes</key>
             <array>
-                <string>mergeright-tauri</string>
+                <string>mergeright</string>
             </array>
         </dict>
     </array>
