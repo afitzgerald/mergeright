@@ -40,7 +40,6 @@ brew install gh
 gh auth login --hostname github.com
 gh auth setup-git
 brew tap afitzgerald/mergeright https://github.com/afitzgerald/mergeright-tauri.git
-brew trust --cask afitzgerald/mergeright/mergeright
 brew install --cask afitzgerald/mergeright/mergeright
 ```
 
