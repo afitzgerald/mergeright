@@ -5,3 +5,4 @@
 /src-tauri/gen/schemas/
 /.build/
 __pycache__/
+.envrc

@@ -1,0 +1,165 @@
+#!/usr/bin/env bash
+# Cuts a release: one build number for both apps, the generated notes bundled into them as
+# What's New, and the GitHub release `build-<N>` cut once the builds are done.
+# .github/workflows/release.yml runs this, and so does a laptop.
+#
+#   Scripts/release.sh [both|macos|ios|zip]
+#
+# both   ios and macos, under one build number. This is the normal release.
+# ios    archives and uploads the iPhone app to TestFlight.
+# macos  builds the sandboxed Mac app and uploads it to TestFlight, under the same App Store
+#        Connect record as the iPhone app.
+# zip    builds the unsandboxed Mac app and zips it into the GitHub release for direct
+#        download. It is signed with MAC_SIGN_IDENTITY (a Developer ID Application identity)
+#        or, when that is unset, ad hoc. Notarization is not done here; see docs/signing.md.
+#        Not part of `both`.
+#
+# ios, macos and both need DEVELOPMENT_TEAM (your Apple team ID). XC_AUTH carries an App Store
+# Connect key on a runner; left empty, xcodebuild signs and uploads as the Apple ID in Xcode >
+# Settings > Accounts. EXPORT_DESTINATION=export writes the signed package or ipa into a
+# folder instead of uploading it, to check the signing without publishing a build.
+# RELEASE=0 skips the notes and the GitHub release. Needs `gh` signed in (GH_TOKEN on a runner).
+set -euo pipefail
+cd "$(dirname "$0")/.."
+
+platform=${1:-both}
+case $platform in both|macos|ios|zip) ;; *) echo "usage: $0 [both|macos|ios|zip]" >&2; exit 2 ;; esac
+RELEASE=${RELEASE:-1}
+EXPORT_DESTINATION=${EXPORT_DESTINATION:-upload}
+
+# A release names the commit it was built from, so a laptop must be building main itself,
+# not a feature branch and not a stale main. A runner checks out exactly the pushed commit.
+if [ -z "${GITHUB_ACTIONS:-}" ] && [ "$RELEASE" = 1 ]; then
+    git fetch -q origin main
+    if [ "$(git rev-parse HEAD)" != "$(git rev-parse origin/main)" ]; then
+        echo "HEAD is not origin/main. Run git switch --detach origin/main, or set RELEASE=0." >&2
+        exit 1
+    fi
+    if [ -n "$(git status --porcelain --untracked-files=no)" ]; then
+        echo "uncommitted changes would ship in the build" >&2
+        exit 1
+    fi
+fi
+if [ "$platform" != zip ]; then
+    : "${DEVELOPMENT_TEAM:?set DEVELOPMENT_TEAM to your Apple team ID}"
+fi
+# A laptop can sign and upload with an App Store Connect key instead of the Apple ID session in
+# Xcode, which Apple expires from time to time. See .envrc.example. An XC_AUTH passed in wins.
+if [ -z "${XC_AUTH:-}" ] && [ -n "${ASC_KEY_PATH:-}" ]; then
+    : "${ASC_KEY_ID:?ASC_KEY_PATH is set but ASC_KEY_ID is not}"
+    : "${ASC_ISSUER_ID:?ASC_KEY_PATH is set but ASC_ISSUER_ID is not}"
+    XC_AUTH="-authenticationKeyPath $ASC_KEY_PATH -authenticationKeyID $ASC_KEY_ID -authenticationKeyIssuerID $ASC_ISSUER_ID"
+fi
+
+# Nothing under 72 hours old ships.
+Scripts/dependency_age.sh
+
+# One number for both builds and the tag, so the tag names the CFBundleVersion the apps
+# report, which is what What's New keys on. Minutes since an arbitrary epoch: monotonic,
+# needs no stored state, and stays well inside the field.
+export XC_BUILD=${XC_BUILD:-$(( ($(date +%s) - 1750000000) / 60 ))}
+export GITHUB_REPOSITORY=${GITHUB_REPOSITORY:-$(gh repo view --json nameWithOwner -q .nameWithOwner)}
+dir=${RUNNER_TEMP:-$(mktemp -d)}
+
+# WhatsNew.md is tracked as a placeholder so every build has a file to bundle. A release swaps
+# the real notes in for the builds and puts the placeholder back on exit.
+placeholder=$(cat WhatsNew.md)
+trap 'printf "%s\n" "$placeholder" > WhatsNew.md' EXIT
+if [ "$RELEASE" = 1 ]; then
+    Scripts/release_notes.sh "build-$XC_BUILD" "$dir"
+    cp "$dir/WhatsNew.md" WhatsNew.md
+    cat WhatsNew.md
+fi
+
+# Writes the export options for a TestFlight upload to $1: the checked-in file plus the team
+# and the destination, so no team ID lives in the repository.
+export_options() {
+    cp src-tauri/gen/apple/ExportOptions-testflight.plist "$1"
+    /usr/libexec/PlistBuddy -c "Add :teamID string $DEVELOPMENT_TEAM" "$1"
+    /usr/libexec/PlistBuddy -c "Set :destination $EXPORT_DESTINATION" "$1"
+}
+
+# Builds MergeRight.app, stamps it with this build's number, and checks that it carries this
+# build's notes, because without them What's New silently shows nothing. Leaves it unsigned
+# and prints its path.
+mac_app() {
+    cargo tauri build --bundles app --no-sign >&2
+    local app=src-tauri/target/release/bundle/macos/MergeRight.app
+    /usr/libexec/PlistBuddy -c "Set :CFBundleVersion $XC_BUILD" "$app/Contents/Info.plist"
+    if [ "$RELEASE" = 1 ] && ! rg -q "^# build-$XC_BUILD\$" "$app/Contents/Resources/WhatsNew.md"; then
+        echo "MergeRight.app does not carry the notes for build-$XC_BUILD" >&2
+        exit 1
+    fi
+    echo "$app"
+}
+
+assets=()
+
+if [ "$platform" = zip ]; then
+    app=$(mac_app)
+    identity=${MAC_SIGN_IDENTITY:--}
+    if [ "$identity" = - ]; then
+        echo "WARNING: signed ad hoc; see docs/signing.md" >&2
+        codesign --force --deep --sign - "$app"
+    else
+        codesign --force --deep --options runtime --timestamp --sign "$identity" "$app"
+    fi
+    codesign --verify --deep --strict "$app"
+    ditto -c -k --keepParent "$app" "$dir/MergeRight-$XC_BUILD.zip"
+    assets+=("$dir/MergeRight-$XC_BUILD.zip")
+fi
+
+if [ "$platform" = macos ] || [ "$platform" = both ]; then
+    app=$(mac_app)
+    # The App Store build is sandboxed, so it is signed with the sandbox entitlements. The
+    # signature here is ad hoc and only carries those entitlements into the archive. Export
+    # re-signs the app with the team's distribution certificate and wraps it in a signed
+    # package, using the same cloud signing as the iPhone build.
+    codesign --force --deep --sign - --entitlements src-tauri/macos-appstore.entitlements "$app"
+    # Xcode archives the Mac app from an Xcode target. This one is built by Tauri, so assemble
+    # the archive by hand: the app, and the Info.plist that describes it.
+    archive=$dir/mergeright-mac.xcarchive
+    mkdir -p "$archive/Products/Applications"
+    ditto "$app" "$archive/Products/Applications/MergeRight.app"
+    plist=$archive/Info.plist
+    info=$app/Contents/Info.plist
+    pb=/usr/libexec/PlistBuddy
+    "$pb" -c "Add :Name string MergeRight" "$plist" >/dev/null
+    "$pb" -c "Add :SchemeName string mergeright" "$plist"
+    "$pb" -c "Add :ArchiveVersion integer 2" "$plist"
+    "$pb" -c "Add :ApplicationProperties dict" "$plist"
+    "$pb" -c "Add :ApplicationProperties:ApplicationPath string Applications/MergeRight.app" "$plist"
+    "$pb" -c "Add :ApplicationProperties:CFBundleIdentifier string $("$pb" -c 'Print :CFBundleIdentifier' "$info")" "$plist"
+    "$pb" -c "Add :ApplicationProperties:CFBundleShortVersionString string $("$pb" -c 'Print :CFBundleShortVersionString' "$info")" "$plist"
+    "$pb" -c "Add :ApplicationProperties:CFBundleVersion string $XC_BUILD" "$plist"
+    "$pb" -c "Add :ApplicationProperties:Team string $DEVELOPMENT_TEAM" "$plist"
+    options=$dir/ExportOptions-mac.plist
+    export_options "$options"
+    # XC_AUTH is several words on purpose.
+    # shellcheck disable=SC2086
+    xcodebuild -exportArchive -archivePath "$archive" -exportOptionsPlist "$options" \
+        -exportPath "$dir/export-mac" ${XC_AUTH:-} -allowProvisioningUpdates
+    echo "Mac build $XC_BUILD: $EXPORT_DESTINATION done"
+fi
+
+if [ "$platform" = ios ] || [ "$platform" = both ]; then
+    archive=$dir/mergeright.xcarchive
+    options=$dir/ExportOptions-ios.plist
+    export_options "$options"
+    # shellcheck disable=SC2086
+    xcodebuild -project src-tauri/gen/apple/mergeright.xcodeproj -scheme mergeright_iOS \
+        -destination 'generic/platform=iOS' -configuration Release -archivePath "$archive" \
+        DEVELOPMENT_TEAM="$DEVELOPMENT_TEAM" CURRENT_PROJECT_VERSION="$XC_BUILD" ${XC_AUTH:-} \
+        -allowProvisioningUpdates archive
+    # shellcheck disable=SC2086
+    xcodebuild -exportArchive -archivePath "$archive" -exportOptionsPlist "$options" \
+        -exportPath "$dir/export-ios" ${XC_AUTH:-} -allowProvisioningUpdates
+    echo "iOS build $XC_BUILD: $EXPORT_DESTINATION done"
+fi
+
+# After the builds, so a failed run leaves no release behind and the next one's generated
+# notes still cover its pull requests.
+if [ "$RELEASE" = 1 ]; then
+    gh release create "build-$XC_BUILD" --target "$(git rev-parse HEAD)" \
+        --title "Build $XC_BUILD" --notes-file "$dir/notes.md" ${assets[@]+"${assets[@]}"}
+fi
