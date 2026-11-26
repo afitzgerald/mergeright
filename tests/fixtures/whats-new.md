@@ -4,7 +4,7 @@
 ### New
 * A future release.
 
-# build-1297
+# build-1297 0.1.3
 ## What's Changed
 ### New
 * See **bold text**, `code` and [the guide](https://example.test/guide) by @example in https://example.test/pull/99

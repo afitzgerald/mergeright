@@ -304,15 +304,19 @@ function mobileSettings(state, replaceLinear) {
       row(action("Acknowledgements", "acknowledgements", "", "settings-text")));
 }
 
+function releaseLabel(release) {
+  return release.version ? `Version ${release.version}` : `Build ${release.build}`;
+}
+
 function releaseNotesTitle(releases) {
-  return releases.length === 1 ? `What's New in Build ${releases[0].version}` : "What's New";
+  return releases.length === 1 ? `What's New in ${releaseLabel(releases[0])}` : "What's New";
 }
 
 function releaseNotes(releases) {
   const multiple = releases.length > 1;
   const category = multiple ? "h4" : "h3";
   return releases.map(release => `<article class="settings-release">
-    ${multiple ? `<h3>Build ${escape(release.version)}</h3>` : ""}
+    ${multiple ? `<h3>${escape(releaseLabel(release))}</h3>` : ""}
     ${release.sections.map(section => `<section>
       ${section.title ? `<${category}>${escape(section.title)}</${category}>` : ""}
       <ul>${section.items.map(item => `<li>${inlineMarkdownWithoutLinks(item)}</li>`).join("")}</ul>

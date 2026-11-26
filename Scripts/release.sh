@@ -94,11 +94,9 @@ if [ "$platform" = windows-ubuntu ]; then
     exit 0
 fi
 dir=${RUNNER_TEMP:-$(mktemp -d)}
-tag="build-$XC_BUILD"
-title="Build $XC_BUILD"
-if [[ $platform = brew || $platform = desktop ]]; then
-    # Remote tags also cover releases whose cask update still needs a retry.
-    mac_version=$(git ls-remote --tags --refs origin 'refs/tags/mac-v*' | python3 -c '
+# Every build type ships one version: the newest mac-v tag's, one patch up. Remote tags also
+# cover releases whose cask update still needs a retry.
+mac_version=$(git ls-remote --tags --refs origin 'refs/tags/mac-v*' | python3 -c '
 import json, re, sys
 versions = [tuple(map(int, json.load(open("src-tauri/tauri.conf.json"))["version"].split(".")))]
 for line in sys.stdin:
@@ -107,9 +105,11 @@ for line in sys.stdin:
         versions.append(tuple(map(int, match.groups())))
 major, minor, patch = max(versions)
 print(f"{major}.{minor}.{patch + 1}")')
+tag="build-$XC_BUILD"
+title="MergeRight $mac_version (build $XC_BUILD)"
+echo "Building $title"
+if [[ $platform = brew || $platform = desktop ]]; then
     tag="mac-v$mac_version"
-    title="MergeRight $mac_version (build $XC_BUILD)"
-    echo "Building $title"
     if [ "$platform" = desktop ]; then
         mkdir -p "$output_root"
         desktop_dir=$(mktemp -d "$output_root/MergeRight-$mac_version.XXXXXX")
@@ -121,7 +121,7 @@ fi
 if [ "$RELEASE" = 1 ]; then
     placeholder=$(cat WhatsNew.md)
     trap 'printf "%s\n" "$placeholder" > WhatsNew.md' EXIT
-    "$tools_dir/release_notes.sh" "$tag" "$dir"
+    "$tools_dir/release_notes.sh" "$tag" "$dir" "$mac_version"
     cp "$dir/WhatsNew.md" WhatsNew.md
     cat WhatsNew.md
 fi
@@ -138,14 +138,10 @@ export_options() {
 # build's notes, because without them What's New silently shows nothing. Leaves it unsigned
 # and prints its path.
 mac_app() {
-    if [[ $platform = brew || $platform = desktop ]]; then
-        cargo tauri build --bundles app --no-sign --config "{\"version\":\"$mac_version\"}" >&2
-    else
-        cargo tauri build --bundles app --no-sign >&2
-    fi
+    cargo tauri build --bundles app --no-sign --config "{\"version\":\"$mac_version\"}" >&2
     local app="${CARGO_TARGET_DIR:-src-tauri/target}/release/bundle/macos/MergeRight.app"
     /usr/libexec/PlistBuddy -c "Set :CFBundleVersion $XC_BUILD" "$app/Contents/Info.plist"
-    if [ "$RELEASE" = 1 ] && ! rg -q "^# build-$XC_BUILD\$" "$app/Contents/Resources/WhatsNew.md"; then
+    if [ "$RELEASE" = 1 ] && ! rg -q "^# build-$XC_BUILD( |\$)" "$app/Contents/Resources/WhatsNew.md"; then
         echo "MergeRight.app does not carry the notes for build-$XC_BUILD" >&2
         exit 1
     fi
@@ -231,7 +227,7 @@ if [ "$platform" = ios ] || [ "$platform" = both ]; then
     # shellcheck disable=SC2086
     xcodebuild -project src-tauri/gen/apple/mergeright.xcodeproj -scheme mergeright_iOS \
         -destination 'generic/platform=iOS' -configuration Release -archivePath "$archive" \
-        DEVELOPMENT_TEAM="$DEVELOPMENT_TEAM" CURRENT_PROJECT_VERSION="$XC_BUILD" ${XC_AUTH:-} \
+        DEVELOPMENT_TEAM="$DEVELOPMENT_TEAM" CURRENT_PROJECT_VERSION="$XC_BUILD" MARKETING_VERSION="$mac_version" ${XC_AUTH:-} \
         -allowProvisioningUpdates archive
     # shellcheck disable=SC2086
     xcodebuild -exportArchive -archivePath "$archive" -exportOptionsPlist "$options" \
