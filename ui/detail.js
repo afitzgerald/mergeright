@@ -309,6 +309,7 @@ function patchView(file, threads, split, wrap, highlightsSyntax, hideWhitespace,
 export function createDetail({ element, engine, onClose, onUpdate, onSelect, rowFor }) {
   let selected;
   let summary;
+  let loadedSummary;
   let data;
   let error;
   let loading = false;
@@ -455,20 +456,19 @@ export function createDetail({ element, engine, onClose, onUpdate, onSelect, row
       const changedBase = row?.baseRef && current?.baseRef && row.baseRef !== current.baseRef;
       if (!id) return;
       if (!changedHead && !changedBase) {
-        const changedTicket = row && row.ticketUrl !== summary?.ticketUrl;
-        const changedBucket = mobile && row?.bucket && row.bucket !== summary?.bucket;
-        if (!mobile && data && typeof row?.conflicted === "boolean" && row.conflicted !== current?.conflicted) {
+        const changedTicket = row && row.ticketUrl !== loadedSummary?.ticketUrl;
+        const changedBucket = mobile && row?.bucket && row.bucket !== loadedSummary?.bucket;
+        const changedConflict = typeof row?.conflicted === "boolean" && row.conflicted !== current?.conflicted;
+        if (changedConflict) {
+          if (!row.conflicted && message === finalMergeBlock(source())) message = "";
           summary = row;
-          if (tab === "files") {
-            selectCheckIndicators();
-            refreshMacFileIndicators();
-          }
+          syncInboxConflict();
         }
         if ((changedTicket || changedBucket) && data && !busy && !loading &&
             !element.querySelector("form :focus, dialog[open]")) {
           summary = row;
           await load();
-        }
+        } else if (changedConflict) renderStatusUpdate();
         return;
       }
       if (mobile && data && !route) {
@@ -547,6 +547,7 @@ export function createDetail({ element, engine, onClose, onUpdate, onSelect, row
     const firstLoad = !data;
     data = next;
     mergeSelectedChecks();
+    syncInboxConflict();
     settings = {...next.preferences, ...diffPreferences, ...readingPreferences};
     applyReadingPreferences();
     if (firstLoad) {
@@ -604,25 +605,35 @@ export function createDetail({ element, engine, onClose, onUpdate, onSelect, row
   function applyChecks(update, row) {
     if (!update || update.id !== selected || update.revision <= (selectedChecks?.update.revision ?? 0)) return;
     selectedChecks = { update, row };
-    if (mergeSelectedChecks()) {
-      // Let the next normal render paint the new rollup while the reader is editing.
-      // Replacing a focused WebKit form would interrupt its keyboard and text selection.
-      if (element.querySelector("form :focus, dialog[open]") && !(mergeVisible && finalMergeBlock(source()))) {
-        if (!mobile && tab === "files") {
-          selectCheckIndicators();
-          refreshMacFileIndicators();
-        }
-        return;
+    if (mergeSelectedChecks()) renderStatusUpdate();
+  }
+
+  function syncInboxConflict() {
+    if (!data?.pr || typeof summary?.conflicted !== "boolean") return;
+    if (summary.conflicted === data.pr.conflicted && summary.conflicted === data.ranked?.conflicted) return;
+    data.ranked = summary;
+    data.pr = { ...data.pr, conflicted: summary.conflicted, mergeStatus: summary.mergeStatus };
+  }
+
+  function renderStatusUpdate() {
+    // Replacing a focused WebKit form would interrupt its keyboard and text selection.
+    if (element.querySelector(contextInteraction) && !(mergeVisible && finalMergeBlock(source()))) {
+      contextRenderPending = true;
+      if (!mobile && data && tab === "files") {
+        selectCheckIndicators();
+        refreshMacFileIndicators();
       }
-      const scroll = scrollPosition();
-      render();
-      restoreScroll(scroll);
+      return;
     }
+    const scroll = scrollPosition();
+    render();
+    restoreScroll(scroll);
   }
 
   async function load(route = data ? undefined : retryRoute, preserveTicketEditor) {
     const generation = ++request;
     const id = selected;
+    loadedSummary = summary;
     let scroll = route?.followRevision ? 0 : scrollPosition();
     clearTimeout(loadTimer);
     loading = true;
@@ -1666,7 +1677,7 @@ export function createDetail({ element, engine, onClose, onUpdate, onSelect, row
       failureRevision = revision;
       toggledFailures.clear();
     }
-    fileIndicators.select({...pr, conflicted: includeBase && (summary?.conflicted ?? pr.conflicted)},
+    fileIndicators.select({...pr, conflicted: includeBase && pr.conflicted},
       checks.filter(check => failingCheck.test(checkState(check))), data.checkRevision ?? 0);
   }
 
@@ -3017,7 +3028,7 @@ ${escape(text)}</pre>` : "";
         if (source().mergeStatus?.computing) {
           const result = await engine("checkMergeability", {id});
           if (selected !== id || source().updatedSha !== pr.updatedSha || source().baseRef !== pr.baseRef) return;
-          data.pr = { ...data.pr, mergeStatus: result };
+          if (source().mergeStatus?.computing) data.pr = { ...data.pr, mergeStatus: result };
         }
         const current = source();
         if (finalMergeBlock(current) || current.mergeStatus?.computing) {
