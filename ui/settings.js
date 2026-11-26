@@ -121,8 +121,10 @@ function budgetMarkup(limit, desktop) {
     return desktop ? '<span class="settings-small">No rate-limit data yet</span>' : "";
   }
   const { fraction, reset } = budget;
-  if (!desktop) return fraction < 0.25
-    ? `<span class="settings-budget-warning${fraction < 0.1 ? " settings-destructive" : ""}">API ${Math.floor(fraction * 100)}% left</span>` : "";
+  if (!desktop) {
+    const tone = fraction < 0.1 ? " settings-budget-warning settings-destructive" : fraction < 0.25 ? " settings-budget-warning" : "";
+    return `<span class="settings-small${tone}">API ${Math.floor(fraction * 100)}% left</span>`;
+  }
   const label = `${limit.remaining} of ${limit.limit} API requests left`;
   return `<span class="settings-budget${fraction < 0.15 ? " is-low" : ""}">
     <meter aria-label="${escape(label)}" min="0" max="${limit.limit}" value="${limit.remaining}"></meter>
