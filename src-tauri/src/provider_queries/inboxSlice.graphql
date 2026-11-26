@@ -1,7 +1,8 @@
-query InboxSlice($query: String!) {
+query InboxSlice($query: String!, $after: String) {
   viewer { login }
   rateLimit { limit remaining resetAt cost }
-  search(type: ISSUE, first: 50, query: $query) {
+  search(type: ISSUE, first: 50, after: $after, query: $query) {
+    pageInfo { hasNextPage endCursor }
     issueCount
     nodes {
       ... on PullRequest {
