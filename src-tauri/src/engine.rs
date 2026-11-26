@@ -189,6 +189,27 @@ impl FetchStatus {
         Self { rate_limit: Some(budget), ..Self::default() }
     }
 
+    fn update_limits(
+        &mut self,
+        retry_at: Option<i64>,
+        budget: Option<github::RateLimit>,
+        epoch: i64,
+    ) {
+        // A check poll and an inbox refresh can already be in flight for the same account.
+        self.retry_at = self.retry_at.filter(|retry| *retry > epoch).max(retry_at);
+        if let Some(budget) = budget {
+            let current_reset = self
+                .rate_limit
+                .filter(|current| current.is_exhausted(epoch))
+                .map(|current| current.reset_at);
+            if current_reset
+                .is_none_or(|reset| budget.is_exhausted(epoch) && budget.reset_at >= reset)
+            {
+                self.rate_limit = Some(budget);
+            }
+        }
+    }
+
     fn paused(&self, epoch: i64) -> bool {
         self.retry_at.is_some_and(|retry| retry > epoch)
             || self
@@ -382,9 +403,7 @@ impl Engine {
         let Some(token) = storage::secret(&request.account.id) else {
             return;
         };
-        let Ok(checks) = github::fetch_checks(&request.account, &token, &request.pr).await else {
-            return;
-        };
+        let checks = github::fetch_checks(&request.account, &token, &request.pr).await;
         let Some((widget, notices, refresh)) = self.finish_check_request(request, checks).await
         else {
             return;
@@ -438,14 +457,29 @@ impl Engine {
     async fn finish_check_request(
         &self,
         request: CheckRequest,
-        checks: github::Checks,
+        result: Result<github::Checks, github::ProviderFailure>,
     ) -> Option<(Value, Vec<Value>, bool)> {
         let mut state = self.0.state.lock().await;
+        if !state.has_account(&request.account, request.account_epoch) {
+            return None;
+        }
+        let checks = match result {
+            Ok(checks) => checks,
+            Err(error) => {
+                if error.retry_at.is_some() {
+                    state
+                        .fetches
+                        .entry(request.account.id)
+                        .or_default()
+                        .update_limits(error.retry_at, error.rate_limit, now());
+                }
+                return None;
+            }
+        };
         if state.syncing
             || state.sync_epoch != request.sync_epoch
             || state.selection_epoch != request.selection_epoch
             || state.selected.as_deref() != Some(&request.pr.id)
-            || !state.has_account(&request.account, request.account_epoch)
         {
             return None;
         }
@@ -633,6 +667,7 @@ impl Engine {
             candidate
                 .pull_requests
                 .retain(|pr| enabled_ids.contains(&pr.account_id));
+            let mut failed_accounts = HashSet::new();
             let mut recent_labels = std::mem::take(&mut state.labels_changed_during_sync);
             for (account, account_epoch, result) in results {
                 if !state.has_account(&account, account_epoch) {
@@ -655,8 +690,7 @@ impl Engine {
                         let status = state.fetches.entry(account.id.clone()).or_default();
                         status.omitted = inbox.omitted;
                         status.followed_omitted = inbox.followed_omitted;
-                        status.rate_limit = inbox.rate_limit.or(status.rate_limit);
-                        status.retry_at = None;
+                        status.update_limits(None, inbox.rate_limit, epoch);
                         let previous: HashMap<_, _> = candidate
                             .pull_requests
                             .iter()
@@ -694,8 +728,10 @@ impl Engine {
                     Err(error) => {
                         only_offline_errors &= error.offline;
                         let status = state.fetches.entry(account.id.clone()).or_default();
-                        status.retry_at = error.retry_at;
-                        status.rate_limit = error.rate_limit.or(status.rate_limit);
+                        status.update_limits(error.retry_at, error.rate_limit, epoch);
+                        if error.retry_at.is_none() && !status.paused(epoch) {
+                            failed_accounts.insert(account.id.clone());
+                        }
                         errors.push(format!("{}: {}", account.login, error.message));
                     }
                 }
@@ -717,8 +753,7 @@ impl Engine {
                 };
             }
             if synced {
-                let complete = errors.is_empty() && !paused;
-                if complete
+                if failed_accounts.is_empty()
                     || candidate
                         .pull_requests
                         .iter()
@@ -726,11 +761,11 @@ impl Engine {
                 {
                     candidate
                         .pull_requests
-                        .retain(|pr| synced_accounts.contains(&pr.account_id));
+                        .retain(|pr| !failed_accounts.contains(&pr.account_id));
                     drop_redundant_follows(&mut candidate.pull_requests);
                     candidate.synced_at = Some(epoch);
-                    for (id, status) in &mut state.fetches {
-                        if !synced_accounts.contains(id) {
+                    for id in &failed_accounts {
+                        if let Some(status) = state.fetches.get_mut(id) {
                             status.omitted = 0;
                             status.followed_omitted = 0;
                         }
@@ -3475,7 +3510,7 @@ mod tests {
         {
             let mut state = engine.0.state.lock().await;
             state.stored.accounts.push(second.clone());
-            state.stored.pull_requests.push(cached);
+            state.stored.pull_requests.push(cached.clone());
         }
         let budget = github::RateLimit {
             limit: 5000,
@@ -3557,7 +3592,7 @@ mod tests {
             .await
             .is_err());
         assert!(engine.0.state.lock().await.offline);
-        let retry_at = now() + 30;
+        let retry_at = now() + 300;
         let throttled = github::ProviderFailure {
             message: "Throttled".into(),
             offline: false,
@@ -3567,12 +3602,25 @@ mod tests {
         assert!(engine
             .finish_refresh(vec![
                 (first.clone(), 0, Err(throttled)),
-                (second, 0, offline()),
+                (second.clone(), 0, Ok(inbox(vec![cached.clone()]))),
             ])
             .await
             .is_err());
+        {
+            let state = engine.0.state.lock().await;
+            assert_eq!(state.stored.pull_requests, [pr.clone(), cached]);
+            assert!(!state.fetches[&second.id].paused(now()));
+        }
+        // The next poll skips the throttled account. The other inbox is now empty.
+        engine
+            .finish_refresh(vec![(second, 0, Ok(inbox(vec![])))])
+            .await
+            .unwrap();
         let state = engine.0.state.lock().await;
+        assert_eq!(engine.0.storage.load().unwrap().pull_requests, [pr.clone()]);
         assert_eq!(state.stored.pull_requests, [pr]);
+        assert_eq!(state.fetches[&first.id].omitted, 7);
+        assert_eq!(state.fetches[&first.id].followed_omitted, 3);
         assert!(!state.offline);
         assert_eq!(state.fetches[&first.id].rate_limit, Some(budget));
         assert!(state.fetches[&first.id].paused(retry_at - 1));
@@ -4357,7 +4405,7 @@ mod tests {
             }];
         }
         let (_, notice, refresh) = engine
-            .finish_check_request(request, completed_checks())
+            .finish_check_request(request, Ok(completed_checks()))
             .await
             .unwrap();
         assert!(refresh);
@@ -4382,6 +4430,30 @@ mod tests {
             detail["checkRevision"],
             snapshot["selectedChecks"]["revision"]
         );
+    }
+
+    #[tokio::test]
+    async fn overlapping_check_and_inbox_polls_keep_the_longer_cooldown() {
+        let fixture = OfflineFixture::new();
+        let engine = &fixture.engine;
+        invoke(engine, "select", fixture.payload()).await;
+        let check = engine.begin_check_request().await.unwrap();
+        let retry_at = now() + 300;
+        let throttle = |deadline| github::ProviderFailure {
+            retry_at: Some(deadline),
+            ..github::ProviderFailure::from("Throttled".to_owned())
+        };
+        engine
+            .finish_check_request(check, Err(throttle(retry_at)))
+            .await;
+        assert!(engine.begin_check_request().await.is_none());
+        engine
+            .finish_refresh(vec![(fixture.account.clone(), 0, Err(throttle(now() + 60)))])
+            .await
+            .unwrap_err();
+        let state = engine.0.state.lock().await;
+        assert_eq!(state.fetches[&fixture.account.id].retry_at, Some(retry_at));
+        assert_eq!(state.stored.pull_requests, [fixture.pr.clone()]);
     }
 
     #[tokio::test]
@@ -4411,7 +4483,7 @@ mod tests {
             }
             assert!(
                 engine
-                    .finish_check_request(request, completed_checks())
+                    .finish_check_request(request, Ok(completed_checks()))
                     .await
                     .is_none(),
                 "{boundary}"
@@ -4434,14 +4506,14 @@ mod tests {
             head_matches: false,
             ..completed_checks()
         };
-        assert!(engine.finish_check_request(request, newer).await.is_none());
+        assert!(engine.finish_check_request(request, Ok(newer)).await.is_none());
         let request = engine.begin_check_request().await.unwrap();
         let closed = github::Checks {
             state: Some("merged".into()),
             head_matches: false,
             ..completed_checks()
         };
-        let (_, _, refresh) = engine.finish_check_request(request, closed).await.unwrap();
+        let (_, _, refresh) = engine.finish_check_request(request, Ok(closed)).await.unwrap();
         assert!(refresh);
         let snapshot = invoke(engine, "snapshot", json!({})).await;
         assert_eq!(snapshot["selectedChecks"]["state"], "merged");
