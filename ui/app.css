@@ -112,7 +112,7 @@ body.focus-mode:not(.mobile) { --toolbar-offset: 0px; --list-edge: 0px; }
   background: linear-gradient(to right, var(--panel) var(--list-edge), var(--surface) var(--list-edge));
 }
 /* Leave room for the native window controls in the macOS toolbar. */
-.mac .app-toolbar { padding-left: calc(var(--sidebar-width) + 8px); }
+.mac .app-toolbar { flex-basis: 45px; padding-left: calc(var(--sidebar-width) + 8px); }
 .mac.compact .app-toolbar, .mac.focus-mode .app-toolbar { padding-left: 96px; }
 .toolbar-title {
   margin: 0; font-size: 15px; font-weight: 650; color: var(--muted);
@@ -351,6 +351,19 @@ body.focus-mode:not(.mobile) { --toolbar-offset: 0px; --list-edge: 0px; }
   background: linear-gradient(to right, var(--surface) var(--list-edge), var(--detail) var(--list-edge));
 }
 .desktop .toolbar-center { width: clamp(220px, 28vw, 352px); }
+@media (max-width: 1080px) {
+  .mac .toolbar-actions { flex: none; }
+  .mac .toolbar-center {
+    position: static; transform: none; flex: 1 1 220px;
+    width: auto; max-width: clamp(220px, 28vw, 352px); margin-inline: auto;
+  }
+}
+@media (max-width: 990px) {
+  .mac:not(.compact) .toolbar-title { display: none; }
+}
+@media (max-width: 830px) {
+  .mac .toolbar-title { display: none; }
+}
 .desktop :is(.toolbar-center, .toolbar-actions, .layout-picker) {
   border-color: color-mix(in srgb, var(--text) 6%, transparent);
   background: var(--mac-toolbar-fill);
@@ -403,6 +416,43 @@ body.focus-mode:not(.mobile) { --toolbar-offset: 0px; --list-edge: 0px; }
 .desktop .rows > .placeholder { padding-top: 34px; }
 .desktop.compact .sidebar-group + .sidebar-group { margin-top: 15px; }
 .desktop.compact #accounts-group { margin-top: 19px; }
+.desktop.compact:not(.shelf-open) .sidebar .glyph { font-size: 22px; }
+
+.mac.compact {
+  --strip-surface: light-dark(var(--surface), #1f2123);
+  --strip-header: light-dark(var(--surface), #202428);
+  --strip-inbox-header: light-dark(var(--surface), #27292b);
+  --strip-divider: light-dark(var(--line), #353739);
+  --strip-selection: light-dark(var(--tool-fill), #343638);
+  --strip-badge: light-dark(#666, #565859);
+  --strip-review-badge: light-dark(var(--accent), #0091ff);
+  --mac-inbox-section-divider: light-dark(color-mix(in srgb, var(--text) 13%, var(--surface)), #37393d);
+}
+.mac.compact:not(.focus-mode) .app-toolbar {
+  background: linear-gradient(to right, var(--strip-header) var(--sidebar-width),
+    var(--strip-inbox-header) var(--sidebar-width) var(--list-edge), var(--detail) var(--list-edge));
+}
+.mac.compact .sidebar { background: var(--strip-surface); border-right-color: var(--strip-divider); }
+.mac.compact .sidebar::before { background: var(--strip-header); }
+.mac.compact .inbox-group:first-child .group-title { background: var(--strip-inbox-header); }
+.mac.compact:not(.shelf-open) .sidebar .nav-button { justify-content: center; padding-inline: 0; }
+.mac.compact:not(.shelf-open) .sidebar-content { padding-inline-end: 10px; }
+.mac.compact:not(.shelf-open) #buckets .glyph { width: 26px; height: 26px; }
+.mac.compact:not(.shelf-open) :is([data-bucket="needsMyReview"], [data-bucket="watching"]) .glyph { font-size: 26px; }
+.mac.compact:not(.shelf-open) [data-bucket="following"] .glyph { font-size: 24px; }
+.mac.compact:not(.shelf-open) .sidebar .nav-button:is(:hover, [aria-current="page"], [aria-pressed="true"]) {
+  background: var(--strip-selection);
+}
+.mac.compact:not(.shelf-open) .compact-count:not(:empty) {
+  right: -4px;
+  min-width: 15px;
+  text-align: center;
+  background: var(--strip-badge);
+}
+.mac.compact:not(.shelf-open) [aria-current="page"] .compact-count:not(:empty) {
+  background: light-dark(#666, #666869);
+}
+.mac.compact:not(.shelf-open) .review-count .compact-count:not(:empty) { background: var(--strip-review-badge); }
 
 @media (prefers-color-scheme: dark) {
   .desktop {
@@ -722,7 +772,6 @@ body.focus-mode:not(.mobile) { --toolbar-offset: 0px; --list-edge: 0px; }
   background: light-dark(#34c759, #30d158); color: #fff;
 }
 .mobile .swipe-actions button[data-row-action="muteRepo"] { background: #515155; }
-.desktop.compact:not(.shelf-open) .sidebar .glyph { font-size: 22px; }
 /* The bordered Clear button in the desktop filter banner. */
 body:not(.mobile) .filter-notice { align-items: center; padding-block: 6px; }
 body:not(.mobile) .filter-notice button { padding: 2px 10px; border: 1px solid var(--line, #ffffff1f); border-radius: 6px; background: #ffffff1a; color: var(--text, inherit); }

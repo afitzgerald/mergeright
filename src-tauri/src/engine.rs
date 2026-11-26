@@ -643,6 +643,15 @@ impl Engine {
                     Ok(inbox) => {
                         synced = true;
                         synced_accounts.insert(account.id.clone());
+                        if let Some(avatar_url) = inbox.avatar_url {
+                            if let Some(saved) = candidate
+                                .accounts
+                                .iter_mut()
+                                .find(|saved| saved.id == account.id)
+                            {
+                                saved.avatar_url = avatar_url;
+                            }
+                        }
                         let status = state.fetches.entry(account.id.clone()).or_default();
                         status.omitted = inbox.omitted;
                         status.followed_omitted = inbox.followed_omitted;
@@ -3474,8 +3483,10 @@ mod tests {
             cost: 1,
             reset_at: now() + 90,
         };
+        let avatar_url = "https://avatars.example.test/account.png";
         let inbox = |rows| github::Inbox {
             pull_requests: rows,
+            avatar_url: Some(avatar_url.into()),
             omitted: 7,
             followed_omitted: 3,
             rate_limit: Some(budget),
@@ -3495,6 +3506,11 @@ mod tests {
             .await
             .is_err());
         assert_eq!(engine.0.state.lock().await.stored.pull_requests.len(), 2);
+        let reopened = Engine::new(None, &fixture.root, false);
+        assert_eq!(
+            reopened.settings().await["accounts"][0]["avatarUrl"],
+            avatar_url
+        );
 
         let pr = PullRequest {
             title: "Fresh".into(),
@@ -4515,6 +4531,7 @@ mod tests {
                 0,
                 Ok(github::Inbox {
                     pull_requests: vec![pushed.clone(), other.clone()],
+                    avatar_url: None,
                     omitted: 0,
                     followed_omitted: 0,
                     rate_limit: None,
@@ -5035,6 +5052,7 @@ mod tests {
                 epoch,
                 Ok(github::Inbox {
                     pull_requests: vec![prs[index].clone()],
+                    avatar_url: None,
                     omitted: 0,
                     followed_omitted: 0,
                     rate_limit: None,
@@ -5230,6 +5248,7 @@ mod tests {
                 0,
                 Ok(github::Inbox {
                     pull_requests: prs.into(),
+                    avatar_url: None,
                     omitted: 0,
                     followed_omitted: 0,
                     rate_limit: None,

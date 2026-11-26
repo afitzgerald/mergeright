@@ -2,6 +2,33 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { createSettings } from "../ui/settings.js";
 
+test("iPhone Settings replaces the account monogram when sync finds its avatar", async () => {
+  globalThis.document = { addEventListener() {} };
+  globalThis.window = { addEventListener() {} };
+  globalThis.CSS = { escape: value => value };
+  const account = { id: "account", host: "https://github.com", login: "example", avatarUrl: "" };
+  const avatar = {};
+  const body = {
+    querySelector: selector => selector === '[data-settings-account="account"] .settings-avatar' ? avatar : null,
+  };
+  const elements = new Map([
+    [".settings-body", body], [".settings-header", {}], [".settings-message", {}],
+  ]);
+  const dialog = {
+    open: false,
+    show() { this.open = true; },
+    querySelector: selector => elements.get(selector),
+    addEventListener() {},
+  };
+  const engine = async action => action === "settings" ? { accounts: [account], preferences: {} } : undefined;
+  const settings = createSettings({ dialog, engine, desktop: false, onUpdate: async () => {} });
+  await settings.open();
+  assert.match(body.innerHTML, /<span class="settings-avatar" aria-hidden="true">E<\/span>/);
+  const avatarUrl = "https://avatars.example.test/account.png";
+  settings.observeAccounts(1, undefined, [{ ...account, avatarUrl }]);
+  assert.equal(avatar.outerHTML, `<img class="settings-avatar" alt="" src="${avatarUrl}">`);
+});
+
 for (const desktop of [true, false]) {
   test((desktop ? "Mac" : "iPhone") + " toggles the serialized CI notification preference", async () => {
     globalThis.document = { addEventListener() {} };

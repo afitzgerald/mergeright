@@ -123,30 +123,51 @@ function request(key) {
   pending.add(key);
 }
 
-// A symbol drawn once at 64px and shrunk by CSS goes soft at 9-16px, and thin at regular weight.
+// A symbol drawn once at 64px and shrunk by CSS goes soft at smaller sizes.
 // A symbol should match its point size and the surrounding font's weight. Each icon on screen
 // is measured, tagged with its device-pixel size and weight, and gets a bitmap drawn at exactly that.
-function sharpen() {
+function sharpen(sidebarChanged) {
   const ratio = window.devicePixelRatio || 1;
-  for (const element of document.querySelectorAll(`.ui-icon[data-${platform}-symbol]:not([data-symbol-size])`)) {
+  const nativeIcon = `.ui-icon[data-${platform}-symbol]`;
+  const unsized = `${nativeIcon}:not([data-symbol-size])`;
+  const selector = sidebarChanged ? `${unsized}, .sidebar ${nativeIcon}` : unsized;
+  for (const element of document.querySelectorAll(selector)) {
     const { width, height } = element.getBoundingClientRect();
     const side = Math.round(Math.max(width, height) * ratio);
     if (!side || side > 256) continue;
+    // WebKit resamples the mask. Extra pixels keep the sidebar symbols sharp.
+    const pixels = platform === "mac" && element.closest(".sidebar .glyph") ? Math.min(256, side * 2) : side;
     const weight = Math.min(900, Math.max(100, Math.round(parseFloat(getComputedStyle(element).fontWeight) / 100) * 100 || 400));
-    const size = `${side}@${weight}`;
+    const size = `${pixels}@${weight}`;
+    if (element.dataset.symbolSize === size) continue;
     element.dataset.symbolSize = size;
     request(`${element.getAttribute(`data-${platform}-symbol`)}@${size}`);
   }
 }
 
 if (platform && typeof MutationObserver === "function") {
+  const macSidebar = platform === "mac" && document.querySelector(".sidebar");
   let queued = false;
+  let wasCompactStrip;
   const schedule = () => {
     if (queued) return;
     queued = true;
-    requestAnimationFrame(() => { queued = false; sharpen(); });
+    const update = () => {
+      queued = false;
+      // Opening the shelf changes symbol sizes without replacing its rows.
+      const compactStrip = document.body.matches(".compact:not(.shelf-open)");
+      sharpen(macSidebar && wasCompactStrip !== compactStrip);
+      wasCompactStrip = compactStrip;
+    };
+    // The snapshot command can render a hidden window, where WebKit pauses animation frames.
+    if (macSidebar && document.hidden) setTimeout(update, 0);
+    else requestAnimationFrame(update);
   };
-  new MutationObserver(schedule).observe(document.documentElement, { childList: true, subtree: true });
+  const observer = new MutationObserver(schedule);
+  observer.observe(document.documentElement, { childList: true, subtree: true });
+  if (macSidebar) {
+    observer.observe(document.body, { attributes: true, attributeFilter: ["class"] });
+  }
   addEventListener("resize", () => {
     for (const element of document.querySelectorAll("[data-symbol-size]")) delete element.dataset.symbolSize;
     schedule();
