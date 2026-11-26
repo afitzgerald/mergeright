@@ -5,7 +5,7 @@ use std::{
 };
 
 use chrono::DateTime;
-use futures_util::{stream, StreamExt};
+use futures_util::{stream, StreamExt, TryStreamExt};
 use reqwest::{
     header::{self, HeaderMap, HeaderValue},
     Client, Method, RequestBuilder, Response, StatusCode,
@@ -123,6 +123,17 @@ impl From<String> for ProviderFailure {
     }
 }
 
+// Optional inbox data can be missing, but a throttle must reach the account scheduler.
+fn optional_inbox_data<T>(
+    result: Result<T, ProviderFailure>,
+) -> Result<Option<T>, ProviderFailure> {
+    match result {
+        Ok(value) => Ok(Some(value)),
+        Err(error) if error.retry_at.is_some() => Err(error),
+        Err(_) => Ok(None),
+    }
+}
+
 struct JsonReply {
     status: StatusCode,
     headers: HeaderMap,
@@ -149,22 +160,7 @@ impl JsonReply {
             .filter(|seconds| *seconds >= 0)
     }
 
-    fn secondary_limit(&self) -> bool {
-        self.status == StatusCode::FORBIDDEN
-            && (self.retry_after().is_some()
-                || self.body.as_ref().ok().is_some_and(|body| {
-                    text(&body["message"])
-                        .to_ascii_lowercase()
-                        .contains("secondary rate limit")
-                }))
-    }
-
     fn read_retry_delay(&self) -> Option<Duration> {
-        if self.secondary_limit() {
-            return Some(Duration::from_secs(
-                self.retry_after().unwrap_or(60).min(120) as u64,
-            ));
-        }
         let incomplete = self
             .body
             .as_ref()
@@ -183,38 +179,60 @@ impl JsonReply {
     }
 
     fn throttled(&self, epoch: i64) -> Option<ProviderFailure> {
-        let secondary = self.secondary_limit();
-        let primary = self.status == StatusCode::TOO_MANY_REQUESTS
-            || self.status == StatusCode::FORBIDDEN
-                && self.header("x-ratelimit-remaining") == Some("0")
-            || self.errors().any(|error| error["type"] == "RATE_LIMITED");
-        if !secondary && !primary {
+        let graphql_error = self.status == StatusCode::OK && self.errors().next().is_some();
+        if !graphql_error
+            && !matches!(
+                self.status,
+                StatusCode::FORBIDDEN | StatusCode::TOO_MANY_REQUESTS
+            )
+        {
             return None;
         }
+        let secondary_message = |message: &Value| {
+            text(message)
+                .to_ascii_lowercase()
+                .contains("secondary rate limit")
+        };
+        let secondary_message_found = self
+            .errors()
+            .any(|error| secondary_message(&error["message"]))
+            || self
+                .body
+                .as_ref()
+                .is_ok_and(|body| secondary_message(&body["message"]));
+        let retry_after = self.retry_after();
+        let remaining = self.header("x-ratelimit-remaining");
+        let rate_limited = self.errors().any(|error| error["type"] == "RATE_LIMITED");
+        let secondary = secondary_message_found || retry_after.is_some();
+        let primary = remaining == Some("0") || remaining.is_none() && rate_limited && !secondary;
+        if !(primary || secondary || rate_limited || self.status == StatusCode::TOO_MANY_REQUESTS) {
+            return None;
+        }
+
         let reset_at = self
             .header("x-ratelimit-reset")
             .and_then(|value| value.parse::<i64>().ok())
-            .filter(|reset| *reset > epoch);
-        let retry_at = if secondary {
-            epoch.saturating_add(self.retry_after().unwrap_or(60).max(1))
-        } else {
-            reset_at
-                .unwrap_or_else(|| epoch.saturating_add(self.retry_after().unwrap_or(60).max(1)))
-        };
-        let rate_limit = if primary && !secondary {
+            .filter(|reset| primary && *reset >= epoch);
+        let retry_at = retry_after
+            .map(|seconds| epoch.saturating_add(seconds.max(1)))
+            .into_iter()
+            .chain(reset_at)
+            .max()
+            .unwrap_or_else(|| epoch.saturating_add(60));
+        let rate_limit = if primary {
             self.header("x-ratelimit-limit")
                 .and_then(|value| value.parse::<u64>().ok())
                 .map(|limit| RateLimit {
                     limit,
                     remaining: 0,
                     cost: 0,
-                    reset_at: retry_at,
+                    reset_at: reset_at.unwrap_or(retry_at),
                 })
         } else {
             None
         };
         Some(ProviderFailure {
-            message: "GitHub rate limited the request. Waiting for the budget to reset.".into(),
+            message: "GitHub rate limited the request. Waiting to retry.".into(),
             retry_at: Some(retry_at),
             offline: false,
             rate_limit,
@@ -222,9 +240,6 @@ impl JsonReply {
     }
 
     fn checked(self, token: &str) -> Result<Value, ProviderFailure> {
-        if let Some(failure) = self.throttled(crate::model::now()) {
-            return Err(failure);
-        }
         if self.status == StatusCode::UNAUTHORIZED {
             return Err(
                 "GitHub rejected the credentials. Reconnect the account in Settings."
@@ -251,11 +266,18 @@ async fn json_reply(request: RequestBuilder) -> Result<JsonReply, ProviderFailur
     let status = response.status();
     let headers = response.headers().clone();
     let body = response_json(response).await;
-    Ok(JsonReply {
+    let reply = JsonReply {
         status,
         headers,
         body,
-    })
+    };
+    // The scheduler uses whole seconds. Round up so a relative delay cannot end early.
+    let received = chrono::Utc::now();
+    let epoch = received.timestamp() + i64::from(received.timestamp_subsec_nanos() != 0);
+    if let Some(error) = reply.throttled(epoch) {
+        return Err(error);
+    }
+    Ok(reply)
 }
 
 async fn json_request(request: RequestBuilder, read: bool) -> Result<JsonReply, ProviderFailure> {
@@ -438,22 +460,20 @@ impl<'a> GitHub<'a> {
         mut url: Url,
         max_pages: usize,
         max_rows: usize,
-    ) -> Result<Vec<Value>, String> {
+    ) -> Result<Vec<Value>, ProviderFailure> {
         let mut rows = Vec::new();
         let mut visited = HashSet::new();
         url.query_pairs_mut().append_pair("per_page", "100");
         for _ in 0..max_pages {
             if !visited.insert(url.clone()) {
-                return Err("GitHub repeated a pagination link".into());
+                return Err("GitHub repeated a pagination link".to_owned().into());
             }
-            let reply = json_request(self.request(Method::GET, url.clone())?, true)
-                .await
-                .map_err(|error| error.message)?;
+            let reply = json_request(self.request(Method::GET, url.clone())?, true).await?;
             let next_url = reply.header("link").and_then(|link| next_page(link, &url));
-            let mut page = reply.checked(self.token).map_err(|error| error.message)?;
+            let mut page = reply.checked(self.token)?;
             rows.append(
                 page.as_array_mut()
-                    .ok_or("GitHub returned an invalid list")?,
+                    .ok_or_else(|| "GitHub returned an invalid list".to_owned())?,
             );
             if rows.len() >= max_rows {
                 rows.truncate(max_rows);
@@ -472,15 +492,15 @@ impl<'a> GitHub<'a> {
         owner: &str,
         repo: &str,
         number: &str,
-    ) -> Result<Vec<RestLabel>, String> {
+    ) -> Result<Vec<RestLabel>, ProviderFailure> {
         self.labels(self.endpoint(&["repos", owner, repo, "issues", number, "labels"])?)
             .await
     }
 
-    async fn labels(&self, url: Url) -> Result<Vec<RestLabel>, String> {
+    async fn labels(&self, url: Url) -> Result<Vec<RestLabel>, ProviderFailure> {
         let labels = self.pages(url, usize::MAX, usize::MAX).await?;
         serde_json::from_value(Value::Array(labels))
-            .map_err(|_| "GitHub returned invalid labels".into())
+            .map_err(|_| "GitHub returned invalid labels".to_owned().into())
     }
 
     async fn label_choices(
@@ -492,7 +512,8 @@ impl<'a> GitHub<'a> {
         let (available, applied) = tokio::try_join!(
             self.labels(self.endpoint(&["repos", owner, repo, "labels"])?),
             self.applied_labels(owner, repo, number)
-        )?;
+        )
+        .map_err(|error| error.message)?;
         Ok(merge_label_choices(available, applied))
     }
 
@@ -780,10 +801,11 @@ async fn paginate_requested<F, Fut>(
     budget: &mut Option<RateLimit>,
     refresh: InboxRefresh,
     mut fetch: F,
+    mut accept_rows: impl FnMut(Vec<PullRequest>),
 ) -> Result<(), ProviderFailure>
 where
     F: FnMut(String) -> Fut,
-    Fut: std::future::Future<Output = Result<Value, ProviderFailure>>,
+    Fut: std::future::Future<Output = Result<(Value, Vec<PullRequest>), ProviderFailure>>,
 {
     let extra_requests = match refresh {
         InboxRefresh::Foreground => 3,
@@ -815,12 +837,13 @@ where
         if !available.allows_inbox_page(page.cost, crate::model::now()) {
             break;
         }
-        let next = fetch(cursor.to_owned()).await.map_err(|mut failure| {
+        let (next, rows) = fetch(cursor.to_owned()).await.map_err(|mut failure| {
             failure.message = format!("Could not load more review requests. {}", failure.message);
             failure
         })?;
         *budget = rate_budget(budget.iter().copied().chain(page_rate(&next)));
         pages.push(next);
+        accept_rows(rows);
     }
     Ok(())
 }
@@ -948,20 +971,20 @@ impl GitHub<'_> {
         Ok(data)
     }
 
-    async fn viewer_teams(&self, account: &Account) -> Value {
+    async fn viewer_teams(&self, account: &Account) -> Result<Value, ProviderFailure> {
         let key = (self.rest.to_string(), account.id.clone());
         let previous = TEAMS.lock().ok().and_then(|cache| cache.get(&key).cloned());
         if let Some((expires, teams)) = &previous {
             if Instant::now() < *expires {
-                return teams.clone();
+                return Ok(teams.clone());
             }
         }
         let result = self
-            .graphql(query!("teams"), json!({ "login": account.login }))
+            .graphql_request(query!("teams"), json!({ "login": account.login }))
             .await;
-        let (teams, ttl) = match result {
-            Ok(teams) => (teams, 3_600),
-            Err(_) => (previous.map(|(_, teams)| teams).unwrap_or_default(), 120),
+        let (teams, ttl) = match optional_inbox_data(result)? {
+            Some(teams) => (teams, 3_600),
+            None => (previous.map(|(_, teams)| teams).unwrap_or_default(), 120),
         };
         if let Ok(mut cache) = TEAMS.lock() {
             cache.insert(
@@ -969,23 +992,22 @@ impl GitHub<'_> {
                 (Instant::now() + Duration::from_secs(ttl), teams.clone()),
             );
         }
-        teams
+        Ok(teams)
     }
 
     // Some GitHub plans and Enterprise hosts do not expose rulesets. Rate limiting
     // is an unknown answer, so it cannot remove a bypass confirmation.
-    async fn rule_resource(&self, segments: &[&str]) -> Option<Value> {
-        let url = self.endpoint(segments).ok()?;
-        let reply = json_request(self.request(Method::GET, url).ok()?, true)
-            .await
-            .ok()?;
-        if reply.throttled(crate::model::now()).is_some() {
-            return None;
+    async fn rule_resource(&self, segments: &[&str]) -> Result<Option<Value>, ProviderFailure> {
+        let result = async {
+            let request = self.request(Method::GET, self.endpoint(segments)?)?;
+            let reply = json_request(request, true).await?;
+            if matches!(reply.status, StatusCode::NOT_FOUND | StatusCode::FORBIDDEN) {
+                return Ok(Value::Null);
+            }
+            reply.checked(self.token)
         }
-        if matches!(reply.status, StatusCode::NOT_FOUND | StatusCode::FORBIDDEN) {
-            return Some(Value::Null);
-        }
-        reply.checked(self.token).ok()
+        .await;
+        optional_inbox_data(result)
     }
 
     async fn ruleset_bypass(
@@ -994,7 +1016,7 @@ impl GitHub<'_> {
         owner: &str,
         repo: &str,
         id: u64,
-    ) -> Option<bool> {
+    ) -> Result<Option<bool>, ProviderFailure> {
         let id = id.to_string();
         let key = (
             format!("{}:{}", self.rest, account.id),
@@ -1005,13 +1027,16 @@ impl GitHub<'_> {
         if let Ok(cache) = BYPASS.lock() {
             if let Some(&(expires, allowed)) = cache.get(&key) {
                 if Instant::now() < expires {
-                    return Some(allowed);
+                    return Ok(Some(allowed));
                 }
             }
         }
-        let rule = self
+        let Some(rule) = self
             .rule_resource(&["repos", owner, repo, "rulesets", &id])
-            .await?;
+            .await?
+        else {
+            return Ok(None);
+        };
         let allowed = matches!(
             rule["current_user_can_bypass"].as_str(),
             Some("always" | "pull_requests_only" | "exempt")
@@ -1021,7 +1046,7 @@ impl GitHub<'_> {
             cache.retain(|_, (expires, _)| *expires > now);
             cache.insert(key, (now + Duration::from_secs(3600), allowed));
         }
-        Some(allowed)
+        Ok(Some(allowed))
     }
 
     async fn branch_rules(
@@ -1030,7 +1055,7 @@ impl GitHub<'_> {
         owner: &str,
         repo: &str,
         branch: &str,
-    ) -> Option<Rules> {
+    ) -> Result<Option<Rules>, ProviderFailure> {
         let key = (
             format!("{}:{}", self.rest, account.id),
             owner.to_owned(),
@@ -1040,12 +1065,12 @@ impl GitHub<'_> {
         let previous = RULES.lock().ok().and_then(|cache| cache.get(&key).cloned());
         if let Some((expires, rules)) = &previous {
             if Instant::now() < *expires {
-                return rules.clone();
+                return Ok(rules.clone());
             }
         }
         let mut path = vec!["repos", owner, repo, "rules", "branches"];
         path.extend(branch.split('/'));
-        let value = self.rule_resource(&path).await;
+        let value = self.rule_resource(&path).await?;
         let mut rules = value
             .as_ref()
             .and_then(|value| {
@@ -1107,7 +1132,7 @@ impl GitHub<'_> {
                 .collect();
             rules.viewer_can_bypass = Some(!ids.is_empty());
             for id in ids {
-                let allowed = self.ruleset_bypass(account, owner, repo, id).await;
+                let allowed = self.ruleset_bypass(account, owner, repo, id).await?;
                 if allowed != Some(true) {
                     rules.viewer_can_bypass = allowed;
                     retry = allowed.is_none();
@@ -1131,7 +1156,7 @@ impl GitHub<'_> {
                 ),
             );
         }
-        rules
+        Ok(rules)
     }
 }
 
@@ -1152,7 +1177,7 @@ pub(crate) async fn fetch_inbox(
         follow_terms.join(" ")
     );
     let fetch = |term: String| github.inbox_page(term, None);
-    let (requested, authored, involved, followed, teams) = tokio::join!(
+    let (requested, authored, involved, followed, teams) = tokio::try_join!(
         fetch(REQUESTED.to_owned()),
         fetch(AUTHORED.to_owned()),
         fetch(INVOLVED.to_owned()),
@@ -1164,25 +1189,18 @@ pub(crate) async fn fetch_inbox(
             }
         },
         github.viewer_teams(account),
-    );
-    let requested = requested?;
-    let authored = authored?;
-    let involved = involved?;
-    let followed = followed?;
+    )?;
     let orgs = nodes(&teams["viewer"]["organizations"]);
     let org_terms = orgs
         .iter()
         .filter_map(|org| org["login"].as_str())
         .map(|org| format!("org:{org}"))
         .collect::<Vec<_>>();
-    let (team_slice, team_throttle) = if org_terms.is_empty() {
-        (Value::Null, None)
+    let team_slice = if org_terms.is_empty() {
+        Value::Null
     } else {
-        match fetch(format!("is:open is:pr draft:false archived:false -author:@me -reviewed-by:@me -review:approved sort:updated-desc {}", org_terms.join(" "))).await {
-            Ok(slice) => (slice, None),
-            Err(error) if error.retry_at.is_some() => (Value::Null, Some(error)),
-            Err(_) => (Value::Null, None),
-        }
+        let query = format!("is:open is:pr draft:false archived:false -author:@me -reviewed-by:@me -review:approved sort:updated-desc {}", org_terms.join(" "));
+        optional_inbox_data(fetch(query).await)?.unwrap_or_default()
     };
     let team_members: HashMap<u64, HashSet<String>> = orgs
         .iter()
@@ -1202,75 +1220,46 @@ pub(crate) async fn fetch_inbox(
             .into_iter()
             .filter_map(page_rate),
     );
+    let viewer = requested["viewer"]["login"]
+        .as_str()
+        .unwrap_or(&account.login)
+        .to_owned();
+    let mut review_ids: HashSet<String> = nodes(&requested["search"])
+        .iter()
+        .filter_map(|node| node["id"].as_str())
+        .map(str::to_owned)
+        .collect();
     let mut requested = vec![requested];
-    let page_failure = match team_throttle {
-        Some(error) => Some(error),
-        None => paginate_requested(&mut requested, &mut budget, refresh, |cursor| {
-            github.inbox_page(REQUESTED.to_owned(), Some(cursor))
+    let candidates = inbox_candidates([
+        (&requested[0], true, false, false),
+        (&authored, false, false, false),
+        (&involved, false, false, false),
+        (&followed, false, true, false),
+        (&team_slice, false, false, true),
+    ]);
+    let initial = load_inbox_rows(&github, account, &viewer, &team_members, candidates).await?;
+    let (mut result, other): (Vec<_>, Vec<_>) = initial
+        .into_iter()
+        .partition(|pr| review_ids.contains(&pr.node_id));
+
+    // Finish each page before requesting the next one. A throttle stops all provider
+    // requests while completed rows remain available for this refresh.
+    let fetch_page = |cursor| load_review_page(&github, account, &viewer, &team_members, cursor);
+    let page_failure =
+        paginate_requested(&mut requested, &mut budget, refresh, fetch_page, |rows| {
+            for pr in rows {
+                if review_ids.insert(pr.node_id.clone()) {
+                    result.push(pr);
+                }
+            }
         })
         .await
-        .err(),
-    };
-    let viewer = requested[0]["viewer"]["login"]
-        .as_str()
-        .unwrap_or(&account.login);
-    let candidates = inbox_candidates(&requested, &authored, &involved, &followed, &team_slice);
-    let branch_key = |node: &'_ Value| {
-        [
-            text(&node["repository"]["owner"]["login"]).to_owned(),
-            text(&node["repository"]["name"]).to_owned(),
-            text(&node["baseRefName"]).to_owned(),
-        ]
-    };
-    let mut seen_branches = HashSet::new();
-    let branches = candidates
-        .iter()
-        .filter(|(node, _, followed, _)| {
-            text(&node["author"]["login"]).eq_ignore_ascii_case(viewer)
-                || (!*followed && !flag(&node["isDraft"]))
-        })
-        .map(|(node, _, _, _)| branch_key(node))
-        .filter(|key| seen_branches.insert(key.clone()))
-        .collect::<Vec<_>>();
-    let github_ref = &github;
-    let rules = stream::iter(branches)
-        .map(|key| async move {
-            let [owner, repo, branch] = &key;
-            let rule = github_ref.branch_rules(account, owner, repo, branch).await;
-            (key, rule)
-        })
-        .buffer_unordered(6)
-        .collect::<HashMap<_, _>>()
-        .await;
-    let mut result = Vec::with_capacity(candidates.len());
-    for (node, requested, followed, team_only) in candidates {
-        let matched_rule = rules.get(&branch_key(node)).and_then(Option::as_ref);
-        let mut pr = map_pull_request(
-            node,
-            account,
-            viewer,
-            requested,
-            followed,
-            matched_rule,
-            &team_members,
-        );
-        if team_only && !pr.requested {
-            continue;
-        }
-        if has_more_nodes(&node["labels"], pr.labels.len()) {
-            let (owner, repo) = repository(&pr)?;
-            let number = pr.number.to_string();
-            let labels = github.applied_labels(owner, repo, &number).await?;
-            pr.labels = labels
-                .into_iter()
-                .map(|label| Label {
-                    name: label.name,
-                    color: label.color,
-                })
-                .collect();
-        }
-        result.push(pr);
-    }
+        .err();
+    result.extend(
+        other
+            .into_iter()
+            .filter(|pr| !review_ids.contains(&pr.node_id)),
+    );
     let avatar_url = requested[0]["viewer"]["login"]
         .as_str()
         .filter(|login| login.eq_ignore_ascii_case(&account.login))
@@ -1289,24 +1278,93 @@ pub(crate) async fn fetch_inbox(
     })
 }
 
+async fn load_review_page(
+    github: &GitHub<'_>,
+    account: &Account,
+    viewer: &str,
+    team_members: &HashMap<u64, HashSet<String>>,
+    cursor: String,
+) -> Result<(Value, Vec<PullRequest>), ProviderFailure> {
+    let page = github
+        .inbox_page(REQUESTED.to_owned(), Some(cursor))
+        .await?;
+    let candidates = inbox_candidates([(&page, true, false, false)]);
+    let rows = load_inbox_rows(github, account, viewer, team_members, candidates).await?;
+    Ok((page, rows))
+}
+
+async fn load_inbox_rows(
+    github: &GitHub<'_>,
+    account: &Account,
+    viewer: &str,
+    team_members: &HashMap<u64, HashSet<String>>,
+    candidates: Vec<(&Value, bool, bool, bool)>,
+) -> Result<Vec<PullRequest>, ProviderFailure> {
+    let branch_key = |node: &'_ Value| {
+        [
+            text(&node["repository"]["owner"]["login"]).to_owned(),
+            text(&node["repository"]["name"]).to_owned(),
+            text(&node["baseRefName"]).to_owned(),
+        ]
+    };
+    let mut seen_branches = HashSet::new();
+    let branches = candidates
+        .iter()
+        .filter(|(node, _, followed, _)| {
+            text(&node["author"]["login"]).eq_ignore_ascii_case(viewer)
+                || (!*followed && !flag(&node["isDraft"]))
+        })
+        .map(|(node, _, _, _)| branch_key(node))
+        .filter(|key| seen_branches.insert(key.clone()))
+        .collect::<Vec<_>>();
+    let rules = stream::iter(branches)
+        .map(|key| async move {
+            let [owner, repo, branch] = &key;
+            github
+                .branch_rules(account, owner, repo, branch)
+                .await
+                .map(|rule| (key, rule))
+        })
+        .buffer_unordered(6)
+        .try_collect::<HashMap<_, _>>()
+        .await?;
+    let mut result = Vec::with_capacity(candidates.len());
+    for (node, requested, followed, team_only) in candidates {
+        let matched_rule = rules.get(&branch_key(node)).and_then(Option::as_ref);
+        let mut pr = map_pull_request(
+            node,
+            account,
+            viewer,
+            requested,
+            followed,
+            matched_rule,
+            team_members,
+        );
+        if team_only && !pr.requested {
+            continue;
+        }
+        if has_more_nodes(&node["labels"], pr.labels.len()) {
+            let (owner, repo) = repository(&pr)?;
+            let number = pr.number.to_string();
+            let labels = github.applied_labels(owner, repo, &number).await?;
+            pr.labels = labels
+                .into_iter()
+                .map(|label| Label {
+                    name: label.name,
+                    color: label.color,
+                })
+                .collect();
+        }
+        result.push(pr);
+    }
+    Ok(result)
+}
+
 fn inbox_candidates<'a>(
-    requested: &'a [Value],
-    authored: &'a Value,
-    involved: &'a Value,
-    followed: &'a Value,
-    team_slice: &'a Value,
+    slices: impl IntoIterator<Item = (&'a Value, bool, bool, bool)>,
 ) -> Vec<(&'a Value, bool, bool, bool)> {
     let mut seen = HashSet::new();
     let mut candidates = Vec::new();
-    let slices = requested
-        .iter()
-        .map(|page| (page, true, false, false))
-        .chain([
-            (authored, false, false, false),
-            (involved, false, false, false),
-            (followed, false, true, false),
-            (team_slice, false, false, true),
-        ]);
     for (slice, requested, followed, team_only) in slices {
         for node in nodes(&slice["search"]) {
             let id = text(&node["id"]);
@@ -1854,11 +1912,11 @@ fn selected_checks(response: &Value, pr: &PullRequest, host: &str) -> Result<Che
     Ok(checks)
 }
 
-pub async fn fetch_checks(
+pub(crate) async fn fetch_checks(
     account: &Account,
     token: &str,
     pr: &PullRequest,
-) -> Result<Checks, String> {
+) -> Result<Checks, ProviderFailure> {
     let github = GitHub::new(&account.host, token)?;
     github.checks_for(pr, &account.host).await
 }
@@ -1895,7 +1953,8 @@ pub async fn files(account: &Account, token: &str, pr: &PullRequest) -> Result<V
             usize::MAX,
             FILE_CAP,
         )
-        .await?;
+        .await
+        .map_err(|error| error.message)?;
     verify().await?;
     Ok(files.iter().map(file).collect())
 }
@@ -1930,7 +1989,7 @@ pub async fn detail(account: &Account, token: &str, pr: &PullRequest) -> Result<
                     .collect()
             }
             Err(error) => {
-                errors.insert("labels".into(), json!(error));
+                errors.insert("labels".into(), json!(error.message));
             }
         }
     }
@@ -2004,11 +2063,11 @@ fn merge_methods(repository: &Value) -> Vec<&'static str> {
 }
 
 impl GitHub<'_> {
-    async fn checks_for(&self, pr: &PullRequest, host: &str) -> Result<Checks, String> {
+    async fn checks_for(&self, pr: &PullRequest, host: &str) -> Result<Checks, ProviderFailure> {
         let response = self
-            .graphql(query!("checks"), json!({ "id": pr.node_id }))
+            .graphql_request(query!("checks"), json!({ "id": pr.node_id }))
             .await?;
-        selected_checks(&response, pr, host)
+        selected_checks(&response, pr, host).map_err(Into::into)
     }
 
     async fn merge_preflight(
@@ -2899,7 +2958,7 @@ mod tests {
     }
 
     #[test]
-    fn rate_limits_preserve_the_reset_and_classic_scopes_cover_private_repos() {
+    fn throttles_respect_retry_after_and_the_primary_reset() {
         let mut primary = JsonReply {
             status: StatusCode::FORBIDDEN,
             headers: HeaderMap::new(),
@@ -2927,10 +2986,74 @@ mod tests {
         secondary
             .headers
             .insert("retry-after", HeaderValue::from_static("300"));
-        assert_eq!(secondary.read_retry_delay(), Some(Duration::from_secs(120)));
+        assert_eq!(secondary.read_retry_delay(), None);
         let failure = secondary.throttled(100).unwrap();
         assert_eq!(failure.retry_at, Some(400));
         assert_eq!(failure.rate_limit, None);
+        primary
+            .headers
+            .insert("retry-after", HeaderValue::from_static("300"));
+        let failure = primary.throttled(100).unwrap();
+        assert_eq!(failure.retry_at, Some(400));
+        assert_eq!(failure.rate_limit.unwrap().reset_at, 200);
+
+        primary.status = StatusCode::OK;
+        primary.body = Ok(json!({"errors":[{"message":"API rate limit exceeded"}]}));
+        primary
+            .headers
+            .insert("retry-after", HeaderValue::from_static("5"));
+        let failure = primary.throttled(100).unwrap();
+        assert_eq!(failure.retry_at, Some(200));
+        assert_eq!(failure.rate_limit.unwrap().remaining, 0);
+
+        secondary.status = StatusCode::TOO_MANY_REQUESTS;
+        secondary
+            .headers
+            .insert("x-ratelimit-limit", HeaderValue::from_static("5000"));
+        let failure = secondary.throttled(100).unwrap();
+        assert_eq!(failure.retry_at, Some(400));
+        assert_eq!(failure.rate_limit, None);
+    }
+
+    #[test]
+    fn graphql_secondary_errors_preserve_primary_budget_and_ignore_successful_data() {
+        let mut reply = JsonReply {
+            status: StatusCode::OK,
+            headers: HeaderMap::new(),
+            body: Ok(json!({"data":{"partial":true},"errors":[
+                {"message":"Something went wrong while executing your query"},
+                {"message":"You have exceeded a SECONDARY RATE LIMIT."}
+            ]})),
+        };
+        reply
+            .headers
+            .insert("x-ratelimit-limit", HeaderValue::from_static("5000"));
+        reply
+            .headers
+            .insert("x-ratelimit-remaining", HeaderValue::from_static("4000"));
+        reply
+            .headers
+            .insert("x-ratelimit-reset", HeaderValue::from_static("900"));
+        let failure = reply.throttled(100).unwrap();
+        assert_eq!(failure.retry_at, Some(160));
+        assert_eq!(failure.rate_limit, None);
+
+        reply.body.as_mut().unwrap()["errors"][1]["type"] = json!("RATE_LIMITED");
+        reply.headers.remove("x-ratelimit-remaining");
+        assert!(reply.throttled(100).unwrap().rate_limit.is_none());
+        reply
+            .headers
+            .insert("retry-after", HeaderValue::from_static("300"));
+        let failure = reply.throttled(100).unwrap();
+        assert_eq!(failure.retry_at, Some(400));
+        assert_eq!(failure.rate_limit, None);
+
+        reply.body = Ok(json!({"data":{"title":"secondary rate limit"}}));
+        assert!(reply.throttled(100).is_none());
+    }
+
+    #[test]
+    fn classic_scopes_cover_private_repos() {
         assert_eq!(missing_classic_scopes(None), Vec::<&str>::new());
         assert_eq!(missing_classic_scopes(Some(" ")), Vec::<&str>::new());
         assert_eq!(
@@ -3069,7 +3192,7 @@ mod tests {
                 (502, "", "bad gateway".to_owned()),
                 (
                     429,
-                    "X-RateLimit-Limit: 5000\r\nRetry-After: 5\r\n",
+                    "X-RateLimit-Limit: 5000\r\nX-RateLimit-Remaining: 0\r\nRetry-After: 5\r\n",
                     r#"{"message":"rate limited"}"#.to_owned(),
                 ),
                 (
@@ -3164,6 +3287,11 @@ mod tests {
                 ),
                 ok(
                     json!({"addPullRequestReview":{"pullRequestReview":{"id":"changes-with-lines","state":"CHANGES_REQUESTED"}}}),
+                ),
+                (
+                    200,
+                    "X-RateLimit-Limit: 5000\r\nX-RateLimit-Remaining: 4800\r\nRetry-After: 300\r\n",
+                    r#"{"errors":[{"message":"Something went wrong while executing your query"},{"type":"RATE_LIMITED","message":"You have exceeded a secondary rate limit."}]}"#.to_owned(),
                 ),
             ];
             let mut requests = Vec::new();
@@ -3341,7 +3469,21 @@ mod tests {
                 review_id
             );
         }
+        let before_request = chrono::Utc::now();
+        let failure = tokio::time::timeout(
+            Duration::from_secs(3),
+            github.viewer_teams(&Account::default()),
+        )
+        .await
+        .expect("the account scheduler owns the cooldown")
+        .unwrap_err();
+        let retry_at = DateTime::from_timestamp(failure.retry_at.unwrap(), 0).unwrap();
+        assert!(retry_at >= before_request + Duration::from_secs(300));
+        assert!(retry_at < chrono::Utc::now() + Duration::from_secs(301));
+        assert_eq!(failure.rate_limit, None);
         let requests = server.join().unwrap();
+        let (teams, requests) = requests.split_last().unwrap();
+        assert_eq!(teams.1["query"], query!("teams"));
         assert_eq!(requests[0], requests[1]);
         assert_eq!(
             requests
@@ -3860,8 +4002,9 @@ mod tests {
                 let mut last = inbox_page_fixture(51, 2, 52, None);
                 last["search"]["pageInfo"]["endCursor"] = json!("end");
                 last["rateLimit"]["remaining"] = json!(795);
-                std::future::ready(Ok(last))
+                std::future::ready(Ok((last, vec![])))
             },
+            |_| {},
         )
         .await
         .unwrap();
@@ -3877,9 +4020,12 @@ mod tests {
             ..Default::default()
         };
         let mut prs = Vec::new();
-        for (node, requested, followed, _) in
-            inbox_candidates(&pages, &Value::Null, &involved, &Value::Null, &Value::Null)
-        {
+        for (node, requested, followed, _) in inbox_candidates(
+            pages
+                .iter()
+                .map(|page| (page, true, false, false))
+                .chain([(&involved, false, false, false)]),
+        ) {
             prs.push(map_pull_request(
                 node,
                 &account,
@@ -3916,12 +4062,21 @@ mod tests {
             let mut pages = vec![inbox_page_fixture(0, 50, 300, Some("50"))];
             let mut budget = page_rate(&pages[0]);
             let mut calls = 0;
-            paginate_requested(&mut pages, &mut budget, refresh, |cursor| {
-                calls += 1;
-                assert_eq!(cursor, (50 * calls).to_string());
-                let next = (50 * (calls + 1)).to_string();
-                std::future::ready(Ok(inbox_page_fixture(50 * calls, 50, 300, Some(&next))))
-            })
+            paginate_requested(
+                &mut pages,
+                &mut budget,
+                refresh,
+                |cursor| {
+                    calls += 1;
+                    assert_eq!(cursor, (50 * calls).to_string());
+                    let next = (50 * (calls + 1)).to_string();
+                    std::future::ready(Ok((
+                        inbox_page_fixture(50 * calls, 50, 300, Some(&next)),
+                        vec![],
+                    )))
+                },
+                |_| {},
+            )
             .await
             .unwrap();
             assert_eq!(calls, extra);
@@ -3942,6 +4097,7 @@ mod tests {
             &mut available,
             InboxRefresh::Foreground,
             |_| async { panic!("the shared balance is too low") },
+            |_| {},
         )
         .await
         .unwrap();
@@ -3950,12 +4106,18 @@ mod tests {
         budget.remaining = 152;
         available = Some(budget);
         let mut calls = 0;
-        paginate_requested(&mut pages, &mut available, InboxRefresh::Foreground, |_| {
-            calls += 1;
-            let mut next = inbox_page_fixture(3, 2, 10, Some("next"));
-            next["rateLimit"]["remaining"] = json!(150);
-            std::future::ready(Ok(next))
-        })
+        paginate_requested(
+            &mut pages,
+            &mut available,
+            InboxRefresh::Foreground,
+            |_| {
+                calls += 1;
+                let mut next = inbox_page_fixture(3, 2, 10, Some("next"));
+                next["rateLimit"]["remaining"] = json!(150);
+                std::future::ready(Ok((next, vec![])))
+            },
+            |_| {},
+        )
         .await
         .unwrap();
         assert_eq!(calls, 1);
@@ -3983,8 +4145,9 @@ mod tests {
                         next["search"]["pageInfo"]["endCursor"] = stalled.clone();
                     }
                     cursors.push(cursor);
-                    std::future::ready(Ok(next))
+                    std::future::ready(Ok((next, vec![])))
                 },
+                |_| {},
             )
             .await
             .unwrap();
@@ -3998,13 +4161,20 @@ mod tests {
         let mut pages = vec![inbox_page_fixture(1, 50, 122, Some("A"))];
         let mut budget = page_rate(&pages[0]);
         let mut cursors = Vec::new();
+        let mut accepted = Vec::new();
         let failure = paginate_requested(
             &mut pages,
             &mut budget,
             InboxRefresh::Foreground,
             |cursor| {
                 let result = match cursor.as_str() {
-                    "A" => Ok(inbox_page_fixture(51, 50, 122, Some("B"))),
+                    "A" => Ok((
+                        inbox_page_fixture(51, 50, 122, Some("B")),
+                        vec![PullRequest {
+                            number: 51,
+                            ..Default::default()
+                        }],
+                    )),
                     "B" => Err(ProviderFailure {
                         message: "throttled".into(),
                         offline: false,
@@ -4016,11 +4186,14 @@ mod tests {
                 cursors.push(cursor);
                 std::future::ready(result)
             },
+            |rows| accepted.extend(rows),
         )
         .await
         .unwrap_err();
         assert_eq!(cursors, ["A", "B"]);
         assert_eq!(pages.len(), 2);
+        assert_eq!(accepted.len(), 1);
+        assert_eq!(accepted[0].number, 51);
         assert_eq!(omitted(&pages), 22);
         assert_eq!(failure.retry_at, Some(123));
     }
