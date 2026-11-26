@@ -1195,7 +1195,14 @@ impl Engine {
         let counts = triage::BUCKETS
             .iter()
             .map(|(id, title)| {
-                let all = rows.iter().filter(|row| row.bucket == *id);
+                // Keep rows from the tab's main bucket ahead of merged buckets within a section.
+                let all = rows
+                    .iter()
+                    .filter(|row| row.bucket == *id && (!phone || row.phone_tab() == *id))
+                    .chain(
+                        rows.iter()
+                            .filter(|row| phone && row.bucket != *id && row.phone_tab() == *id),
+                    );
                 let counted = |row: &&triage::Rank<'_>| *id != "needsMyReview" || row.waiting_on_viewer();
                 let total = all.clone().filter(counted).count();
                 let scoped = all.filter(|row| triage::owner_admits(row.pr, scope));
@@ -1263,6 +1270,7 @@ impl Engine {
             {
                 summary["ticketExpected"] = json!(true);
             }
+            summary["phoneTab"] = json!(row.phone_tab());
             summary
         });
         let selected_checks = next_selection.as_ref().unwrap_or(&state.selected)
@@ -5213,6 +5221,70 @@ mod tests {
             .flat_map(|section| section["rows"].as_array().unwrap())
             .map(|row| row["id"].as_str().unwrap().to_owned())
             .collect()
+    }
+
+    #[tokio::test]
+    async fn phone_tabs_split_drafts_by_author_with_matching_counts_and_link_destinations() {
+        let engine = fixture();
+        {
+            let mut state = engine.0.state.lock().await;
+            state.stored.accounts = vec![Account {
+                login: "ada".into(),
+                enabled: true,
+                ..Default::default()
+            }];
+            state.stored.pull_requests = [
+                ("mine", "example", "Ada", "Matching draft", false),
+                ("other-org", "outside", "Ada", "Matching draft", false),
+                ("filtered-out", "example", "Ada", "Different draft", false),
+                ("other-author", "example", "Grace", "Matching draft", true),
+            ]
+            .into_iter()
+            .map(|(id, owner, author, title, requested)| PullRequest {
+                id: id.into(),
+                owner: owner.into(),
+                author: author.into(),
+                title: title.into(),
+                requested,
+                rerequested: requested,
+                draft: true,
+                state: "open".into(),
+                ..Default::default()
+            })
+            .collect();
+        }
+
+        let phone = json!({"phone": true, "scope": "only:example", "query": "matching"});
+        let snapshot = invoke(&engine, "snapshot", phone.clone()).await;
+        assert_eq!(bucket_ids(&snapshot, "mine"), ["mine"]);
+        assert_eq!(bucket_ids(&snapshot, "watching"), ["other-author"]);
+        assert!(bucket_ids(&snapshot, "drafts").is_empty());
+        assert!(bucket_ids(&snapshot, "needsMyReview").is_empty());
+        let counts = snapshot["buckets"].as_array().unwrap();
+        for (tab, total, scoped_total) in [("mine", 3, 2), ("watching", 1, 1)] {
+            let count = counts.iter().find(|count| count["id"] == tab).unwrap();
+            assert_eq!(count["total"], total);
+            assert_eq!(count["scopedTotal"], scoped_total);
+            assert_eq!(count["shown"], 1);
+        }
+
+        for (id, tab) in [("mine", "mine"), ("other-author", "watching")] {
+            invoke(
+                &engine,
+                "deepLink",
+                json!({"url": format!("mergeright://pr/{id}")}),
+            )
+            .await;
+            let linked = invoke(&engine, "snapshot", phone.clone()).await;
+            assert_eq!(linked["openPR"], id);
+            assert_eq!(linked["selectedRow"]["phoneTab"], tab);
+        }
+
+        let desktop = invoke(&engine, "snapshot", json!({})).await;
+        assert_eq!(bucket_ids(&desktop, "drafts").len(), 4);
+        assert!(bucket_ids(&desktop, "mine").is_empty());
+        assert!(bucket_ids(&desktop, "watching").is_empty());
+        assert_eq!(desktop["selectedBucket"], "drafts");
     }
 
     #[tokio::test]

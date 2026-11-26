@@ -52,10 +52,6 @@ const tabs = [
   ["watching", "Watching", "binoculars.fill"],
   ["settings", "Settings", "gearshape.fill"],
 ];
-const subgroups = {
-  mine: ["mine", "drafts"],
-  watching: ["watching", "following"],
-};
 let bucket = "needsMyReview";
 let ownerScope = "all";
 let current;
@@ -172,7 +168,7 @@ async function refreshView() {
       current = snapshot;
       if (linked) {
         currentDeepLink = snapshot.openSerial;
-        const linkedBucket = snapshot.selectedBucket;
+        const linkedBucket = desktop ? snapshot.selectedBucket : snapshot.selectedRow?.phoneTab;
         if (linkedBucket && linkedBucket !== bucket) changeInboxBucket(linkedBucket);
         if (snapshot.openPRScopeMismatch) ownerScope = "all";
         await engine("ackLink", { serial: snapshot.openSerial });
@@ -181,7 +177,7 @@ async function refreshView() {
         if (bucket !== snapshot.selectedBucket) changeInboxBucket(snapshot.selectedBucket);
       }
       if (!desktop) {
-        const tab = mobileTab(bucket);
+        const tab = bucket;
         if (linked || phonePush?.id !== snapshot.selected || phonePush?.tab !== tab) {
           const resumedNotice = !linked && pendingPhoneRoute?.id === snapshot.selected && pendingPhoneRoute?.moveAnnounced;
           phonePush = snapshot.selected ? { id: snapshot.selected, tab, announced: Boolean(resumedNotice) } : undefined;
@@ -216,28 +212,12 @@ function findRow(id) {
     .find((item) => item.id === id);
 }
 
-function mobileTab(id) {
-  return id === "drafts" ? "mine" : id === "following" ? "watching" : id;
-}
-
 function visibleSections(snapshot = current) {
-  const sections = snapshot?.sections ?? {};
-  const groups = desktop ? [bucket] : subgroups[mobileTab(bucket)] ?? [bucket];
-  if (groups.length === 1) return sections[groups[0]] ?? [];
-  const combined = new Map();
-  for (const group of groups) {
-    for (const section of sections[group] ?? []) {
-      const existing = combined.get(section.id);
-      if (existing) existing.rows.push(...section.rows);
-      else combined.set(section.id, { ...section, rows: [...section.rows] });
-    }
-  }
-  const order = (id) => id === "urgent" ? -1 : Number(id);
-  return [...combined.values()].sort((a, b) => order(a.id) - order(b.id));
+  return snapshot?.sections[bucket] ?? [];
 }
 
 async function reconcileInboxSelection(snapshot) {
-  if (selectInFlight || !desktop && phonePush?.tab !== mobileTab(bucket)) return false;
+  if (selectInFlight || !desktop && phonePush?.tab !== bucket) return false;
   const id = desktop ? current?.selected : phonePush?.id;
   if (!id || snapshot.selected && snapshot.selected !== id) return false;
   const recentWrite = snapshot.recentWrites?.includes(id);
@@ -260,7 +240,7 @@ async function reconcileInboxSelection(snapshot) {
   if (change?.action === "left") announcePhoneMove("That pull request left your inbox", snapshot.toast);
   if (change?.action === "moved") {
     phonePush.announced = true;
-    const destination = mobileTab(snapshot.selectedRow?.bucket ?? snapshot.selectedBucket);
+    const destination = snapshot.selectedRow?.phoneTab;
     const name = tabs.find(([tab]) => tab === destination)?.[1];
     if (name) announcePhoneMove(`This pull request moved to ${name}`, snapshot.toast);
   }
@@ -283,7 +263,7 @@ function numberBadge(group) {
 
 function renderPhoneTabs() {
   if (!current) return;
-  const activeTab = settingsView.tabIsVisible() ? "settings" : mobileTab(bucket);
+  const activeTab = settingsView.tabIsVisible() ? "settings" : bucket;
   const tabsElement = $("bottom-tabs");
   const focused = document.activeElement;
   const focusedIndex = [...tabsElement.children].indexOf(focused);
@@ -301,8 +281,7 @@ function renderPhoneTabs() {
 }
 
 function render() {
-  const activeTab = mobileTab(bucket);
-  const group = current.buckets.find((item) => item.id === (desktop ? bucket : activeTab));
+  const group = current.buckets.find((item) => item.id === bucket);
   $("title").textContent = group?.title ?? "Pull requests";
   const compact = desktop && current.compactSidebar;
   document.body.classList.toggle("compact", compact);
@@ -356,10 +335,7 @@ function render() {
   renderBanners();
   const query = search.value.trim();
   if (searchClear) searchClear.hidden = !search.value;
-  const total = (desktop ? [bucket] : subgroups[activeTab] ?? [bucket]).reduce((sum, id) => {
-    const group = current.buckets.find(item => item.id === id);
-    return sum + ((desktop ? group?.total : group?.scopedTotal ?? group?.total) ?? 0);
-  }, 0);
+  const total = (desktop ? group?.total : group?.scopedTotal) ?? 0;
   $("filter-notice").hidden = !query;
   setHTML("filter-notice", query ? `<span>Filtered by “${escape(query)}”</span><span>${visibleRows().length} of ${total}</span>
     <button data-action="clearSearch">Clear</button>` : "");
@@ -406,7 +382,7 @@ rows.addEventListener("scroll", () => {
 }, { passive: true });
 
 function renderRows() {
-  if (!desktop) rows.dataset.inboxTab = mobileTab(bucket);
+  if (!desktop) rows.dataset.inboxTab = bucket;
   const sections = visibleSections();
   const notices = desktop ? "" : inboxNoticeMarkup();
   const banner = notices ? `<div class="inbox-notices" aria-live="polite">${notices}</div>` : "";
@@ -534,7 +510,7 @@ function inboxNoticeMarkup() {
   const omitted = current.omitted
     ? `About ${current.omitted} more inbox search result${current.omitted === 1 ? "" : "s"} on GitHub.`
     : "";
-  const showFollowed = desktop ? bucket === "following" : mobileTab(bucket) === "watching";
+  const showFollowed = desktop ? bucket === "following" : bucket === "watching";
   const followed = showFollowed && current.followedOmitted
     ? `About ${current.followedOmitted} more search result${current.followedOmitted === 1 ? "" : "s"} in the repositories you follow.`
     : "";
@@ -700,12 +676,10 @@ async function selectBucket(id) {
     if (focusMode) await dispatch("focusMode");
     return;
   }
-  const previous = mobileTab(bucket);
-  const next = mobileTab(id);
   let resumed;
-  if (!desktop && previous !== next) {
-    resumed = phoneRoutes.get(next);
-    phoneRoutes.delete(next);
+  if (!desktop && bucket !== id) {
+    resumed = phoneRoutes.get(id);
+    phoneRoutes.delete(id);
   }
   changeInboxBucket(id);
   window.document.body.classList.remove("focus-mode");
@@ -719,10 +693,9 @@ async function selectBucket(id) {
 }
 
 function changeInboxBucket(id) {
-  const previous = desktop ? bucket : mobileTab(bucket);
-  const next = desktop ? id : mobileTab(id);
+  const previous = bucket;
+  if (previous === id) return;
   bucket = id;
-  if (previous === next) return;
   if (!desktop) {
     const route = detailView.phoneRoute();
     if (route) phoneRoutes.set(previous, {
@@ -734,7 +707,7 @@ function changeInboxBucket(id) {
   focusMode = false;
   document.body.classList.remove("focus-mode");
   inboxScroll.set(previous, rows.scrollTop);
-  restoreScroll = next;
+  restoreScroll = id;
 }
 
 function applyScrollRestoration() {

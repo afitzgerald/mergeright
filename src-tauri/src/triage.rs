@@ -51,6 +51,14 @@ pub struct Rank<'a> {
 }
 
 impl Rank<'_> {
+    pub(crate) fn phone_tab(&self) -> &'static str {
+        match self.bucket {
+            "drafts" if self.mine => "mine",
+            "drafts" | "following" => "watching",
+            bucket => bucket,
+        }
+    }
+
     pub fn waiting_on_viewer(&self) -> bool {
         self.bucket == "needsMyReview" && self.tier < 9 && !self.pr.draft
     }
