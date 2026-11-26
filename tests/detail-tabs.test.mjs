@@ -428,6 +428,69 @@ test("selected CI repaints the existing check panel and a late detail cannot res
   assert.match(await open.click("tab", "conversation"), /Original conversation remains/);
 });
 
+for (const platform of ["desktop", "mobile"]) {
+  test(platform + " follows inbox conflicts on the same head across a late detail response", async () => {
+    const ready = {id:"pr", updatedSha:"head", baseRef:"main", state:"open", bucket:"mine",
+      tier:0, conflicted:false, phonePrimary:"merge", mergeStatus:{final:false, reasons:[]}};
+    const conflict = {...ready, tier:1, conflicted:true, phonePrimary:"whyItFailed",
+      mergeStatus:{final:true, reasons:["Conflicts to resolve"]}};
+    const detail = {pr:{id:ready.id, updatedSha:ready.updatedSha, baseRef:ready.baseRef, state:"open",
+      conflicted:false, mergeStatus:ready.mergeStatus}, ranked:ready, body:"Conversation"};
+    let finishLive;
+    let requests = 0;
+    const open = detailScreen(platform, "conversation", false, async action => {
+      if (action === "detail") {
+        requests++;
+        return new Promise(resolve => { finishLive = resolve; });
+      }
+      if (action === "settings") return {preferences:{confirmBeforeMerge:true}};
+      return null;
+    });
+    function assertConflict(html) {
+      assert.match(html, /data-tier="1"[^>]*>[^]*?Merge conflicts<\/span>/);
+      if (platform === "desktop") {
+        assert.match(html, /data-detail="mergeForm"[^>]*disabled/);
+        assert.match(html, /class="merge-reason">Conflicts to resolve/);
+      } else assert.doesNotMatch(html, /data-detail="mergeForm"/);
+    }
+    const pending = open(ready.id, ready);
+    assertConflict(await open(ready.id, conflict));
+    finishLive(detail);
+    assertConflict(await pending);
+    const cleared = await open(ready.id, ready);
+    assert.match(cleared, /data-tier="0"[^>]*>[^]*?Ready to merge<\/span>/);
+    assert.match(cleared, /data-detail="mergeForm"/);
+    assert.doesNotMatch(cleared, /data-detail="mergeForm"[^>]*disabled|Conflicts to resolve/);
+    assert.match(await open.click("mergeForm"), /data-write="merge"/);
+    const blocked = await open(ready.id, conflict);
+    assertConflict(blocked);
+    assert.doesNotMatch(blocked, /data-write="merge"/);
+    assert.doesNotMatch(await open(ready.id, ready), /Conflicts to resolve/);
+    assert.equal(requests, 1);
+  });
+}
+
+test("an inbox conflict blocks a merge while the mergeability recheck is in flight", async () => {
+  const pr = {id:"pr", updatedSha:"head", baseRef:"main", conflicted:false,
+    mergeStatus:{computing:true, reasons:["GitHub is still checking mergeability"]}};
+  let finishRecheck;
+  const writes = [];
+  const open = detailScreen("desktop", "conversation", false, async (action, payload) => {
+    if (action === "detail") return {pr, ranked:pr};
+    if (action === "settings") return {preferences:{confirmBeforeMerge:false}};
+    if (action === "checkMergeability") return new Promise(resolve => { finishRecheck = resolve; });
+    if (action === "write") writes.push(payload);
+    return null;
+  });
+  await open(pr.id, pr);
+  await open.click("mergeForm");
+  await open(pr.id, {...pr, tier:1, conflicted:true, mergeStatus:{final:true, reasons:["Conflicts to resolve"]}});
+  finishRecheck({final:false, reasons:[]});
+  await new Promise(resolve => setImmediate(resolve));
+  assert.match(open.html(), /data-detail="mergeForm"[^>]*disabled/);
+  assert.deepEqual(writes, []);
+});
+
 test("Mac Re-run links to the first failing run and falls back to the first run link", async () => {
   const fallback = "https://ci.example.test/runs/1";
   const failure = "https://ci.example.test/runs/2";
