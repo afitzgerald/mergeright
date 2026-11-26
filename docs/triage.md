@@ -234,9 +234,11 @@ Triage edits them (steppers 1 to 72 and 2 to 240). Stored values clamp to 0.5 to
 7. A stacked pull request sits directly under its base, in stack order. It sorts by the base's
    key.
 
-**Stacks** (`stacks`): open pull requests with the same account and repository, where one's base
-branch is another's head branch. The newest pull request wins a duplicate head. A fork uses the
-deepest open path. A chain of one is not a stack. The badge reads `position/length`.
+**Stacks** (`stacks`) use GitHub's stack ID and position within each account and repository.
+The badge shows the position and total size even when only part of the stack appears in the inbox.
+For pull requests without native membership, MergeRight matches each base branch to an open head
+branch. The newest pull request wins a duplicate head. A fork uses the deepest open path.
+A branch chain needs at least two pull requests.
 
 ## 7. Where it shows
 

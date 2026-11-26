@@ -1,7 +1,7 @@
-use crate::model::{now, Account, Label, Preferences, PullRequest};
+use crate::model::{now, Account, Label, MergeOutcome, Preferences, PullRequest};
 use crate::{
     attachment, demo, file_preview, github, linear, platform, rebuilt_patch,
-    storage::{self, ReviewMark, Storage, Stored},
+    storage::{self, MergeAttempt, ReviewMark, Storage, Stored},
     triage,
 };
 use futures_util::FutureExt;
@@ -258,6 +258,7 @@ impl Engine {
             stored.pull_requests = demo::pull_requests();
             stored.synced_at = Some(now());
         }
+        stored.apply_merge_requests();
         drop_redundant_follows(&mut stored.pull_requests);
         let demo_labels = if demo_mode {
             demo::label_catalog(&stored.pull_requests)
@@ -565,7 +566,7 @@ impl Engine {
             self.publish_tray().await;
             return Ok(());
         }
-        let (accounts, followed) = {
+        let (accounts, followed, attempts) = {
             let mut state = tokio::select! {
                 biased;
                 _ = refresh_expired(&mut expires) => return Err("Background refresh expired.".into()),
@@ -589,7 +590,11 @@ impl Engine {
             if state.syncing {
                 state.sync_epoch += 1;
             }
-            (accounts, state.stored.preferences.followed_repos.clone())
+            (
+                accounts,
+                state.stored.preferences.followed_repos.clone(),
+                state.stored.merge_requests.clone(),
+            )
         };
         let mut tasks = tokio::task::JoinSet::new();
         let refresh = if expires.is_some() {
@@ -599,16 +604,33 @@ impl Engine {
         };
         for (account, account_epoch) in accounts {
             let followed = followed.clone();
+            let attempts: Vec<_> = attempts
+                .iter()
+                .filter(|(_, a)| a.account_id == account.id && a.outcome.active())
+                .map(|(id, a)| (id.clone(), a.clone()))
+                .collect();
             tasks.spawn(async move {
+                let mut merge_updates = Vec::new();
                 let result = match storage::secret(&account.id) {
-                    Some(token) => github::fetch_inbox(&account, &token, &followed, refresh).await,
+                    Some(token) => {
+                        for (id, attempt) in attempts {
+                            match github::poll_merge(&account, &token, &attempt).await {
+                                Ok(Some(outcome)) if outcome != attempt.outcome => {
+                                    merge_updates.push((id, attempt, outcome));
+                                }
+                                Err(error) => return ((account, account_epoch, Err(error)), merge_updates),
+                                _ => {}
+                            }
+                        }
+                        github::fetch_inbox(&account, &token, &followed, refresh).await
+                    }
                     None => Err(
                         "Open Settings and reconnect this account to restore Keychain access."
                             .to_owned()
                             .into(),
                     ),
                 };
-                (account, account_epoch, result)
+                ((account, account_epoch, result), merge_updates)
             });
         }
         let mut results = Vec::new();
@@ -622,7 +644,15 @@ impl Engine {
                 result = tasks.join_next() => result,
             };
             let Some(result) = result else { break };
-            if let Ok(result) = result {
+            if let Ok((result, updates)) = result {
+                let mut state = self.0.state.lock().await;
+                if state.has_account(&result.0, result.1) {
+                    for (id, previous, outcome) in updates {
+                        if state.stored.merge_requests.get(&id) == Some(&previous) {
+                            apply_merge_outcome(&mut state, &id, outcome);
+                        }
+                    }
+                }
                 results.push(result);
             }
         }
@@ -724,7 +754,10 @@ impl Engine {
                                 pr.rerequested = false;
                             }
                             if let Some(old) = previous.get(pr.id.as_str()) {
-                                if !old.same_checks(&pr) || !old.same_file_revision(&pr) {
+                                if !old.same_checks(&pr)
+                                    || !old.same_file_revision(&pr)
+                                    || old.in_merge_queue != pr.in_merge_queue
+                                {
                                     state.mark_checks_changed(pr.id.clone());
                                 }
                             }
@@ -799,6 +832,12 @@ impl Engine {
                     &mut state.retried_mergeability,
                     &candidate.pull_requests,
                 );
+            candidate.merge_requests.retain(|id, attempt| {
+                attempt.outcome.active()
+                    || !synced_accounts.contains(&attempt.account_id)
+                    || candidate.pull_requests.iter().any(|pr| &pr.id == id)
+            });
+            candidate.apply_merge_requests();
             let notifications = notifications(&state.stored, &mut candidate, epoch);
             let persist_result = self.0.storage.save(&candidate);
             state.stored = candidate;
@@ -1080,6 +1119,14 @@ impl Engine {
             "attachment" => self.attachment(&payload).await,
             "bookmark" => self.toggle_bookmark(&payload).await,
             "muteRepo" | "muteAuthor" => self.mute(action, &payload).await,
+            "mergePreview" => {
+                let pr = self.pull_request(payload["id"].as_str()).await?;
+                if self.0.demo {
+                    return Ok(json!({"stack":null, "queue":false}));
+                }
+                let (account, token) = self.credentials(&pr).await?;
+                github::merge_preview(&account, &token, &pr).await
+            }
             "checkMergeability" => {
                 let mut pr = self.pull_request(payload["id"].as_str()).await?;
                 if !self.0.demo && triage::is_computing(&pr) {
@@ -1489,6 +1536,9 @@ impl Engine {
                 candidate.inbox_omissions.remove(id);
                 candidate.bookmarks.retain(|key, _| !belongs(key));
                 candidate.reviewed.retain(|key, _| !belongs(key));
+                candidate
+                    .merge_requests
+                    .retain(|_, attempt| attempt.account_id != id);
                 candidate.suppressed.retain(|key, _| !belongs(key));
                 candidate.notified.retain(|key| {
                     let pr_id = key.split_once('|').map_or(key.as_str(), |(pr_id, _)| pr_id);
@@ -1653,12 +1703,12 @@ impl Engine {
                 rank.iter()
                     .find(|entry| entry.pr.id == pr.id)
                     .map(|entry| {
-                        if entry.stack.len() < 2 {
+                        if entry.stack.len() < 2 && pr.native_stack.is_none() {
                             vec![]
                         } else {
                             entry.stack.iter().map(|pr| json!({
                         "id":pr.id,"title":pr.title,"number":pr.number,"repo":pr.repo,
-                        "headRef":pr.head_ref,"baseRef":pr.base_ref
+                        "headRef":pr.head_ref,"baseRef":pr.base_ref,"position":pr.native_stack.as_ref().map(|s| s.position)
                     })).collect::<Vec<_>>()
                         }
                     })
@@ -2548,6 +2598,9 @@ impl Engine {
             {
                 return Err("The pull request changed. Reload it before merging.".into());
             }
+            if let Some(outcome) = current.merge_request.as_ref().filter(|r| r.active()) {
+                return Ok(json!(outcome));
+            }
             if self.0.demo || !triage::is_computing(&current) {
                 triage::check_merge(&current, &payload["bypassReasons"])?;
             }
@@ -2699,6 +2752,57 @@ impl Engine {
             let mut state = self.0.state.lock().await;
             record_recent_write(&mut state, &pr.id);
         }
+        if kind == "merge" {
+            let merge = github::prepare_merge(&account, &token, &pr, &payload).await?;
+            {
+                // Save before sending so a crash or lost response cannot trigger a second submission.
+                let mut state = self.0.state.lock().await;
+                let mut candidate = state.stored.clone();
+                let affected = payload["stack"]["pulls"].as_array().map_or_else(
+                    || vec![pr.number],
+                    |pulls| {
+                        pulls
+                            .iter()
+                            .filter_map(|p| p["number"].as_u64()?.try_into().ok())
+                            .collect()
+                    },
+                );
+                let attempt = MergeAttempt {
+                    attempt_id: uuid::Uuid::new_v4().to_string(),
+                    host: account.host.clone(),
+                    account_id: pr.account_id.clone(),
+                    repo: pr.repo.clone(),
+                    number: pr.number,
+                    node_id: pr.node_id.clone(),
+                    head: pr.updated_sha.clone(),
+                    outcome: MergeOutcome::Unknown,
+                    affected,
+                };
+                if let Some(other) = candidate
+                    .merge_requests
+                    .values()
+                    .find(|other| other.overlaps(&attempt))
+                {
+                    return Err(format!(
+                        "A merge request for #{} already includes one of these pull requests.",
+                        other.number
+                    ));
+                }
+                candidate.merge_requests.insert(pr.id.clone(), attempt);
+                self.commit(&mut state, candidate)?;
+            }
+            let outcome = merge.submit().await;
+            let mut state = self.0.state.lock().await;
+            apply_merge_outcome(&mut state, &pr.id, outcome.clone());
+            self.0.storage.save(&state.stored)?;
+            self.publish_home_snapshot(&state);
+            drop(state);
+            if matches!(outcome, MergeOutcome::Merged | MergeOutcome::Enqueued | MergeOutcome::Pending { .. }) {
+                self.review_feedback(kind);
+            }
+            self.queue_refresh();
+            return Ok(json!(outcome));
+        }
         let result = github::action(&account, &token, &pr, kind, payload.clone()).await?;
         if let Some(key) = commit_key {
             if result.as_array().is_some_and(|files| !files.is_empty()) {
@@ -2744,7 +2848,7 @@ impl Engine {
         if !read {
             let mut state = self.0.state.lock().await;
             let mut candidate = state.stored.clone();
-            let removed = matches!(kind, "close" | "merge");
+            let removed = kind == "close";
             if removed {
                 candidate
                     .suppressed
@@ -3054,7 +3158,34 @@ fn inbox_detail(pr: &PullRequest) -> Value {
     })
 }
 
+fn apply_merge_outcome(state: &mut State, id: &str, outcome: MergeOutcome) {
+    let number = state
+        .stored
+        .merge_requests
+        .get(id)
+        .map(|attempt| attempt.number);
+    if outcome == MergeOutcome::Merged {
+        record_recent_write(state, id);
+        state.stored.merge_requests.remove(id);
+        state
+            .stored
+            .suppressed
+            .insert(id.into(), now() + SEARCH_INDEX_GRACE);
+        state.stored.pull_requests.retain(|pr| pr.id != id);
+    } else if let Some(request) = state.stored.merge_requests.get_mut(id) {
+        request.outcome = outcome.clone();
+    }
+    state.mark_checks_changed(id.to_string());
+    let message = match number {
+        Some(number) => format!("#{number} · {}", outcome.message()),
+        None => outcome.message(),
+    };
+    show(state, message, None);
+    reconcile(state);
+}
+
 fn reconcile(state: &mut State) {
+    state.stored.apply_merge_requests();
     state
         .details
         .retain(|_, slot| ensure_file_revision(&state.stored, &slot.revision).is_ok());
@@ -3317,9 +3448,10 @@ fn notifications(previous: &Stored, candidate: &mut Stored, epoch: i64) -> Vec<V
     let was_stacked = triage::stacks(&previous.pull_requests.iter().collect::<Vec<_>>());
     let is_stacked = triage::stacks(&candidate.pull_requests.iter().collect::<Vec<_>>());
     let stacked = |pr: &PullRequest, stacks: &HashMap<&str, Vec<&PullRequest>>| {
-        stacks
-            .get(pr.id.as_str())
-            .is_some_and(|stack| stack[0].id != pr.id)
+        pr.native_stack.as_ref().is_some_and(|s| s.position > 1)
+            || stacks
+                .get(pr.id.as_str())
+                .is_some_and(|stack| stack[0].id != pr.id)
     };
     let mut seen: HashSet<_> = candidate.notified.iter().cloned().collect();
     let mut notices = Vec::new();
@@ -6303,6 +6435,64 @@ mod tests {
         .await;
         let merged = invoke(&engine, "snapshot", json!({})).await;
         assert!(!bucket_ids(&merged, "mine").contains(&"demo:201".into()));
+    }
+
+    #[tokio::test]
+    async fn merge_tracking_survives_reload_and_only_merged_suppresses_the_row() {
+        let engine = fixture();
+        let id = "demo:201";
+        let pr = engine.pull_request(Some(id)).await.unwrap();
+        let pending = MergeOutcome::Pending {
+            uuid: uuid::Uuid::new_v4().to_string(),
+        };
+        {
+            let mut state = engine.0.state.lock().await;
+            state.stored.merge_requests.insert(
+                id.into(),
+                MergeAttempt {
+                    attempt_id: uuid::Uuid::new_v4().to_string(),
+                    host: "localhost".into(),
+                    account_id: pr.account_id,
+                    repo: pr.repo,
+                    node_id: pr.node_id,
+                    number: pr.number,
+                    head: pr.updated_sha,
+                    outcome: pending.clone(),
+                    affected: vec![pr.number],
+                },
+            );
+            state.stored = serde_json::from_value(json!(state.stored)).unwrap();
+            state.stored.apply_merge_requests();
+        }
+        for outcome in [pending, MergeOutcome::Unknown, MergeOutcome::Enqueued] {
+            {
+                let mut state = engine.0.state.lock().await;
+                apply_merge_outcome(&mut state, id, outcome.clone());
+            }
+            let result = invoke(
+                &engine,
+                "write",
+                json!({"id":id,"kind":"merge","method":"squash"}),
+            )
+            .await;
+            assert_eq!(result, json!(outcome));
+            let row = engine.pull_request(Some(id)).await.unwrap();
+            assert_eq!(triage::merge_status(&row)["final"], true);
+        }
+        let mut state = engine.0.state.lock().await;
+        apply_merge_outcome(
+            &mut state,
+            id,
+            MergeOutcome::Failed {
+                message: "Required check failed".into(),
+            },
+        );
+        assert!(state.stored.pull_requests.iter().any(|pr| pr.id == id));
+        assert!(!state.stored.suppressed.contains_key(id));
+        apply_merge_outcome(&mut state, id, MergeOutcome::Merged);
+        assert!(state.stored.suppressed.contains_key(id));
+        assert!(!state.stored.merge_requests.contains_key(id));
+        assert!(!state.stored.pull_requests.iter().any(|pr| pr.id == id));
     }
 
     #[tokio::test(start_paused = true)]

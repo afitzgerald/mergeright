@@ -8,6 +8,7 @@ query InboxSlice($query: String!, $after: String) {
       ... on PullRequest {
         id number title url isDraft state createdAt updatedAt viewerCanUpdate body
         additions deletions changedFiles mergeable reviewDecision
+        # membership
         headRefName baseRefName headRefOid
         repository { nameWithOwner isPrivate owner { login } name }
         author { login avatarUrl __typename ... on User { name } }

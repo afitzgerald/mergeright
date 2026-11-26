@@ -902,7 +902,7 @@ export function createDetail({ element, engine, onClose, onUpdate, onSelect, row
       pr.checks === "failure" ? `<span class="negative">${icon("cross", "", "xmark.octagon.fill")}</span>` :
       pr.checks === "pending" ? `<span class="merge-reason">${icon("clock", "", "clock.fill")}</span>` : "";
     entries.push(["checks", "Checks", checks]);
-    if (stackItems().length) entries.push(["stack", `Stack (${stackItems().length})`, ""]);
+    if (stackItems().length) entries.push(["stack", `Stack (${pr.nativeStack?.size ?? stackItems().length})`, ""]);
     return `<div class="desktop-tabs-wrap"><div class="review-tabs desktop-tabs" role="tablist" aria-label="Pull request">
       ${entries.map(([id, title, indicator, leading = ""]) => `<button type="button" role="tab" aria-selected="${visibleTab() === id}" data-detail="tab" data-value="${id}">${id === "checks" ? indicator : leading}${title}${id === "conversation" ? indicator : ""}</button>`).join("")}
     </div></div>`;
@@ -937,8 +937,8 @@ export function createDetail({ element, engine, onClose, onUpdate, onSelect, row
       !carded && (/changes_requested/i.test(decision) || roster.some(person => person.status === "changes_requested"));
     const loudReviews = stuck || needsApproval && !canApprove && !pr.draft;
     const loudChecks = pending || cancelled || truncated;
-    const merge = mergeBlock(pr);
-    const loudMerge = pr.mergeStatus?.showInVerdict || pr.stackPosition > 1 && !pr.mergeStatus?.reasons?.length;
+    const merge = pr.mergeRequest?.status === "failed" ? `Merge failed — ${pr.mergeRequest.message}` : mergeBlock(pr);
+    const loudMerge = pr.mergeRequest?.status === "failed" || pr.mergeStatus?.showInVerdict || !pr.nativeStack && pr.stackPosition > 1 && !pr.mergeStatus?.reasons?.length;
     const row = (name, value, glyph, action, tail = "") => `<button class="verdict-row" type="button" data-detail="tab" data-value="${action}">
       ${glyph}<span>${name}</span><small>${escape(value)}</small>${tail}${icon("chevron")}</button>`;
     // Check and merge state icons: filled symbols, tinted by state.
@@ -949,7 +949,7 @@ export function createDetail({ element, engine, onClose, onUpdate, onSelect, row
       : icon("done", "muted", "circle.dashed");
     const checkRow = row("Checks", result, checkIcon, "checks");
     const reviewRow = row("Reviews", reviews, icon("eyeCircle"), "reviewers", `<span class="review-faces">${waitingFaces}</span>`) + teamApproval();
-    const mergeIcon = pr.stackPosition > 1 && pr.mergeStatus?.reasons?.length === 0 ? "lock"
+    const mergeIcon = !pr.nativeStack && pr.stackPosition > 1 && pr.mergeStatus?.reasons?.length === 0 ? "lock"
       : pr.mergeStatus?.verdictIcon ?? "merge";
     const mergeTone = ({merge: "positive", conflict: "negative", lock: "merge-verdict-wait", downCircle: "merge-verdict-wait"})[mergeIcon] ?? "muted";
     const mergeSymbol = {lock: "lock.fill", merge: "arrow.triangle.merge", conflict: "exclamationmark.triangle.fill", downCircle: "arrow.down.circle"}[mergeIcon];
@@ -1184,10 +1184,11 @@ export function createDetail({ element, engine, onClose, onUpdate, onSelect, row
   // Stack: headline, optional blocked callout, cards top-of-stack first with connectors.
   function stackSection() {
     const chain = stackItems().map(item => ({...item, ...rowFor?.(item.id)}));
-    if (chain.length < 2) return `<section class="review-block review-stack"><h3>Not part of a stack</h3></section>`;
+    const native = source().nativeStack;
+    if (chain.length < 2 && !native) return `<section class="review-block review-stack"><h3>Not part of a stack</h3></section>`;
     const current = chain.findIndex(item => item.id === selected);
-    const base = chain[0].baseRef ?? "the trunk";
-    const sentence = current < 0 ? `${chain.length} pull requests in this stack` : `This PR is #${current + 1} of ${chain.length} in a stack based on ${base}`;
+    const base = native?.baseRef ?? chain[0]?.baseRef ?? "the trunk";
+    const sentence = current < 0 ? `${chain.length} pull requests in this stack` : `This PR is #${native?.position ?? current + 1} of ${native?.size ?? chain.length} in a stack based on ${base}`;
     const decision = (item) => item.draft ? ["pencil", "draft", "pencil.circle.fill"]
       : item.reviewDecision === "approved" ? ["approveSeal", "good", "checkmark.seal.fill"]
       : item.reviewDecision === "changes_requested" ? ["bubble", "orange", "exclamationmark.bubble.fill"]
@@ -1202,7 +1203,7 @@ export function createDetail({ element, engine, onClose, onUpdate, onSelect, row
       const mine = item.id === selected;
       const author = item.author ?? "";
       return `<div class="stack-card${mine ? " current" : ""}" data-detail="openPR" data-value="${escape(item.id)}" role="button" tabindex="0">
-        <span class="stack-index">${chain.length - offset}</span>
+        <span class="stack-index">${item.position ?? chain.length - offset}</span>
         <div class="stack-body">
           <div class="stack-title"><b>${escape(item.title)}</b><span class="stack-number">#${escape(item.number)}</span>${mine ? '<span class="stack-current">current</span>' : ""}</div>
           <div class="stack-meta">${avatar(author, author.slice(0, 1), item.authorAvatarUrl)}<span>${escape(author)}</span>${glyph(decision(item))}${glyph(checks(item))}${glyph(merge(item))}</div>
@@ -1213,7 +1214,8 @@ export function createDetail({ element, engine, onClose, onUpdate, onSelect, row
     return `<section class="review-block review-stack">
       <div class="stack-headline"><div><h3>${escape(sentence)}</h3>
         <p>Reviewing bottom-up keeps each diff honest — a PR higher in the stack shows changes its base has not merged yet.</p></div>
-        <button type="button" class="secondary" data-detail="walkStack">${icon("down", "", "arrow.down.to.line")}Review whole stack</button></div>
+        ${chain.length > 1 ? `<button type="button" class="secondary" data-detail="walkStack">${icon("down", "", "arrow.down.to.line")}${native && native.size > chain.length ? "Review visible pull requests" : "Review whole stack"}</button>` : ""}</div>
+      ${native && native.size > chain.length ? `<p>${chain.length} of ${native.size} stack members appear in this inbox.</p>` : ""}
       <div class="stack-chain">${cards}<div class="stack-trunk">${icon("branch", "", "arrow.triangle.branch")}<code>${escape(base)}</code></div></div></section>`;
   }
 
@@ -1232,12 +1234,12 @@ export function createDetail({ element, engine, onClose, onUpdate, onSelect, row
   function mergeBlock(pr) {
     const finalBlock = finalMergeBlock(pr);
     if (finalBlock) return finalBlock;
-    return pr.mergeStatus?.reasons?.[0] || (pr.stackPosition > 1 ? "Merge its base first" : "");
+    return pr.mergeStatus?.reasons?.[0] || (pr.stackPosition > 1 && !pr.nativeStack ? "Merge its base first" : "");
   }
 
   // The action bar draws from the inbox PR, so it is up before the detail arrives.
   function actionBar(pr) {
-    const blocker = mergeBlock(pr);
+    const blocker = pr.mergeRequest?.status === "failed" ? `Merge failed — ${pr.mergeRequest.message}` : mergeBlock(pr);
     if (finishedMergeState(pr)) return mobile ? "" : `<div class="review-actions desktop-actions"><div class="review-actions-row">
       ${reviewButton("Merge…", "mergeForm", "merge", {disabled:true})}<small class="merge-reason">${escape(blocker)}</small>
       </div></div>`;
@@ -1247,7 +1249,7 @@ export function createDetail({ element, engine, onClose, onUpdate, onSelect, row
     const draftTitle = pr.draft ? "Ready for review" : "Convert to draft";
     const canMerge = mergeMethods().length > 0 && !finalMergeBlock(pr);
     const bypass = pr.mergeStatus?.requiresBypass;
-    const mergeLabel = bypass ? "Merge, bypassing rules…" : "Merge…";
+    const mergeLabel = bypass ? "Merge, bypassing rules…" : pr.mergeQueueEnabled ? "Add to merge queue…" : "Merge…";
     const mergeChoices = canMerge ? mergeMethodMenu(mergeLabel, bypass) : "";
     const queuedLabel = queued.length ? `${queued.length} line ${queued.length === 1 ? "comment" : "comments"} queued · Review` : "";
     const rerequested = !mobile && needsRereview(pr)
@@ -1588,12 +1590,13 @@ export function createDetail({ element, engine, onClose, onUpdate, onSelect, row
   }
 
   function mergeMethods() {
+    if (source().mergeQueueEnabled) return ["queue"];
     return (data?.mergeMethods ?? ["merge", "squash", "rebase"]).map((item) =>
       typeof item === "string" ? item.toLowerCase() : item.id);
   }
 
   function mergeMethodTitle(method) {
-    return {merge:"Create a merge commit", squash:"Squash and merge", rebase:"Rebase and merge"}[method] ?? label(method);
+    return {queue:"Add to merge queue", merge:"Create a merge commit", squash:"Squash and merge", rebase:"Rebase and merge"}[method] ?? label(method);
   }
 
   function mergeMethodMenu(title, bypass) {
@@ -1613,17 +1616,21 @@ export function createDetail({ element, engine, onClose, onUpdate, onSelect, row
   }
 
   function mergeConfirmation(pr) {
-    const {method, bypassReasons} = mergeVisible;
+    const {method, bypassReasons, stack, queue} = mergeVisible;
+    const blockedStack = bypassReasons?.length && stack?.pulls.length > 1;
     const title = bypassReasons ? "Merge, bypassing the rules?" : `Merge ${pr.repo ?? data.repo ?? ""} #${pr.number ?? data.number ?? ""}?`;
     const lines = Number(data.additions ?? pr.additions ?? 0) + Number(data.deletions ?? pr.deletions ?? 0);
     const fileCount = pr.changedFiles ?? data.files?.length ?? 0;
-    const confirm = mergeMethodTitle(method) + (bypassReasons ? ", Bypassing Rules" : "");
+    const confirm = (queue ? "Add to merge queue" : mergeMethodTitle(method)) + (bypassReasons ? ", Bypassing Rules" : "");
     return `<dialog class="review-sheet merge-confirmation${mobile ? " phone-material-surface" : ""}${bypassReasons ? " merge-bypass-confirmation" : ""}" aria-labelledby="merge-confirmation-title">
       <h3 id="merge-confirmation-title" ${mobile ? 'tabindex="-1" autofocus' : ""}>${escape(title)}</h3>
-      ${bypassReasons ? `<p>Skips: ${escape(bypassReasons.join(" · "))}.</p>` :
+      ${bypassReasons ? `<p>${blockedStack ? "Merge requirements" : "Skips"}: ${escape(bypassReasons.join(" · "))}.</p>` :
         `<p>${escape(pr.title)}<br>${lines.toLocaleString()} lines across ${fileCount.toLocaleString()} files.</p>`}
+      ${stack ? `<p>GitHub will ${queue ? "queue" : "merge"} these open pull requests into <strong>${escape(stack.base)}</strong>:</p>
+        <ol>${stack.pulls.map(pull => `<li>#${escape(pull.number)} ${escape(pull.title)}</li>`).join("")}</ol>` : ""}
+      ${blockedStack ? "<p>Resolve the listed requirements before merging this stack. A rule bypass applies to every included pull request.</p>" : ""}
       <form data-write="merge">
-        <button type="submit" class="${bypassReasons ? "negative" : "primary"}">${escape(confirm)}</button>
+        <button type="submit" class="${bypassReasons ? "negative" : "primary"}" ${blockedStack ? "disabled" : ""}>${escape(confirm)}</button>
         <button type="button" class="secondary" data-detail="cancelCompose" ${mobile ? "" : "autofocus"}>Cancel</button>
       </form>
       <p class="composer-message" role="status" ${message ? "" : "hidden"}>${escape(message)}</p>
@@ -3029,7 +3036,13 @@ ${escape(text)}</pre>` : "";
         const method = value || (methods.includes(preferred) ? preferred : methods[0]);
         const bypassReasons = current.mergeStatus?.requiresBypass ? current.mergeStatus.reasons : undefined;
         const revision = { head: current.updatedSha, base: current.baseRef };
-        if (!bypassReasons && preferences?.confirmBeforeMerge === false) {
+        const preview = await engine("mergePreview", {id});
+        if (selected !== id || source().updatedSha !== revision.head || source().baseRef !== revision.base) return;
+        if (finalMergeBlock(source())) { showMessage(finalMergeBlock(source())); return; }
+        if (!preview?.queue && method === "queue") { showMessage("Merge queue settings changed. Reload the pull request."); return; }
+        if (preview?.stack) revision.stack = preview.stack;
+        if (preview?.queue) revision.queue = true;
+        if (!revision.stack && !revision.queue && !bypassReasons && preferences?.confirmBeforeMerge === false) {
           await write("merge", {method, ...revision});
           return;
         }
@@ -3533,7 +3546,7 @@ ${escape(text)}</pre>` : "";
         await command("tab", "files");
         return command("split");
       case "stack":
-        if (mobile || stackItems().length < 2) return;
+        if (mobile || !stackItems().length) return;
         return tab === "stack" ? command("walkStack") : command("tab", "stack");
       case "focusMode":
         focusFolded = true;

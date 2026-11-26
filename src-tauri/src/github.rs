@@ -18,9 +18,12 @@ use crate::model::{Account, InboxOmissions, Label, PullRequest};
 
 macro_rules! query {
     ($name:literal) => {
-        include_str!(concat!("provider_queries/", $name, ".graphql"))
+        include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/src/provider_queries/", $name, ".graphql"))
     };
 }
+
+mod merge;
+pub(crate) use merge::{merge_preview, poll_merge, prepare_merge};
 
 static HTTP: LazyLock<Result<Client, String>> = LazyLock::new(|| {
     Client::builder()
@@ -948,6 +951,7 @@ impl GitHub<'_> {
 
     async fn inbox_page(
         &self,
+        document: &str,
         term: String,
         after: Option<String>,
     ) -> Result<Value, ProviderFailure> {
@@ -955,7 +959,7 @@ impl GitHub<'_> {
         let retry = after.is_none();
         let data = self
             .graphql_with_retry(
-                query!("inboxSlice"),
+                document,
                 json!({ "query": term, "after": after }),
                 retry,
             )
@@ -1176,7 +1180,9 @@ pub(crate) async fn fetch_inbox(
         "is:open is:pr archived:false -involves:@me sort:updated-desc {}",
         follow_terms.join(" ")
     );
-    let fetch = |term: String| github.inbox_page(term, None);
+    let fields = github.pull_fields().await?;
+    let document = query!("inboxSlice").replace("# membership", &fields.membership());
+    let fetch = |term: String| github.inbox_page(&document, term, None);
     let (requested, authored, involved, followed, teams) = tokio::try_join!(
         fetch(REQUESTED.to_owned()),
         fetch(AUTHORED.to_owned()),
@@ -1244,7 +1250,7 @@ pub(crate) async fn fetch_inbox(
 
     // Finish each page before requesting the next one. A throttle stops all provider
     // requests while completed rows remain available for this refresh.
-    let fetch_page = |cursor| load_review_page(&github, account, &viewer, &team_members, cursor);
+    let fetch_page = |cursor| load_review_page(&github, &document, account, &viewer, &team_members, cursor);
     let page_failure =
         paginate_requested(&mut requested, &mut budget, refresh, fetch_page, |rows| {
             for pr in rows {
@@ -1280,13 +1286,14 @@ pub(crate) async fn fetch_inbox(
 
 async fn load_review_page(
     github: &GitHub<'_>,
+    document: &str,
     account: &Account,
     viewer: &str,
     team_members: &HashMap<u64, HashSet<String>>,
     cursor: String,
 ) -> Result<(Value, Vec<PullRequest>), ProviderFailure> {
     let page = github
-        .inbox_page(REQUESTED.to_owned(), Some(cursor))
+        .inbox_page(document, REQUESTED.to_owned(), Some(cursor))
         .await?;
     let candidates = inbox_candidates([(&page, true, false, false)]);
     let rows = load_inbox_rows(github, account, viewer, team_members, candidates).await?;
@@ -1304,7 +1311,10 @@ async fn load_inbox_rows(
         [
             text(&node["repository"]["owner"]["login"]).to_owned(),
             text(&node["repository"]["name"]).to_owned(),
-            text(&node["baseRefName"]).to_owned(),
+            node["stack"]["baseRefName"]
+                .as_str()
+                .unwrap_or_else(|| text(&node["baseRefName"]))
+                .to_owned(),
         ]
     };
     let mut seen_branches = HashSet::new();
@@ -1506,6 +1516,9 @@ fn map_pull_request(
         id: format!("{}#{}", account.id, node_id),
         account_id: account.id.clone(),
         node_id: node_id.to_owned(),
+        native_stack: merge::native_stack(node),
+        in_merge_queue: flag(&node["isInMergeQueue"]),
+        merge_queue_enabled: flag(&node["isMergeQueueEnabled"]),
         number: count(&node["number"]),
         title: text(&node["title"]).to_owned(),
         url: text(&node["url"]).to_owned(),
@@ -2478,39 +2491,6 @@ pub async fn action(
         "close" => github.graphql(query!("closePR"), id).await,
         "ready" => github.graphql(query!("markReady"), id).await,
         "draft" => github.graphql(query!("convertToDraft"), id).await,
-        "merge" => {
-            let method = text(&payload["method"]).to_ascii_lowercase();
-            if !matches!(method.as_str(), "merge" | "squash" | "rebase") { return Err("Choose a merge method".into()); }
-            let (fresh, methods) = github.merge_preflight(pr, &account.host).await?;
-            if fresh.state == "merged" {
-                return Ok(json!({"merged":true}));
-            }
-            crate::triage::check_merge(&fresh, &payload["bypassReasons"])?;
-            let reasons = &crate::triage::merge_status(&fresh)["reasons"];
-            if let Some(reason) = reasons[0].as_str() {
-                if *reasons != crate::triage::merge_status(pr)["reasons"]
-                    && *reasons != payload["bypassReasons"]
-                {
-                    return Err(format!("{reason} — merge requirements changed. Reload the pull request before merging."));
-                }
-            }
-            if !methods.contains(&method.as_str()) {
-                return Err("This repository no longer allows the selected merge method. Reload the pull request and choose another method.".into());
-            }
-            let mut request = json!({ "merge_method": method, "sha": pr.updated_sha });
-            if let Some(headline) = payload["headline"].as_str().filter(|text| !text.is_empty()) { request["commit_title"] = json!(headline); }
-            if let Some(body) = payload["body"].as_str().filter(|text| !text.is_empty()) { request["commit_message"] = json!(body); }
-            let result = github.rest(Method::PUT, github.endpoint(&["repos", owner, repo, "pulls", &number, "merge"])?, Some(request)).await;
-            let error = match result {
-                Ok(result) if flag(&result["merged"]) => return Ok(result),
-                Ok(result) => result["message"].as_str().unwrap_or("GitHub did not merge the pull request").to_owned(),
-                Err(error) => error,
-            };
-            if github.checks_for(pr, &account.host).await.is_ok_and(|status| status.state.as_deref() == Some("merged")) {
-                return Ok(json!({"merged":true}));
-            }
-            Err(error)
-        }
         "requestReview" => {
             let mut users = payload["users"].as_array().into_iter().flatten()
                 .filter_map(Value::as_str).map(str::to_owned).collect::<Vec<_>>();
@@ -3150,15 +3130,76 @@ mod tests {
         );
     }
 
-    #[tokio::test]
-    #[ignore = "binds a local HTTP fixture server"]
-    async fn provider_http_replay() {
+    pub(super) fn replay(
+        responses: Vec<(u16, &'static str, String)>,
+    ) -> (
+        GitHub<'static>,
+        std::thread::JoinHandle<Vec<(String, Value)>>,
+    ) {
         use std::io::{BufRead, BufReader, Read, Write};
         use std::net::{Ipv4Addr, TcpListener};
         let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
         let address = listener.local_addr().unwrap();
         listener.set_nonblocking(true).unwrap();
         let server = std::thread::spawn(move || {
+            let mut requests = Vec::new();
+            for (status, headers, body) in responses {
+                let start = Instant::now();
+                let mut stream = loop {
+                    match listener.accept() {
+                        Ok((stream, _)) => break stream,
+                        Err(error)
+                            if error.kind() == std::io::ErrorKind::WouldBlock
+                                && start.elapsed() < Duration::from_secs(5) =>
+                        {
+                            std::thread::sleep(Duration::from_millis(5));
+                        }
+                        Err(error) => panic!("missing scripted provider request: {error}"),
+                    }
+                };
+                stream.set_nonblocking(false).unwrap();
+                stream
+                    .set_read_timeout(Some(Duration::from_secs(5)))
+                    .unwrap();
+                let mut request = BufReader::new(&stream);
+                let mut line = String::new();
+                request.read_line(&mut line).unwrap();
+                let first_line = line.trim_end().to_owned();
+                let mut size = 0;
+                loop {
+                    line.clear();
+                    request.read_line(&mut line).unwrap();
+                    if line == "\r\n" || line.is_empty() {
+                        break;
+                    }
+                    if let Some(raw) = line.to_ascii_lowercase().strip_prefix("content-length:") {
+                        size = raw.trim().parse().unwrap();
+                    }
+                }
+                let mut payload = vec![0; size];
+                request.read_exact(&mut payload).unwrap();
+                requests.push((
+                    first_line,
+                    serde_json::from_slice::<Value>(&payload).unwrap_or_default(),
+                ));
+                write!(stream, "HTTP/1.1 {status} Fixture\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n{headers}\r\n{body}", body.len()).unwrap();
+            }
+            requests
+        });
+        let base = Url::parse(&format!("http://{address}/")).unwrap();
+        let github = GitHub {
+            rest: base.clone(),
+            graphql: base.join("graphql").unwrap(),
+            token: "fixture",
+            authorization: authorization("Bearer fixture").unwrap(),
+        };
+        (github, server)
+    }
+
+    #[tokio::test]
+    #[ignore = "binds a local HTTP fixture server"]
+    async fn provider_http_replay() {
+        let (github, server) = replay({
             let ok = |data: Value| (200, "", json!({"data":data}).to_string());
             let rejected =
                 || {
@@ -3186,7 +3227,7 @@ mod tests {
             let a = pending_thread_fixture("first-new", "fallback");
             let b = pending_thread_fixture("second-new", "fallback");
             let unconfirmed = pending_thread_fixture("same-before-and-after", "unconfirmed");
-            let responses = [
+            vec![
                 (502, "", "bad gateway".to_owned()),
                 (200, "", r#"{"data":{"ok":true}}"#.to_owned()),
                 (502, "", "bad gateway".to_owned()),
@@ -3293,58 +3334,8 @@ mod tests {
                     "X-RateLimit-Limit: 5000\r\nX-RateLimit-Remaining: 4800\r\nRetry-After: 300\r\n",
                     r#"{"errors":[{"message":"Something went wrong while executing your query"},{"type":"RATE_LIMITED","message":"You have exceeded a secondary rate limit."}]}"#.to_owned(),
                 ),
-            ];
-            let mut requests = Vec::new();
-            for (status, headers, body) in responses {
-                let start = Instant::now();
-                let mut stream = loop {
-                    match listener.accept() {
-                        Ok((stream, _)) => break stream,
-                        Err(error)
-                            if error.kind() == std::io::ErrorKind::WouldBlock
-                                && start.elapsed() < Duration::from_secs(5) =>
-                        {
-                            std::thread::sleep(Duration::from_millis(5));
-                        }
-                        Err(error) => panic!("missing scripted provider request: {error}"),
-                    }
-                };
-                stream.set_nonblocking(false).unwrap();
-                stream
-                    .set_read_timeout(Some(Duration::from_secs(5)))
-                    .unwrap();
-                let mut request = BufReader::new(&stream);
-                let mut line = String::new();
-                request.read_line(&mut line).unwrap();
-                let first_line = line.trim_end().to_owned();
-                let mut size = 0;
-                loop {
-                    line.clear();
-                    request.read_line(&mut line).unwrap();
-                    if line == "\r\n" || line.is_empty() {
-                        break;
-                    }
-                    if let Some(raw) = line.to_ascii_lowercase().strip_prefix("content-length:") {
-                        size = raw.trim().parse().unwrap();
-                    }
-                }
-                let mut payload = vec![0; size];
-                request.read_exact(&mut payload).unwrap();
-                requests.push((
-                    first_line,
-                    serde_json::from_slice::<Value>(&payload).unwrap_or_default(),
-                ));
-                write!(stream, "HTTP/1.1 {status} Fixture\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n{headers}\r\n{body}", body.len()).unwrap();
-            }
-            requests
+            ]
         });
-        let base = Url::parse(&format!("http://{address}/")).unwrap();
-        let github = GitHub {
-            rest: base.clone(),
-            graphql: base.join("graphql").unwrap(),
-            token: "fixture",
-            authorization: authorization("Bearer fixture").unwrap(),
-        };
         assert_eq!(
             github
                 .graphql("query Replay { ok }", json!({}))
@@ -3372,13 +3363,13 @@ mod tests {
         );
 
         let files = github
-            .pages(base.join("files").unwrap(), usize::MAX, FILE_CAP)
+            .pages(github.rest.join("files").unwrap(), usize::MAX, FILE_CAP)
             .await
             .unwrap();
         assert_eq!(files.len(), 300);
         assert_eq!(files[299], "third");
         let files = github
-            .pages(base.join("foreign").unwrap(), usize::MAX, FILE_CAP)
+            .pages(github.rest.join("foreign").unwrap(), usize::MAX, FILE_CAP)
             .await
             .unwrap();
         assert_eq!(files, ["only"]);

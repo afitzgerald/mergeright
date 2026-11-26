@@ -103,7 +103,7 @@ impl Rank<'_> {
 
     pub fn to_json(&self) -> Value {
         let pr = self.pr;
-        json!({
+        let mut summary = json!({
             "id":pr.id,"title":pr.title,"url":pr.url,"repo":pr.repo,"owner":pr.owner,
             "number":pr.number,"author":pr.author,"authorDisplayName":pr.author_display_name,
             "authorAvatarUrl":pr.author_avatar_url,"updated":pr.updated,"checks":pr.checks,
@@ -115,9 +115,17 @@ impl Rank<'_> {
             "viewerCanReview": self.viewer_can_review(),"viewerDidAuthor": pr.mine,
             "lastActivityAt": pr.last_activity_at.unwrap_or(pr.updated),"phonePrimary":self.phone_primary(),
             "mergeStatus": merge_status(pr),
-            "stack": (self.stack.len() > 1).then_some(self.stack.len()),
-            "stackPosition": (self.stack.len() > 1).then_some(self.stack_position + 1),
-        })
+            "stack": pr.native_stack.as_ref().map(|stack| stack.size).or_else(|| (self.stack.len() > 1).then_some(self.stack.len())),
+            "stackPosition": (pr.native_stack.is_some() || self.stack.len() > 1).then_some(self.stack_position + 1),
+        });
+        summary["mergeQueueEnabled"] = json!(pr.merge_queue_enabled);
+        summary["nativeStack"] = json!(pr.native_stack);
+        summary["mergeRequest"] = if pr.in_merge_queue {
+            json!({"status":"enqueued"})
+        } else {
+            json!(pr.merge_request)
+        };
+        summary
     }
 }
 
@@ -150,6 +158,7 @@ fn needs_approval(pr: &PullRequest) -> bool {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Blocker {
+    ActiveMerge,
     Finished,
     Draft,
     Conflicts,
@@ -166,6 +175,14 @@ enum Blocker {
 impl Blocker {
     fn reason(self, pr: &PullRequest) -> String {
         match self {
+            Self::ActiveMerge => {
+                return pr
+                    .merge_request
+                    .as_ref()
+                    .filter(|r| r.active())
+                    .map(|r| r.message())
+                    .unwrap_or_else(|| "In the merge queue".into())
+            }
             Self::Finished => return format!("Already {}", pr.state),
             Self::Draft => "Still a draft — mark it ready for review first",
             Self::Conflicts => "Conflicts to resolve",
@@ -189,13 +206,19 @@ impl Blocker {
     }
 
     fn is_final(self) -> bool {
-        matches!(self, Self::Finished | Self::Draft | Self::Conflicts)
+        matches!(
+            self,
+            Self::ActiveMerge | Self::Finished | Self::Draft | Self::Conflicts
+        )
     }
 }
 
 fn merge_blockers(pr: &PullRequest) -> Vec<Blocker> {
     if !open(pr) {
         return vec![Blocker::Finished];
+    }
+    if pr.in_merge_queue || pr.merge_request.as_ref().is_some_and(|r| r.active()) {
+        return vec![Blocker::ActiveMerge];
     }
     let mut blockers = Vec::new();
     for (blocked, reason) in [
@@ -246,7 +269,7 @@ pub(crate) fn merge_status(pr: &PullRequest) -> Value {
         "final": blockers.first().is_some_and(|blocker| blocker.is_final()),
         "computing": blockers.first() == Some(&Blocker::Computing),
         "needsApproval": blockers.contains(&Blocker::NeedsApproval),
-        "showInVerdict": blockers.iter().any(|blocker| matches!(blocker, Blocker::Behind | Blocker::Rules | Blocker::Computing)),
+        "showInVerdict": blockers.iter().any(|blocker| matches!(blocker, Blocker::ActiveMerge | Blocker::Behind | Blocker::Rules | Blocker::Computing)),
         "verdictIcon": match blockers.first() {
             None => "merge",
             Some(Blocker::Conflicts) => "conflict",
@@ -379,7 +402,7 @@ pub(crate) fn stacks<'a>(prs: &[&'a PullRequest]) -> HashMap<&'a str, Vec<&'a Pu
     for pr in prs
         .iter()
         .copied()
-        .filter(|pr| open(pr) && !pr.head_ref.is_empty())
+        .filter(|pr| open(pr) && pr.native_stack.is_none() && !pr.head_ref.is_empty())
     {
         heads
             .entry((&pr.account_id, &pr.repo, &pr.head_ref))
@@ -422,6 +445,21 @@ pub(crate) fn stacks<'a>(prs: &[&'a PullRequest]) -> HashMap<&'a str, Vec<&'a Pu
             if path.len() > entry.len() {
                 entry.clone_from(&path);
             }
+        }
+    }
+    let mut native = HashMap::<_, Vec<&PullRequest>>::new();
+    for &pr in prs.iter().filter(|pr| open(pr)) {
+        if let Some(stack) = &pr.native_stack {
+            native
+                .entry((&pr.account_id, &pr.repo, &stack.id))
+                .or_default()
+                .push(pr);
+        }
+    }
+    for mut group in native.into_values() {
+        group.sort_by_key(|pr| pr.native_stack.as_ref().unwrap().position);
+        for pr in &group {
+            result.insert(&pr.id, group.clone());
         }
     }
     result
@@ -497,9 +535,11 @@ pub fn rank<'a>(
             "watching"
         };
         let stack = stacks.get(pr.id.as_str()).cloned().unwrap_or_default();
-        let stack_position = stack
-            .iter()
-            .position(|item| item.id == pr.id)
+        let stack_position = pr
+            .native_stack
+            .as_ref()
+            .map(|s| s.position.saturating_sub(1))
+            .or_else(|| stack.iter().position(|item| item.id == pr.id))
             .unwrap_or_default();
         let blockers = merge_blockers(pr);
         let looks_ready = stack_position == 0 && blockers.is_empty();
@@ -775,7 +815,18 @@ pub fn rank<'a>(
             "Waiting {} {unit}; within the same {WAITING_BAND_HOURS}-hour waiting band, {lines} lines changed goes ahead of larger PRs.",
             hours(waiting)
         ));
-        if stack_position > 0 {
+        if let Some(native) = &pr.native_stack {
+            reason.push_str(&format!(
+                " · #{} of {} in a GitHub stack",
+                native.position, native.size
+            ));
+            if native.position > 1 {
+                explanation.push(
+                    "Merging this pull request also includes its open downstack pull requests."
+                        .into(),
+                );
+            }
+        } else if stack_position > 0 {
             let action = if mine { "merge" } else { "review" };
             reason.push_str(&format!(
                 " · #{} of {} in a stack, {action} its base first",
@@ -1229,6 +1280,46 @@ mod tests {
         assert!(parent.ready);
         assert_eq!(child.stack_position, 1);
         assert!(!child.ready);
+    }
+
+    #[test]
+    fn native_membership_keeps_absolute_positions_and_takes_precedence_over_branch_names() {
+        let make = |id: &str, head: &str, base: &str, position| PullRequest {
+            id: id.into(),
+            head_ref: head.into(),
+            base_ref: base.into(),
+            native_stack: (position > 0).then(|| crate::model::NativeStack {
+                id: "stack".into(),
+                position,
+                size: 5,
+                base_ref: "main".into(),
+            }),
+            mine: true,
+            mergeable: true,
+            review_decision: "approved".into(),
+            ..Default::default()
+        };
+        let prs = [
+            make("upper", "first", "main", 4),
+            make("lower", "second", "first", 2),
+            make("branch", "third", "first", 0),
+            make("child", "fourth", "third", 0),
+        ];
+        let rows = rank(&prs, &Preferences::default(), &[], now());
+        let row = |id| rows.iter().find(|r| r.pr.id == id).unwrap();
+        assert_eq!(
+            row("upper")
+                .stack
+                .iter()
+                .map(|pr| pr.id.as_str())
+                .collect::<Vec<_>>(),
+            ["lower", "upper"]
+        );
+        assert_eq!(row("lower").to_json()["stackPosition"], 2);
+        assert_eq!(row("upper").to_json()["stack"], 5);
+        assert!(!row("lower").looks_ready);
+        assert_eq!(row("child").stack.len(), 2);
+        assert_eq!(row("branch").stack_position, 0);
     }
 
     #[test]
