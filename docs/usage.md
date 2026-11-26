@@ -209,7 +209,11 @@ on sample data and touches no account, and `--snapshot`, which draws the window 
   slows the poll further.
 - **iPhone refresh is system-scheduled** and can be tens of minutes apart. Pull down to
   refresh.
-- **No pagination.** Each inbox query fetches the first 50 results.
+- **Inbox search limits.** Each search starts with up to 50 results per account. The review-requested
+  search can fetch three more pages in the foreground or one more during iPhone background
+  refresh. Each extra page must leave at least 15% of the reported GraphQL budget available
+  at the previous page’s cost. If a later request fails, the inbox shows the error and saves
+  the successful pages with their omitted counts.
 - **Per-file patches.** The diff comes from the provider's per-file patches. Binary and very
   large files show as unavailable, with a way to open them in the browser.
 - **Local file bookmarks**, kept per pull request. They do not sync to GitHub or across your

@@ -532,11 +532,11 @@ function renderRow(row) {
 
 function inboxNoticeMarkup() {
   const omitted = current.omitted
-    ? `Showing the first 50 per bucket — about ${current.omitted} pull request${current.omitted === 1 ? "" : "s"} not listed.`
+    ? `About ${current.omitted} more inbox search result${current.omitted === 1 ? "" : "s"} on GitHub.`
     : "";
   const showFollowed = desktop ? bucket === "following" : mobileTab(bucket) === "watching";
   const followed = showFollowed && current.followedOmitted
-    ? `Showing the 50 most recently updated — about ${current.followedOmitted} more in the repositories you follow.`
+    ? `About ${current.followedOmitted} more search result${current.followedOmitted === 1 ? "" : "s"} in the repositories you follow.`
     : "";
   const counts = [omitted, followed].filter(Boolean).map(notice =>
     `<p class="banner banner-info">${icon("scope")} ${escape(notice)}</p>`);

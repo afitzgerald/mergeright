@@ -1,4 +1,4 @@
-use crate::model::{decode_legacy_accounts, Account, MergeOutcome, Preferences, PullRequest};
+use crate::model::{decode_legacy_accounts, Account, InboxOmissions, MergeOutcome, Preferences, PullRequest};
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
@@ -34,6 +34,7 @@ pub struct Stored {
     #[serde(deserialize_with = "decode_preferences")]
     pub preferences: Preferences,
     pub pull_requests: Vec<PullRequest>,
+    pub inbox_omissions: BTreeMap<String, InboxOmissions>,
     pub bookmarks: BTreeMap<String, BTreeSet<String>>,
     pub synced_at: Option<i64>,
     #[serde(skip_serializing_if = "Option::is_none")]

@@ -12,6 +12,12 @@ pub struct Account {
     pub enabled: bool,
 }
 
+#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+pub struct InboxOmissions {
+    pub primary: u64,
+    pub followed: u64,
+}
+
 /// Reads the account list the native app saved: a JSON array under its `accounts` defaults key.
 /// The native `keychainRef` becomes this app's account id. Both apps keep tokens under the same
 /// Keychain service with the account name set to that string, so the token the native app saved
