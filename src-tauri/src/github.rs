@@ -700,6 +700,7 @@ const INVOLVED: &str = "is:open is:pr involves:@me -author:@me archived:false";
 
 pub struct Inbox {
     pub pull_requests: Vec<PullRequest>,
+    pub avatar_url: Option<String>,
     pub omissions: InboxOmissions,
     pub page_failure: Option<ProviderFailure>,
     pub rate_limit: Option<RateLimit>,
@@ -1270,8 +1271,15 @@ pub(crate) async fn fetch_inbox(
         }
         result.push(pr);
     }
+    let avatar_url = requested[0]["viewer"]["login"]
+        .as_str()
+        .filter(|login| login.eq_ignore_ascii_case(&account.login))
+        .and_then(|_| requested[0]["viewer"]["avatarUrl"].as_str())
+        .filter(|url| !url.is_empty())
+        .map(str::to_owned);
     Ok(Inbox {
         pull_requests: result,
+        avatar_url,
         omissions: InboxOmissions {
             primary: omitted(&requested) + omitted(&[authored]) + omitted(&[involved]),
             followed: omitted(&[followed]),

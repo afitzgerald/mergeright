@@ -1,5 +1,5 @@
 query InboxSlice($query: String!, $after: String) {
-  viewer { login }
+  viewer { login avatarUrl }
   rateLimit { limit remaining resetAt cost }
   search(type: ISSUE, first: 50, after: $after, query: $query) {
     pageInfo { hasNextPage endCursor }
