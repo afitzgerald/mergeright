@@ -434,6 +434,7 @@ async fn poll(
     attempt: &MergeAttempt,
 ) -> Result<MergeOutcome, ProviderFailure> {
     let token = github.token;
+    let mut still_pending = false;
     if let MergeOutcome::Pending { uuid } = &attempt.outcome {
         let (owner, repo) = attempt
             .repo
@@ -458,13 +459,14 @@ async fn poll(
         if reply.status != StatusCode::NOT_FOUND {
             let result = outcome(&reply.checked(token)?, token);
             // Keep the UUID on a malformed poll response so the next refresh can read it again.
-            return Ok(if result == MergeOutcome::Unknown {
-                attempt.outcome.clone()
-            } else {
-                result
-            });
+            still_pending = matches!(result, MergeOutcome::Unknown | MergeOutcome::Pending { .. });
+            if !still_pending {
+                return Ok(result);
+            }
         }
     }
+    // The async endpoint can keep saying "pending" after GitHub merged the pull request,
+    // so the pull request's own state decides.
     let fields = github.pull_fields().await?;
     let query = format!("query MergeState($id: ID!) {{ node(id:$id) {{ ... on PullRequest {{ state headRefOid {} }} }} }}",
         if fields.queue { "isInMergeQueue" } else { "" });
@@ -486,6 +488,7 @@ async fn poll(
         "OPEN" if required(item, "headRefOid")? != attempt.head => MergeOutcome::Failed {
             message: "Pull request head changed".into(),
         },
+        _ if still_pending => attempt.outcome.clone(),
         _ => MergeOutcome::Unknown,
     })
 }
@@ -600,6 +603,8 @@ mod tests {
                 stack_page(),
                 (code, "", pending.clone()),
                 (200, "", pending),
+                schema(),
+                gql(json!({"node":{"state":"OPEN","headRefOid":"head","isInMergeQueue":false}})),
                 (200, "", json!({"status":"enqueued"}).to_string()),
                 schema(),
                 gql(json!({"node":{"state":"MERGED"}})),
