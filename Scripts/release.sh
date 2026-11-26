@@ -3,7 +3,7 @@
 # What's New, and the GitHub release `build-<N>` cut once the builds are done.
 # .github/workflows/release.yml runs this, and so does a laptop.
 #
-#   Scripts/release.sh [both|macos|ios|zip]
+#   Scripts/release.sh [both|macos|ios|zip|brew]
 #
 # both   ios and macos, under one build number. This is the normal release.
 # ios    archives and uploads the iPhone app to TestFlight.
@@ -14,6 +14,8 @@
 #        or, when that is unset, ad hoc. Notarization is not done here; see docs/signing.md.
 #        Not part of `both`.
 #
+# brew   publishes a Developer ID signed, notarized Apple Silicon app to the private tap.
+#
 # ios, macos and both need DEVELOPMENT_TEAM (your Apple team ID). XC_AUTH carries an App Store
 # Connect key on a runner; left empty, xcodebuild signs and uploads as the Apple ID in Xcode >
 # Settings > Accounts. EXPORT_DESTINATION=export writes the signed package or ipa into a
@@ -23,7 +25,7 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 
 platform=${1:-both}
-case $platform in both|macos|ios|zip) ;; *) echo "usage: $0 [both|macos|ios|zip]" >&2; exit 2 ;; esac
+case $platform in both|macos|ios|zip|brew) ;; *) echo "usage: $0 [both|macos|ios|zip|brew]" >&2; exit 2 ;; esac
 RELEASE=${RELEASE:-1}
 EXPORT_DESTINATION=${EXPORT_DESTINATION:-upload}
 
@@ -40,7 +42,13 @@ if [ -z "${GITHUB_ACTIONS:-}" ] && [ "$RELEASE" = 1 ]; then
         exit 1
     fi
 fi
-if [ "$platform" != zip ]; then
+if [ "$platform" = brew ]; then
+    : "${MAC_SIGN_IDENTITY:?set MAC_SIGN_IDENTITY to your Developer ID Application identity}"
+    if [ "$(uname -m)" != arm64 ]; then
+        echo "The Homebrew cask requires an Apple Silicon build." >&2
+        exit 1
+    fi
+elif [ "$platform" != zip ]; then
     : "${DEVELOPMENT_TEAM:?set DEVELOPMENT_TEAM to your Apple team ID}"
 fi
 # A laptop can sign and upload with an App Store Connect key instead of the Apple ID session in
@@ -58,15 +66,33 @@ Scripts/dependency_age.sh
 # report, which is what What's New keys on. Minutes since an arbitrary epoch: monotonic,
 # needs no stored state, and stays well inside the field.
 export XC_BUILD=${XC_BUILD:-$(( ($(date +%s) - 1750000000) / 60 ))}
-export GITHUB_REPOSITORY=${GITHUB_REPOSITORY:-$(gh repo view --json nameWithOwner -q .nameWithOwner)}
+GITHUB_REPOSITORY=${GITHUB_REPOSITORY:-$(gh repo view "$(git remote get-url origin)" --json nameWithOwner -q .nameWithOwner)}
+export GITHUB_REPOSITORY
 dir=${RUNNER_TEMP:-$(mktemp -d)}
+tag="build-$XC_BUILD"
+title="Build $XC_BUILD"
+if [ "$platform" = brew ]; then
+    # Remote tags also cover releases whose cask update still needs a retry.
+    mac_version=$(git ls-remote --tags --refs origin 'refs/tags/mac-v*' | python3 -c '
+import json, re, sys
+versions = [tuple(map(int, json.load(open("src-tauri/tauri.conf.json"))["version"].split(".")))]
+for line in sys.stdin:
+    match = re.fullmatch(r"[0-9a-f]+\s+refs/tags/mac-v(\d+)\.(\d+)\.(\d+)", line.strip())
+    if match:
+        versions.append(tuple(map(int, match.groups())))
+major, minor, patch = max(versions)
+print(f"{major}.{minor}.{patch + 1}")')
+    tag="mac-v$mac_version"
+    title="MergeRight $mac_version (build $XC_BUILD)"
+    echo "Building $title"
+fi
 
 # WhatsNew.md is tracked as a placeholder so every build has a file to bundle. A release swaps
 # the real notes in for the builds and puts the placeholder back on exit.
 placeholder=$(cat WhatsNew.md)
 trap 'printf "%s\n" "$placeholder" > WhatsNew.md' EXIT
 if [ "$RELEASE" = 1 ]; then
-    Scripts/release_notes.sh "build-$XC_BUILD" "$dir"
+    Scripts/release_notes.sh "$tag" "$dir"
     cp "$dir/WhatsNew.md" WhatsNew.md
     cat WhatsNew.md
 fi
@@ -83,7 +109,11 @@ export_options() {
 # build's notes, because without them What's New silently shows nothing. Leaves it unsigned
 # and prints its path.
 mac_app() {
-    cargo tauri build --bundles app --no-sign >&2
+    if [ "$platform" = brew ]; then
+        cargo tauri build --bundles app --no-sign --config "{\"version\":\"$mac_version\"}" >&2
+    else
+        cargo tauri build --bundles app --no-sign >&2
+    fi
     local app=src-tauri/target/release/bundle/macos/MergeRight.app
     /usr/libexec/PlistBuddy -c "Set :CFBundleVersion $XC_BUILD" "$app/Contents/Info.plist"
     if [ "$RELEASE" = 1 ] && ! rg -q "^# build-$XC_BUILD\$" "$app/Contents/Resources/WhatsNew.md"; then
@@ -95,7 +125,7 @@ mac_app() {
 
 assets=()
 
-if [ "$platform" = zip ]; then
+if [ "$platform" = zip ] || [ "$platform" = brew ]; then
     app=$(mac_app)
     identity=${MAC_SIGN_IDENTITY:--}
     if [ "$identity" = - ]; then
@@ -106,7 +136,24 @@ if [ "$platform" = zip ]; then
     fi
     codesign --verify --deep --strict "$app"
     ditto -c -k --keepParent "$app" "$dir/MergeRight-$XC_BUILD.zip"
-    assets+=("$dir/MergeRight-$XC_BUILD.zip")
+    if [ "$platform" = brew ]; then
+        codesign --verify --strict -R='anchor apple generic and certificate leaf[field.1.2.840.113635.100.6.1.13] exists' "$app"
+        executable=$(/usr/libexec/PlistBuddy -c "Print :CFBundleExecutable" "$app/Contents/Info.plist")
+        lipo -verify_arch arm64 "$app/Contents/MacOS/$executable"
+        if [ -n "${ASC_KEY_PATH:-}" ]; then
+            notary=(--key "$ASC_KEY_PATH" --key-id "${ASC_KEY_ID:?}" --issuer "${ASC_ISSUER_ID:?}")
+        else
+            notary=(--keychain-profile "${NOTARY_PROFILE:-mergeright-notary}")
+        fi
+        xcrun notarytool submit "$dir/MergeRight-$XC_BUILD.zip" "${notary[@]}" --wait
+        xcrun stapler staple "$app"
+        xcrun stapler validate "$app"
+        spctl --assess --type execute "$app"
+        ditto -c -k --keepParent "$app" "$dir/MergeRight-$mac_version-arm64.zip"
+        assets+=("$dir/MergeRight-$mac_version-arm64.zip")
+    else
+        assets+=("$dir/MergeRight-$XC_BUILD.zip")
+    fi
 fi
 
 if [ "$platform" = macos ] || [ "$platform" = both ]; then
@@ -160,6 +207,9 @@ fi
 # After the builds, so a failed run leaves no release behind and the next one's generated
 # notes still cover its pull requests.
 if [ "$RELEASE" = 1 ]; then
-    gh release create "build-$XC_BUILD" --target "$(git rev-parse HEAD)" \
-        --title "Build $XC_BUILD" --notes-file "$dir/notes.md" ${assets[@]+"${assets[@]}"}
+    gh release create "$tag" --repo "$GITHUB_REPOSITORY" --target "$(git rev-parse HEAD)" \
+        --title "$title" --notes-file "$dir/notes.md" ${assets[@]+"${assets[@]}"}
+    if [ "$platform" = brew ]; then
+        Scripts/publish-cask.sh "$mac_version"
+    fi
 fi

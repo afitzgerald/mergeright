@@ -43,6 +43,7 @@ objc2-foundation = { version = "0.3", default-features = false, features = ["NSB
 
 [target.'cfg(target_os = "macos")'.dependencies]
 tauri-plugin-wdio-webdriver = { version = "1.5", optional = true }
+plist = "1"
 objc2 = "0.6"
 objc2-foundation = { version = "0.3", default-features = false, features = ["NSArray", "NSDictionary", "NSURL", "NSError", "NSDate", "NSDateFormatter", "NSNotification", "NSOperation", "NSUserDefaults", "block2"] }
 objc2-app-kit = { version = "0.3", default-features = false, features = ["NSWorkspace", "NSApplication", "NSBezierPath", "NSBitmapImageRep", "NSColor", "NSDockTile", "NSFontDescriptor", "NSGraphics", "NSGraphicsContext", "NSImage", "NSImageRep", "NSPasteboard", "NSScreen", "NSView", "NSWindow", "objc2-core-foundation", "objc2-core-graphics", "objc2-quartz-core"] }

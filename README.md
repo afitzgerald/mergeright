@@ -31,7 +31,24 @@ The app caches the inbox, file bookmarks, and PR patches for the current head an
 
 The web review screen renders Markdown, bundled Mermaid diagrams and authenticated inline images and video. Invalid diagrams fall back to source text. When the provider redirects to storage, the webview opens the HTTPS destination without the provider token. Direct authenticated downloads are limited to 8 MiB for images and 32 MiB for video. Branch-rule ranking is approximate for complex rulesets. GitHub enforces its merge rules on each request.
 
-## Run on macOS
+## Install on macOS with Homebrew
+
+The private tap serves Apple Silicon Macs running macOS 27 or later. Use a GitHub account with read access. Git uses your SSH key to clone the tap, and GitHub CLI downloads the private release.
+
+```sh
+brew install gh
+gh auth login --hostname github.com --git-protocol ssh
+brew tap afitzgerald/mergeright git@github.com:afitzgerald/mergeright-tauri.git &&
+  brew install --cask afitzgerald/mergeright/mergeright
+```
+
+For updates, run `brew update`, then upgrade while signed in to GitHub CLI:
+
+```sh
+brew upgrade --cask afitzgerald/mergeright/mergeright
+```
+
+## Build and run on macOS
 
 Install Xcode, Rust, and the Tauri 2 CLI (`cargo install tauri-cli --version '^2' --locked`). From the repository root:
 

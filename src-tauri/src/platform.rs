@@ -40,19 +40,75 @@ pub fn symbol_request(key: &str) -> (&str, u16, u16) {
     (name, side, weight)
 }
 
-pub fn legacy_preferences() -> Option<Vec<u8>> {
+/// What the native app saved under `key` in its defaults, when this app runs under the native
+/// app's bundle ID. A sandboxed build reads the sandbox's defaults, so a sandboxed native app's
+/// data is visible to a sandboxed build and not to an unsandboxed one, and the reverse.
+#[cfg_attr(
+    not(any(target_os = "macos", target_os = "ios")),
+    allow(unused_variables)
+)]
+fn legacy_default(key: &str) -> Option<Vec<u8>> {
     #[cfg(any(target_os = "macos", target_os = "ios"))]
     {
-        use objc2_foundation::{NSBundle, NSString, NSUserDefaults};
+        use objc2_foundation::{NSString, NSUserDefaults};
 
-        let identifier = NSBundle::mainBundle().bundleIdentifier()?;
-        if identifier.to_string() == "com.fitzgeraldweb.mergeright" {
+        if is_native_identity() {
+            // The TestFlight build is sandboxed and keeps its defaults in its container, which
+            // is where its settings and accounts are if that is the build you used.
+            #[cfg(target_os = "macos")]
+            if let Some(saved) = container_default(key) {
+                return Some(saved);
+            }
             return NSUserDefaults::standardUserDefaults()
-                .dataForKey(&NSString::from_str("preferences"))
+                .dataForKey(&NSString::from_str(key))
                 .map(|data| data.to_vec());
         }
     }
     None
+}
+
+/// Reads one data value from a defaults plist, such as `preferences` or `accounts`.
+#[cfg(target_os = "macos")]
+fn plist_data(path: &std::path::Path, key: &str) -> Option<Vec<u8>> {
+    match plist::Value::from_file(path).ok()?.into_dictionary()?.remove(key)? {
+        plist::Value::Data(bytes) => Some(bytes),
+        _ => None,
+    }
+}
+
+/// What a sandboxed build of this app saved under `key`. An unsandboxed build can read it,
+/// because the sandbox keeps its defaults in the app's container and both builds have the same
+/// bundle ID and developer team. A build that is sandboxed itself reads its own defaults instead.
+#[cfg(target_os = "macos")]
+fn container_default(key: &str) -> Option<Vec<u8>> {
+    let home = std::path::PathBuf::from(std::env::var_os("HOME")?);
+    if home.to_string_lossy().contains("/Library/Containers/") {
+        return None;
+    }
+    plist_data(
+        &home.join("Library/Containers/com.fitzgeraldweb.mergeright/Data/Library/Preferences/com.fitzgeraldweb.mergeright.plist"),
+        key,
+    )
+}
+
+/// True when this app runs under the native app's bundle ID, so the native app's data is also
+/// this app's. A build under any other ID, such as a smoke test, never reads it.
+#[cfg(any(target_os = "macos", target_os = "ios"))]
+pub fn is_native_identity() -> bool {
+    use objc2_foundation::NSBundle;
+
+    NSBundle::mainBundle()
+        .bundleIdentifier()
+        .is_some_and(|identifier| identifier.to_string() == "com.fitzgeraldweb.mergeright")
+}
+
+pub fn legacy_preferences() -> Option<Vec<u8>> {
+    legacy_default("preferences")
+}
+
+/// The native app's accounts, ready to seed a store.
+pub fn legacy_accounts() -> Vec<crate::model::Account> {
+    crate::storage::legacy_accounts_from(legacy_default("accounts").as_deref())
 }
 
 #[cfg(target_os = "ios")]
@@ -588,5 +644,26 @@ mod tests {
         assert_eq!(symbol_request("clock.fill@9999@1"), ("clock.fill", 64, 400));
         assert!(validate_symbol_names(&["clock.fill@24@700".into()]).is_ok());
         assert!(validate_symbol_names(&["Clock".into()]).is_err());
+    }
+}
+
+#[cfg(all(test, target_os = "macos"))]
+mod plist_tests {
+    use super::*;
+
+    #[test]
+    fn a_defaults_plist_gives_up_its_data_values_only() {
+        let path = std::env::temp_dir().join(format!("{}.plist", uuid::Uuid::new_v4()));
+        let mut dictionary = plist::Dictionary::new();
+        dictionary.insert("preferences".into(), plist::Value::Data(b"{\"a\":1}".to_vec()));
+        dictionary.insert("notifiedKeys".into(), plist::Value::String("text".into()));
+        plist::Value::Dictionary(dictionary)
+            .to_file_binary(&path)
+            .unwrap();
+        assert_eq!(plist_data(&path, "preferences").as_deref(), Some(&b"{\"a\":1}"[..]));
+        assert_eq!(plist_data(&path, "notifiedKeys"), None);
+        assert_eq!(plist_data(&path, "missing"), None);
+        assert_eq!(plist_data(&path.with_extension("none"), "preferences"), None);
+        std::fs::remove_file(path).unwrap();
     }
 }

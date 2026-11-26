@@ -2176,6 +2176,7 @@ dependencies = [
  "objc2-user-notifications",
  "open",
  "percent-encoding",
+ "plist",
  "regex",
  "reqwest",
  "security-framework",

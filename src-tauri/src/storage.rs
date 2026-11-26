@@ -1,4 +1,4 @@
-use crate::model::{Account, Preferences, PullRequest};
+use crate::model::{decode_legacy_accounts, Account, Preferences, PullRequest};
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
@@ -28,6 +28,46 @@ pub struct Stored {
     pub suppressed: BTreeMap<String, i64>,
     pub reviewed: BTreeMap<String, ReviewMark>,
     pub notified: Vec<String>,
+    /// Set once the store has held an account, added here or imported. Removing every account
+    /// also clears the synced time and the pull requests, so without this the store would look
+    /// blank again and take the native accounts back, with their tokens already deleted.
+    pub had_accounts: bool,
+}
+
+impl Stored {
+    /// A store that has never held an account, a bookmark or a synced inbox. It is still the
+    /// blank one the app made on first launch, so nothing in it is the user's yet.
+    fn is_pristine(&self) -> bool {
+        !self.had_accounts
+            && self.accounts.is_empty()
+            && self.pull_requests.is_empty()
+            && self.bookmarks.is_empty()
+            && self.synced_at.is_none()
+    }
+
+    /// Fills a blank store from the native app. Accounts are taken whenever there are any.
+    /// Preferences are taken only while they are still the defaults. Returns whether anything
+    /// changed, so an import that finds nothing new writes nothing.
+    fn seed(
+        &mut self,
+        preferences: impl FnOnce() -> Option<Preferences>,
+        accounts: Vec<Account>,
+    ) -> bool {
+        let mut changed = false;
+        // The native preferences are not even read once the user has changed these ones.
+        if self.preferences == Preferences::default() {
+            if let Some(preferences) = preferences().filter(|saved| *saved != self.preferences) {
+                self.preferences = preferences;
+                changed = true;
+            }
+        }
+        if !accounts.is_empty() {
+            self.accounts = accounts;
+            self.had_accounts = true;
+            changed = true;
+        }
+        changed
+    }
 }
 
 fn decode_preferences<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Preferences, D::Error> {
@@ -68,30 +108,74 @@ impl Storage {
         &self,
         legacy_preferences: impl FnOnce() -> Option<Vec<u8>>,
     ) -> Result<Stored, String> {
+        self.load_or_import_with(legacy_preferences, Vec::new)
+    }
+
+    /// Loads the store. When there is none yet, or only the blank one a first launch made,
+    /// seeds it from the previous native app: its preferences, its account list, and its Linear
+    /// key. Its GitHub tokens need no copy, because an imported account keeps the native app's
+    /// Keychain account name as its id. `legacy_accounts` is only called when there is a store
+    /// to seed, so a plain `load` never reaches the Keychain.
+    pub fn load_or_import_with(
+        &self,
+        legacy_preferences: impl FnOnce() -> Option<Vec<u8>>,
+        legacy_accounts: impl FnOnce() -> Vec<Account>,
+    ) -> Result<Stored, String> {
         let Some(path) = &self.root else {
             return Ok(Stored::default());
         };
         let inbox = path.join("inbox.json");
         match inbox.symlink_metadata() {
-            Ok(metadata) if metadata.is_file() => fs::read(&inbox)
-                .map_err(|error| self.record_read_error(error))
-                .and_then(|bytes| {
-                    serde_json::from_slice::<Stored>(&bytes)
-                        .map_err(|error| self.record_read_error(error))
-                }),
+            Ok(metadata) if metadata.is_file() => {
+                let mut stored = fs::read(&inbox)
+                    .map_err(|error| self.record_read_error(error))
+                    .and_then(|bytes| {
+                        serde_json::from_slice::<Stored>(&bytes)
+                            .map_err(|error| self.record_read_error(error))
+                    })?;
+                if !stored.accounts.is_empty() {
+                    stored.had_accounts = true;
+                }
+                // A store made before the native data could be imported, and blank since,
+                // still takes it. Once it has held an account or synced, it is the user's.
+                // The import is best effort: a store that read fine is never made unreadable
+                // because the import could not be written.
+                if stored.is_pristine() {
+                    let mut seeded = stored.clone();
+                    let found = seeded.seed(
+                        || {
+                            legacy_preferences().and_then(|bytes| {
+                                Preferences::decode_legacy(&bytes, cfg!(target_os = "ios"))
+                            })
+                        },
+                        legacy_accounts(),
+                    );
+                    if found && write(&inbox, &seeded, true).is_ok() {
+                        import_linear_key();
+                        stored = seeded;
+                    }
+                }
+                Ok(stored)
+            }
             Ok(_) => Err(self.record_read_error("the inbox path is not a regular file")),
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                let Some(preferences) = legacy_preferences()
-                    .and_then(|bytes| Preferences::decode_legacy(&bytes, cfg!(target_os = "ios")))
-                else {
-                    return Ok(Stored::default());
-                };
-                let stored = Stored {
-                    preferences,
-                    ..Stored::default()
-                };
+                let mut stored = Stored::default();
+                let found = stored.seed(
+                    || {
+                            legacy_preferences().and_then(|bytes| {
+                                Preferences::decode_legacy(&bytes, cfg!(target_os = "ios"))
+                            })
+                        },
+                    legacy_accounts(),
+                );
+                if !found {
+                    return Ok(stored);
+                }
                 match private_directory(path).and_then(|()| write(&inbox, &stored, false)) {
-                    Ok(()) => Ok(stored),
+                    Ok(()) => {
+                        import_linear_key();
+                        Ok(stored)
+                    }
                     Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => self.load(),
                     Err(error) => Err(self.read_error.get_or_init(|| format!(
                         "Could not import preferences from the previous version: {error}. Check the storage path and restart MergeRight."
@@ -328,6 +412,280 @@ fn write<T: Serialize + ?Sized>(path: &Path, data: &T, replace: bool) -> std::io
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // The native app saved this under its `accounts` defaults key. The second entry is
+    // disabled, the third belongs to another provider, the fourth repeats the first, and
+    // the fifth has no login.
+    const NATIVE_ACCOUNTS: &str = r#"[
+        {"id":"github|github.com|me","provider":"github","host":"https://github.com",
+         "login":"Me","displayName":"Me Myself","avatarURL":"https://avatars.example/me.png",
+         "keychainRef":"github|github.com|me","isEnabled":true},
+        {"id":"github|ghe.example.test|work","provider":"github","host":"https://ghe.example.test/",
+         "login":"work","displayName":"work","keychainRef":"github|ghe.example.test|work",
+         "isEnabled":false},
+        {"id":"gitlab|gitlab.com|x","provider":"gitlab","host":"https://gitlab.com","login":"x",
+         "displayName":"x","keychainRef":"gitlab|gitlab.com|x","isEnabled":true},
+        {"id":"again","provider":"github","host":"https://github.com","login":"me",
+         "displayName":"me","keychainRef":"github|github.com|me","isEnabled":true},
+        {"id":"nologin","provider":"github","host":"https://github.com","displayName":"x",
+         "keychainRef":"github|github.com|nologin","isEnabled":true}
+    ]"#;
+
+    #[test]
+    fn native_accounts_import_with_their_keychain_names_as_ids() {
+        let accounts = decode_legacy_accounts(NATIVE_ACCOUNTS.as_bytes());
+        assert_eq!(accounts.len(), 2);
+        assert_eq!(accounts[0].id, "github|github.com|me");
+        assert_eq!(accounts[0].host, "https://github.com");
+        assert_eq!(accounts[0].login, "Me");
+        assert_eq!(accounts[0].display_name, "Me Myself");
+        assert_eq!(accounts[0].avatar_url, "https://avatars.example/me.png");
+        assert!(accounts[0].enabled);
+        assert_eq!(accounts[1].id, "github|ghe.example.test|work");
+        assert_eq!(accounts[1].host, "https://ghe.example.test");
+        assert_eq!(accounts[1].avatar_url, "");
+        assert!(!accounts[1].enabled);
+        assert!(decode_legacy_accounts(b"not json").is_empty());
+        assert!(decode_legacy_accounts(br#"{"accounts":[]}"#).is_empty());
+    }
+
+    #[test]
+    fn native_accounts_and_the_linear_key_import_once_into_a_new_store() {
+        let temp = TempDirectory(std::env::temp_dir().join(uuid::Uuid::new_v4().to_string()));
+        let storage = Storage::new(&temp.0, false);
+        save_secret("github|github.com|me", "ghp_native").unwrap();
+        save_secret(NATIVE_LINEAR_KEY, "lin_native").unwrap();
+
+        let imported = storage
+            .load_or_import_with(|| None, || decode_legacy_accounts(NATIVE_ACCOUNTS.as_bytes()))
+            .unwrap();
+        assert_eq!(imported.accounts.len(), 2);
+        assert_eq!(imported.preferences, Preferences::default());
+        // The token is found through the imported id, with nothing copied.
+        assert_eq!(secret(&imported.accounts[0].id).as_deref(), Some("ghp_native"));
+        assert_eq!(secret(LINEAR).as_deref(), Some("lin_native"));
+        assert_eq!(storage.load().unwrap().accounts, imported.accounts);
+
+        // Once the store exists it wins, and a second import changes nothing.
+        let again = storage
+            .load_or_import_with(|| panic!("existing inbox must win"), || panic!("same"))
+            .unwrap();
+        assert_eq!(again.accounts, imported.accounts);
+    }
+
+    #[test]
+    fn the_linear_import_never_replaces_a_key_saved_here() {
+        let temp = TempDirectory(std::env::temp_dir().join(uuid::Uuid::new_v4().to_string()));
+        let storage = Storage::new(&temp.0, false);
+        save_secret(LINEAR, "lin_here").unwrap();
+        save_secret(NATIVE_LINEAR_KEY, "lin_native").unwrap();
+        storage
+            .load_or_import_with(|| None, || decode_legacy_accounts(NATIVE_ACCOUNTS.as_bytes()))
+            .unwrap();
+        assert_eq!(secret(LINEAR).as_deref(), Some("lin_here"));
+    }
+
+    #[test]
+    fn nothing_to_import_writes_no_store() {
+        let temp = TempDirectory(std::env::temp_dir().join(uuid::Uuid::new_v4().to_string()));
+        let storage = Storage::new(&temp.0, false);
+        let loaded = storage
+            .load_or_import_with(|| None, Vec::new)
+            .unwrap();
+        assert!(loaded.accounts.is_empty());
+        assert!(!temp.0.join("inbox.json").exists());
+    }
+
+    #[test]
+    fn accounts_come_back_from_keychain_names_when_the_saved_list_is_gone() {
+        // iOS keeps Keychain items when an app is deleted, and loses the account list.
+        save_secret("github|github.com|me", "ghp_kept").unwrap();
+        save_secret("github|ghe.example.test|work", "ghp_work").unwrap();
+        save_secret(LINEAR, "lin").unwrap();
+        save_secret(NATIVE_LINEAR_KEY, "lin_native").unwrap();
+        save_secret("gitlab|gitlab.com|x", "glpat").unwrap();
+        save_secret("6a1f0c52-1d7e-4a39-8d61-0f6b3a9c2e44", "ghp_uuid").unwrap();
+        save_secret("github|github.com|", "ghp_nologin").unwrap();
+
+        let recovered = accounts_from_keychain();
+        assert_eq!(
+            recovered.iter().map(|a| a.id.as_str()).collect::<Vec<_>>(),
+            ["github|ghe.example.test|work", "github|github.com|me"]
+        );
+        assert_eq!(recovered[0].host, "https://ghe.example.test");
+        assert_eq!(recovered[0].login, "work");
+        assert_eq!(recovered[1].host, "https://github.com");
+        assert_eq!(recovered[1].display_name, "me");
+        assert!(recovered.iter().all(|a| a.enabled && a.avatar_url.is_empty()));
+
+        // A new store takes them, with no saved list at all.
+        let temp = TempDirectory(std::env::temp_dir().join(uuid::Uuid::new_v4().to_string()));
+        let storage = Storage::new(&temp.0, false);
+        let imported = storage.load_or_import_with(|| None, accounts_from_keychain).unwrap();
+        assert_eq!(imported.accounts, recovered);
+        assert_eq!(secret(&imported.accounts[1].id).as_deref(), Some("ghp_kept"));
+        assert_eq!(storage.load().unwrap().accounts, recovered);
+
+        // So does a blank store a first launch left behind.
+        let temp = TempDirectory(std::env::temp_dir().join(uuid::Uuid::new_v4().to_string()));
+        let storage = Storage::new(&temp.0, false);
+        storage.save(&Stored::default()).unwrap();
+        let loaded = storage.load_or_import_with(|| None, accounts_from_keychain).unwrap();
+        assert_eq!(loaded.accounts, recovered);
+
+        // The saved list wins over the Keychain, and an empty saved list is still a saved list:
+        // the user removed every account there, so leftover tokens must not bring them back.
+        assert_eq!(legacy_accounts_from(None), recovered);
+        assert!(legacy_accounts_from(Some(b"[]")).is_empty());
+        let temp = TempDirectory(std::env::temp_dir().join(uuid::Uuid::new_v4().to_string()));
+        let storage = Storage::new(&temp.0, false);
+        let saved = br#"[{"provider":"github","host":"https://github.com","login":"Me",
+            "displayName":"Me","keychainRef":"github|github.com|me","isEnabled":false}]"#;
+        let loaded = storage
+            .load_or_import_with(|| None, || legacy_accounts_from(Some(&saved[..])))
+            .unwrap();
+        assert_eq!(loaded.accounts.len(), 1);
+        assert!(!loaded.accounts[0].enabled);
+    }
+
+    #[test]
+    fn removing_every_account_never_brings_the_native_ones_back() {
+        let native = || decode_legacy_accounts(NATIVE_ACCOUNTS.as_bytes());
+        let temp = TempDirectory(std::env::temp_dir().join(uuid::Uuid::new_v4().to_string()));
+        let storage = Storage::new(&temp.0, false);
+        let mut stored = storage.load_or_import_with(|| None, native).unwrap();
+        assert!(stored.had_accounts);
+        // Removing the last account also clears the pull requests and the synced time, which
+        // leaves the store looking blank.
+        stored.accounts.clear();
+        stored.pull_requests.clear();
+        stored.synced_at = None;
+        storage.save(&stored).unwrap();
+        let again = storage.load_or_import_with(|| None, native).unwrap();
+        assert!(again.accounts.is_empty());
+
+        // The same holds for a store an earlier build wrote, which has accounts and no marker.
+        let temp = TempDirectory(std::env::temp_dir().join(uuid::Uuid::new_v4().to_string()));
+        let storage = Storage::new(&temp.0, false);
+        let mut older = Stored::default();
+        older.accounts = native();
+        storage.save(&older).unwrap();
+        let mut loaded = storage
+            .load_or_import_with(|| None, || panic!("a store with accounts is not blank"))
+            .unwrap();
+        assert!(loaded.had_accounts);
+        loaded.accounts.clear();
+        storage.save(&loaded).unwrap();
+        assert!(storage
+            .load_or_import_with(|| None, native)
+            .unwrap()
+            .accounts
+            .is_empty());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn an_import_that_cannot_be_written_leaves_the_store_usable() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let native = || decode_legacy_accounts(NATIVE_ACCOUNTS.as_bytes());
+        let temp = TempDirectory(std::env::temp_dir().join(uuid::Uuid::new_v4().to_string()));
+        let storage = Storage::new(&temp.0, false);
+        storage.save(&Stored::default()).unwrap();
+        let mode = fs::metadata(&temp.0).unwrap().permissions().mode();
+        fs::set_permissions(&temp.0, fs::Permissions::from_mode(0o500)).unwrap();
+        let loaded = storage.load_or_import_with(|| None, native);
+        fs::set_permissions(&temp.0, fs::Permissions::from_mode(mode)).unwrap();
+        // The store read fine, so a failed import must not turn it into a read error.
+        assert!(loaded.unwrap().accounts.is_empty());
+        assert!(storage.read_error().is_none());
+        assert_eq!(
+            storage.load_or_import_with(|| None, native).unwrap().accounts.len(),
+            2
+        );
+    }
+
+    #[test]
+    fn a_plain_load_never_touches_the_keychain() {
+        save_secret("github|github.com|me", "ghp_kept").unwrap();
+        let temp = TempDirectory(std::env::temp_dir().join(uuid::Uuid::new_v4().to_string()));
+        let storage = Storage::new(&temp.0, false);
+        assert!(storage.load().unwrap().accounts.is_empty());
+        assert!(!temp.0.join("inbox.json").exists());
+        storage.save(&Stored::default()).unwrap();
+        assert!(storage.load().unwrap().accounts.is_empty());
+    }
+
+    #[test]
+    fn the_same_user_on_the_same_host_imports_once() {
+        let list = br#"[
+            {"provider":"github","host":"https://github.com","login":"Me",
+             "keychainRef":"github|github.com|me","isEnabled":true},
+            {"provider":"github","host":"https://github.com/","login":"me",
+             "keychainRef":"stale-ref","isEnabled":true},
+            {"provider":"github","host":"https://ghe.example.test","login":"me",
+             "keychainRef":"github|ghe.example.test|me","isEnabled":true}
+        ]"#;
+        let accounts = decode_legacy_accounts(list);
+        assert_eq!(
+            accounts.iter().map(|a| a.id.as_str()).collect::<Vec<_>>(),
+            ["github|github.com|me", "github|ghe.example.test|me"]
+        );
+    }
+
+    #[test]
+    fn a_blank_store_made_before_the_import_still_takes_native_accounts() {
+        let temp = TempDirectory(std::env::temp_dir().join(uuid::Uuid::new_v4().to_string()));
+        let storage = Storage::new(&temp.0, false);
+        // What a first launch left behind: a store that never held an account.
+        storage.save(&Stored::default()).unwrap();
+        save_secret("github|github.com|me", "ghp_native").unwrap();
+        save_secret(NATIVE_LINEAR_KEY, "lin_native").unwrap();
+        let legacy_preferences = br#"{"pollIntervalSeconds":180}"#;
+
+        let loaded = storage
+            .load_or_import_with(
+                || Some(legacy_preferences.to_vec()),
+                || decode_legacy_accounts(NATIVE_ACCOUNTS.as_bytes()),
+            )
+            .unwrap();
+        assert_eq!(loaded.accounts.len(), 2);
+        assert_eq!(loaded.preferences.poll_interval_seconds, 180);
+        assert_eq!(secret(&loaded.accounts[0].id).as_deref(), Some("ghp_native"));
+        assert_eq!(secret(LINEAR).as_deref(), Some("lin_native"));
+        assert_eq!(storage.load().unwrap().accounts, loaded.accounts);
+    }
+
+    #[test]
+    fn a_store_the_user_has_used_never_takes_native_accounts() {
+        let temp = TempDirectory(std::env::temp_dir().join(uuid::Uuid::new_v4().to_string()));
+        let storage = Storage::new(&temp.0, false);
+        let mut synced = Stored::default();
+        synced.synced_at = Some(1);
+        storage.save(&synced).unwrap();
+        let loaded = storage
+            .load_or_import_with(
+                || panic!("a synced store must not read preferences"),
+                || panic!("a synced store must not read accounts"),
+            )
+            .unwrap();
+        assert!(loaded.accounts.is_empty());
+
+        // Preferences the user already changed survive an account import.
+        let temp = TempDirectory(std::env::temp_dir().join(uuid::Uuid::new_v4().to_string()));
+        let storage = Storage::new(&temp.0, false);
+        let mut changed = Stored::default();
+        changed.preferences.poll_interval_seconds = 240;
+        storage.save(&changed).unwrap();
+        let loaded = storage
+            .load_or_import_with(
+                || panic!("changed preferences must not be replaced"),
+                || decode_legacy_accounts(NATIVE_ACCOUNTS.as_bytes()),
+            )
+            .unwrap();
+        assert_eq!(loaded.accounts.len(), 2);
+        assert_eq!(loaded.preferences.poll_interval_seconds, 240);
+    }
 
     #[test]
     fn legacy_preferences_seed_only_a_new_store() {
@@ -593,6 +951,92 @@ mod tests {
 ))]
 const SERVICE: &str = "app.mergeright.token";
 pub const LINEAR: &str = "linear";
+
+/// The Keychain account name under which the native app kept its Linear key.
+const NATIVE_LINEAR_KEY: &str = "linear.key";
+
+/// The Keychain account names saved under this app's service. Listing them reads attributes
+/// only, never a token. Only an app running under the native bundle ID looks, because other
+/// builds share the service name and must not pick up the real accounts.
+#[cfg(all(any(target_os = "macos", target_os = "ios"), not(test)))]
+fn keychain_refs() -> Vec<String> {
+    use security_framework::item::{ItemClass, ItemSearchOptions, Limit};
+
+    if !crate::platform::is_native_identity() {
+        return Vec::new();
+    }
+    ItemSearchOptions::new()
+        .class(ItemClass::generic_password())
+        .service(SERVICE)
+        .load_attributes(true)
+        .limit(Limit::All)
+        .search()
+        .unwrap_or_default()
+        .iter()
+        .filter_map(|item| item.simplify_dict())
+        .filter_map(|attributes| attributes.get("acct").cloned())
+        .collect()
+}
+
+#[cfg(test)]
+fn keychain_refs() -> Vec<String> {
+    TEST_SECRETS.with(|secrets| secrets.borrow().keys().cloned().collect())
+}
+
+#[cfg(all(not(any(target_os = "macos", target_os = "ios")), not(test)))]
+fn keychain_refs() -> Vec<String> {
+    Vec::new()
+}
+
+/// Rebuilds accounts from Keychain account names of the form `github|host|login`. iOS keeps
+/// Keychain items after an app is deleted, while the account list in the app's own data goes.
+/// This gets the accounts back from the tokens that are still there. The name carries no
+/// display name or avatar, so the login stands in until the next sync.
+fn accounts_from_keychain() -> Vec<Account> {
+    let mut references = keychain_refs();
+    references.sort();
+    references.dedup();
+    references
+        .into_iter()
+        .filter_map(|reference| {
+            let mut parts = reference.splitn(3, '|');
+            let (provider, host, login) = (parts.next()?, parts.next()?, parts.next()?);
+            if provider != "github" || login.is_empty() || login.contains('|') {
+                return None;
+            }
+            let host = crate::engine::account_host(host).ok()?;
+            Some(Account {
+                login: login.to_owned(),
+                display_name: login.to_owned(),
+                id: reference,
+                host,
+                avatar_url: String::new(),
+                enabled: true,
+            })
+        })
+        .collect()
+}
+
+/// The native account list: from its saved defaults when that key is there, even when the list
+/// is empty because the user removed every account, and from the Keychain only when the key is
+/// absent, as it is after the iPhone app has been deleted.
+pub(crate) fn legacy_accounts_from(saved: Option<&[u8]>) -> Vec<Account> {
+    match saved {
+        Some(bytes) => decode_legacy_accounts(bytes),
+        None => accounts_from_keychain(),
+    }
+}
+
+/// Copies the native app's Linear key to the name this app uses. It never replaces a key that
+/// was already saved here.
+fn import_linear_key() {
+    if secret(LINEAR).is_some() {
+        return;
+    }
+    if let Some(key) = secret(NATIVE_LINEAR_KEY).filter(|key| !key.is_empty()) {
+        let _ = save_secret(LINEAR, &key);
+    }
+}
 
 // Unit tests use an in-memory store per test thread. The real functions use the login
 // Keychain under the same service as an installed app: tests would read and overwrite its
