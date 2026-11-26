@@ -4,7 +4,8 @@ use std::sync::LazyLock;
 
 #[derive(Debug, PartialEq, Eq, Serialize)]
 pub struct Release {
-    version: String,
+    build: String,
+    version: Option<String>,
     sections: Vec<Section>,
 }
 
@@ -35,13 +36,13 @@ impl Bundle {
         let current = build_key(&build)?;
         let mut releases = parse(markdown);
         releases.retain(|release| {
-            build_key(&release.version).is_some_and(|version| version.as_slice() > &[(0, "")])
+            build_key(&release.build).is_some_and(|version| version.as_slice() > &[(0, "")])
         });
         if releases.is_empty() {
             return None;
         }
         releases.retain(|release| {
-            build_key(&release.version).is_some_and(|version| version <= current)
+            build_key(&release.build).is_some_and(|version| version <= current)
         });
         Some(Self { build, releases })
     }
@@ -51,12 +52,12 @@ impl Bundle {
             return self
                 .releases
                 .iter()
-                .filter(|release| release.version == self.build)
+                .filter(|release| release.build == self.build)
                 .collect();
         };
         self.releases
             .iter()
-            .filter(|release| build_key(&release.version).is_some_and(|version| version > seen))
+            .filter(|release| build_key(&release.build).is_some_and(|version| version > seen))
             .collect()
     }
 }
@@ -103,8 +104,12 @@ fn parse(markdown: &str) -> Vec<Release> {
     let mut skipping = false;
     for line in markdown.lines().map(str::trim) {
         if let Some(tag) = line.strip_prefix("# ") {
+            let tag = tag.strip_prefix("build-").unwrap_or(tag);
+            let (build, version) = tag.split_once(' ').unwrap_or((tag, ""));
+            let version = version.trim();
             releases.push(Release {
-                version: tag.strip_prefix("build-").unwrap_or(tag).to_owned(),
+                build: build.to_owned(),
+                version: (!version.is_empty()).then(|| version.to_owned()),
                 sections: Vec::new(),
             });
             skipping = false;
@@ -155,10 +160,12 @@ mod tests {
         assert_eq!(
             notes
                 .iter()
-                .map(|release| release.version.as_str())
+                .map(|release| release.build.as_str())
                 .collect::<Vec<_>>(),
             ["1297", "910"]
         );
+        assert_eq!(notes[0].version.as_deref(), Some("0.1.3"));
+        assert_eq!(notes[1].version, None);
         assert_eq!(notes[0].sections.len(), 2);
         assert_eq!(notes[0].sections[0].title, "New");
         assert_eq!(
@@ -191,7 +198,7 @@ mod tests {
             bundle
                 .unseen(seen)
                 .into_iter()
-                .map(|release| release.version.as_str())
+                .map(|release| release.build.as_str())
                 .collect::<Vec<_>>()
         };
         assert_eq!(versions(None), ["1297"]);
@@ -200,6 +207,6 @@ mod tests {
         assert!(versions(Some("1297")).is_empty());
         let internal = Bundle::from_markdown(markdown, "1296".into()).unwrap();
         assert!(internal.unseen(None).is_empty());
-        assert_eq!(internal.unseen(Some("909"))[0].version, "910");
+        assert_eq!(internal.unseen(Some("909"))[0].build, "910");
     }
 }
