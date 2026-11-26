@@ -88,6 +88,15 @@ const detailView = createDetail({
     await selectPR(undefined);
   },
   onUpdate: refreshView,
+  onApprovalHeld: async (id) => {
+    // The neighbor an own write would open if this row left now.
+    const ids = visibleRows().map(row => row.id);
+    const next = pushedPRChange(id, ids, ids.filter(row => row !== id), { recentWrite: true }).next;
+    if (next && current?.selected === id) await selectPR(next, true);
+  },
+  onApprovalUndone: async (id) => {
+    if (current?.selected !== id) await selectPR(id, true);
+  },
 });
 const settingsView = createSettings({
   dialog: $("settings-dialog"), engine, desktop, mac, onUpdate: refreshView,

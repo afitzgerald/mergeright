@@ -306,7 +306,7 @@ function patchView(file, threads, split, wrap, highlightsSyntax, hideWhitespace,
   return `<div class="patch ${split ? "split" : "unified"} ${wrap ? "wrap" : ""}" aria-label="File diff">${lines.join("")}</div>`;
 }
 
-export function createDetail({ element, engine, onClose, onUpdate, onSelect, rowFor }) {
+export function createDetail({ element, engine, onClose, onUpdate, onSelect, rowFor, onApprovalHeld, onApprovalUndone }) {
   let selected;
   let summary;
   let loadedSummary;
@@ -2775,7 +2775,10 @@ ${escape(text)}</pre>` : "";
     if (id === selected) render();
     // The approval waits behind Undo. Keep the draft until it is really sent, so Undo or a
     // failed send leaves the summary and line comments in place.
+    // Move on while Undo shows; Undo brings the pull request back.
+    if (result?.approval) void onApprovalHeld?.(id);
     if (result?.approval) void engine("awaitApproval", { approval: result.approval }).then(outcome => {
+      if (outcome === "cancelled") void onApprovalUndone?.(id);
       if (outcome !== "sent") return;
       clearSentDraft(id, sent);
       if (id === selected) render();

@@ -9,7 +9,7 @@ const detail = { pr, preferences: { firstDetailTab: "files" },
 const tick = () => new Promise(resolve => setImmediate(resolve));
 
 // Desktop screen whose engine holds the approval until the test settles it.
-function screen() {
+function screen(moves = []) {
   const classes = new Set(["desktop"]);
   const classList = { contains: name => classes.has(name), toggle() {}, remove() {} };
   globalThis.document = { body: { classList } };
@@ -21,6 +21,7 @@ function screen() {
   let settle;
   const view = createDetail({
     element, onUpdate: async () => {},
+    onApprovalHeld: id => moves.push(["held", id]), onApprovalUndone: id => moves.push(["undone", id]),
     engine: async (action, payload) => {
       if (action === "write") return { approval: "a1" };
       if (action === "awaitApproval") return new Promise(resolve => { settle = resolve; });
@@ -46,10 +47,10 @@ function screen() {
 }
 
 // Queues one line comment and a summary, then approves. Returns the screen with the hold pending.
-async function held() {
+async function held(moves) {
   const nativeFormData = globalThis.FormData;
   globalThis.FormData = class { constructor(form) { return new Map(Object.entries(form.fields)); } };
-  const s = screen();
+  const s = screen(moves);
   await s.open();
   await s.click("inlineForm", "RIGHT:5");
   await s.submit("line", { body: "Queued question", mode: "queue" });
@@ -93,3 +94,15 @@ test("text added during the hold survives a sent approval", async () => {
     assert.doesNotMatch(html, /Queued question/);
   } finally { restore(); }
 });
+
+for (const [outcome, expected] of [["cancelled", [["held", "pr"], ["undone", "pr"]]], ["sent", [["held", "pr"]]]]) {
+  test("approving moves on at once and only Undo moves back: " + outcome, async () => {
+    const moves = [];
+    const { s, restore } = await held(moves);
+    try {
+      assert.deepEqual(moves, [["held", "pr"]]);
+      await s.settle(outcome);
+      assert.deepEqual(moves, expected);
+    } finally { restore(); }
+  });
+}
