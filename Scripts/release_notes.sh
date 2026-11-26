@@ -18,7 +18,7 @@ gh api "repos/${GITHUB_REPOSITORY}/releases/generate-notes" \
   # Not this tag: a re-run after its release exists would list it twice.
   gh release list --repo "$GITHUB_REPOSITORY" --limit 10 --json tagName,name |
     jq -r --arg tag "$tag" '[.[] | select(.tagName != $tag) |
-      [.tagName, (if (.tagName | startswith("mac-v")) then
+      [.tagName, (if (.tagName | test("^(mac|desktop)-v")) then
         (.name | capture("\\(build (?<n>[0-9]+)\\)$") | "build-" + .n)
         else .tagName end)]] | .[:9][] | @tsv' |
     while IFS=$'\t' read -r previous heading; do

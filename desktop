@@ -1,0 +1,70 @@
+#!/usr/bin/env bash
+# Local desktop release entry point. With no arguments, build without publishing.
+set -euo pipefail
+cd "$(dirname "$0")"
+
+usage() {
+    cat <<'HELP'
+Usage: ./desktop [build | publish | publish-installers]
+
+  build               Build all five packages locally (default).
+  publish             Build and publish the next version for all desktops.
+  publish-installers  Publish Windows and Ubuntu for the current Homebrew version.
+HELP
+}
+
+[[ $# -le 1 ]] || { usage >&2; exit 2; }
+platform=desktop
+case ${1:-build} in
+    build) export RELEASE=0 ;;
+    publish) export RELEASE=1 ;;
+    publish-installers) export RELEASE=1; platform=windows-ubuntu ;;
+    -h|--help|help) usage; exit ;;
+    *) usage >&2; exit 2 ;;
+esac
+
+if [[ $platform = desktop && -z ${MAC_SIGN_IDENTITY:-} ]]; then
+    identities=$(security find-identity -v -p codesigning |
+        sed -nE 's/^ *[0-9]+\) ([[:xdigit:]]+) "Developer ID Application: .*"$/\1/p')
+    if [[ -z $identities || $identities = *$'\n'* ]]; then
+        echo 'Set MAC_SIGN_IDENTITY to the Developer ID Application identity to use.' >&2
+        exit 1
+    fi
+    export MAC_SIGN_IDENTITY="$identities"
+fi
+
+started_colima=false
+release_checkout=
+cleanup() {
+    if [[ -n $release_checkout ]]; then
+        git worktree remove "$release_checkout"
+    fi
+    if [[ $started_colima = true ]]; then
+        colima stop
+    fi
+}
+trap cleanup EXIT
+
+if ! docker info >/dev/null 2>&1; then
+    context=$(docker context show)
+    if [[ -n ${DOCKER_HOST:-} || ( $context != default && $context != colima ) ]] || ! command -v colima >/dev/null; then
+        echo "Start Docker for context $context, then rerun ./desktop." >&2
+        exit 1
+    fi
+    export DOCKER_CONTEXT=colima
+    if ! docker info >/dev/null 2>&1; then
+        colima start --activate=false
+        started_colima=true
+    fi
+fi
+if [[ $RELEASE = 1 ]]; then
+    git fetch -q origin main
+    mkdir -p .build
+    checkout=$(mktemp -d "$PWD/.build/release.XXXXXX")
+    git worktree add -q --detach "$checkout" FETCH_HEAD
+    release_checkout=$checkout
+    export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$PWD/src-tauri/target}"
+    Scripts/release.sh "$platform" "$release_checkout"
+else
+    Scripts/release.sh "$platform"
+fi

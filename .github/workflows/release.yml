@@ -1,4 +1,6 @@
-# Manually dispatch an Apple release through Scripts/release.sh.
+# Manually dispatch an Apple release through Scripts/release.sh, or build Windows and
+# Ubuntu installers on native runners. Only main can publish a GitHub release.
+# docs/releasing.md describes each option and its credentials.
 name: Release
 
 on:
@@ -8,7 +10,7 @@ on:
         description: Build target (both sends iOS and Mac to TestFlight)
         type: choice
         default: both
-        options: [both, macos, ios, zip, brew]
+        options: [both, macos, ios, zip, brew, windows-ubuntu]
       release:
         description: Publish the private GitHub release (main only)
         type: boolean
@@ -26,6 +28,7 @@ permissions:
 
 jobs:
   release:
+    if: inputs.platform != 'windows-ubuntu'
     runs-on: ${{ vars.RELEASE_RUNNER || 'macos-latest' }}
     timeout-minutes: 90
     steps:
@@ -113,3 +116,137 @@ jobs:
         run: |
           rm -f "$RUNNER_TEMP/asc.p8" "$RUNNER_TEMP/dev.p12"
           security delete-keychain "$RUNNER_TEMP/signing.keychain-db" 2>/dev/null || true
+
+  desktop-version:
+    if: inputs.platform == 'windows-ubuntu'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    outputs:
+      build: ${{ steps.version.outputs.build }}
+      version: ${{ steps.version.outputs.version }}
+      commit: ${{ steps.version.outputs.commit }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+
+      - run: sudo apt-get install -y ripgrep
+
+      - name: Check dependency age
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: Scripts/dependency_age.sh
+
+      - name: Assign one version to all four installers
+        id: version
+        run: |
+          build=$(( ($(date +%s) - 1750000000) / 60 ))
+          source Scripts/desktop-installers.sh
+          version=$(homebrew_release_version)
+          commit=$(mac_release_commit "$version")
+          {
+            echo "commit=$commit"
+            echo "build=$build"
+            echo "version=$version"
+          } >> "$GITHUB_OUTPUT"
+
+  desktop-build:
+    needs: desktop-version
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-24.04
+            target: x86_64-unknown-linux-gnu
+            asset_suffix: ubuntu-amd64.deb
+          - runner: ubuntu-24.04-arm
+            target: aarch64-unknown-linux-gnu
+            asset_suffix: ubuntu-arm64.deb
+          - runner: windows-2025
+            target: x86_64-pc-windows-msvc
+            asset_suffix: windows-x64-setup.exe
+          - runner: windows-11-arm
+            target: aarch64-pc-windows-msvc
+            asset_suffix: windows-arm64-setup.exe
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 90
+    env:
+      PACKAGE_VERSION: ${{ needs.desktop-version.outputs.version }}
+      RUST_TARGET: ${{ matrix.target }}
+      ASSET: ${{ format('MergeRight-{0}-{1}', needs.desktop-version.outputs.version, matrix.asset_suffix) }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Check out the app source used for the Homebrew release
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.desktop-version.outputs.commit }}
+          path: app-source
+
+      - name: Install Ubuntu build dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential cmake file pkg-config libwebkit2gtk-4.1-dev \
+            libxdo-dev libssl-dev libayatana-appindicator3-dev librsvg2-dev libsecret-1-dev
+
+      - name: Build installer
+        shell: bash
+        run: |
+          rustup target add "$RUST_TARGET"
+          cargo install tauri-cli --version '^2' --locked
+          source Scripts/desktop-installers.sh
+          output="$PWD/dist"
+          cd app-source
+          build_desktop_installer "$RUST_TARGET" "$PACKAGE_VERSION" "$output"
+
+      - name: Check Ubuntu package and install it
+        if: runner.os == 'Linux'
+        run: |
+          test "$(dpkg-deb -f "dist/$ASSET" Architecture)" = "$(dpkg --print-architecture)"
+          test "$(dpkg-deb -f "dist/$ASSET" Version)" = "$PACKAGE_VERSION"
+          sudo apt-get install -y "./dist/$ASSET"
+          test -x /usr/bin/mergeright
+
+      - name: Check Windows installer and install it
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $installer = Get-Item "dist/$env:ASSET"
+          $result = Start-Process -FilePath $installer.FullName -ArgumentList '/S' -Wait -PassThru
+          if ($result.ExitCode -ne 0) { throw "Installer exited with $($result.ExitCode)" }
+          $app = Get-Item "$env:LOCALAPPDATA/MergeRight/mergeright.exe"
+          if ($app.VersionInfo.ProductVersion -ne $env:PACKAGE_VERSION) {
+            throw "Installed version $($app.VersionInfo.ProductVersion) differs from $env:PACKAGE_VERSION"
+          }
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ${{ env.ASSET }}
+          path: dist/${{ env.ASSET }}
+          if-no-files-found: error
+          overwrite: true
+
+  desktop-publish:
+    needs: [desktop-version, desktop-build]
+    if: inputs.release && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: MergeRight-*
+          path: dist
+          merge-multiple: true
+      - name: Publish the private Windows and Ubuntu release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_BUILD: ${{ needs.desktop-version.outputs.build }}
+          APP_COMMIT: ${{ needs.desktop-version.outputs.commit }}
+          PACKAGE_VERSION: ${{ needs.desktop-version.outputs.version }}
+        run: |
+          source Scripts/desktop-installers.sh
+          publish_desktop_installers "$RELEASE_BUILD" "$PACKAGE_VERSION" dist "$APP_COMMIT"

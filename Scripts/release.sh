@@ -3,7 +3,7 @@
 # What's New, and the GitHub release `build-<N>` cut once the builds are done.
 # .github/workflows/release.yml runs this, and so does a laptop.
 #
-#   Scripts/release.sh [both|macos|ios|zip|brew]
+#   Scripts/release.sh [both|macos|ios|zip|brew|desktop|windows-ubuntu]
 #
 # both   ios and macos, under one build number. This is the normal release.
 # ios    archives and uploads the iPhone app to TestFlight.
@@ -14,6 +14,8 @@
 #        or, when that is unset, ad hoc. Notarization is not done here; see docs/signing.md.
 #        Not part of `both`.
 #
+# desktop builds the notarized Mac ZIP and four installers at one version.
+# windows-ubuntu builds four installers on a Mac and publishes them together.
 # brew   publishes a Developer ID signed, notarized Apple Silicon app to the private tap.
 #
 # ios, macos and both need DEVELOPMENT_TEAM (your Apple team ID). XC_AUTH carries an App Store
@@ -22,16 +24,18 @@
 # folder instead of uploading it, to check the signing without publishing a build.
 # RELEASE=0 skips the notes and the GitHub release. Needs `gh` signed in (GH_TOKEN on a runner).
 set -euo pipefail
-cd "$(dirname "$0")/.."
+tools_dir=$(cd "$(dirname "$0")" && pwd)
+output_root="$tools_dir/../dist"
+cd "${2:-$tools_dir/..}"
 
 platform=${1:-both}
-case $platform in both|macos|ios|zip|brew) ;; *) echo "usage: $0 [both|macos|ios|zip|brew]" >&2; exit 2 ;; esac
+case $platform in both|macos|ios|zip|brew|desktop|windows-ubuntu) ;; *) echo "usage: $0 [both|macos|ios|zip|brew|desktop|windows-ubuntu]" >&2; exit 2 ;; esac
 RELEASE=${RELEASE:-1}
 EXPORT_DESTINATION=${EXPORT_DESTINATION:-upload}
 
 # A release names the commit it was built from, so a laptop must be building main itself,
 # not a feature branch and not a stale main. A runner checks out exactly the pushed commit.
-if [ -z "${GITHUB_ACTIONS:-}" ] && [ "$RELEASE" = 1 ]; then
+if [[ -z ${GITHUB_ACTIONS:-} && $RELEASE = 1 ]]; then
     git fetch -q origin main
     if [ "$(git rev-parse HEAD)" != "$(git rev-parse origin/main)" ]; then
         echo "HEAD is not origin/main. Run git switch --detach origin/main, or set RELEASE=0." >&2
@@ -42,18 +46,18 @@ if [ -z "${GITHUB_ACTIONS:-}" ] && [ "$RELEASE" = 1 ]; then
         exit 1
     fi
 fi
-if [ "$platform" = brew ]; then
+if [[ $platform = brew || $platform = desktop ]]; then
     : "${MAC_SIGN_IDENTITY:?set MAC_SIGN_IDENTITY to your Developer ID Application identity}"
     if [ "$(uname -m)" != arm64 ]; then
         echo "The Homebrew cask requires an Apple Silicon build." >&2
         exit 1
     fi
-elif [ "$platform" != zip ]; then
+elif [[ "$platform" != zip && "$platform" != windows-ubuntu ]]; then
     : "${DEVELOPMENT_TEAM:?set DEVELOPMENT_TEAM to your Apple team ID}"
 fi
 # A laptop can sign and upload with an App Store Connect key instead of the Apple ID session in
 # Xcode, which Apple expires from time to time. See .envrc.example. An XC_AUTH passed in wins.
-if [ -z "${XC_AUTH:-}" ] && [ -n "${ASC_KEY_PATH:-}" ]; then
+if [ "$platform" != windows-ubuntu ] && [ -z "${XC_AUTH:-}" ] && [ -n "${ASC_KEY_PATH:-}" ]; then
     : "${ASC_KEY_ID:?ASC_KEY_PATH is set but ASC_KEY_ID is not}"
     : "${ASC_ISSUER_ID:?ASC_KEY_PATH is set but ASC_ISSUER_ID is not}"
     XC_AUTH="-authenticationKeyPath $ASC_KEY_PATH -authenticationKeyID $ASC_KEY_ID -authenticationKeyIssuerID $ASC_ISSUER_ID"
@@ -68,10 +72,31 @@ Scripts/dependency_age.sh
 export XC_BUILD=${XC_BUILD:-$(( ($(date +%s) - 1750000000) / 60 ))}
 GITHUB_REPOSITORY=${GITHUB_REPOSITORY:-$(gh repo view "$(git remote get-url origin)" --json nameWithOwner -q .nameWithOwner)}
 export GITHUB_REPOSITORY
+if [[ $platform = windows-ubuntu || $platform = desktop ]]; then
+    # shellcheck source=Scripts/desktop-installers.sh
+    source "$tools_dir/desktop-installers.sh"
+fi
+if [ "$platform" = windows-ubuntu ]; then
+    version=$(homebrew_release_version)
+    commit=$(mac_release_commit "$version")
+    source_dir=$(mktemp -d)
+    trap 'rm -rf "$source_dir"' EXIT
+    git archive "$commit" | tar -x -C "$source_dir"
+    export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$PWD/src-tauri/target}"
+    mkdir -p "$output_root"
+    dir=$(mktemp -d "$output_root/MergeRight-$version.XXXXXX")
+    cd "$source_dir"
+    build_desktop_installers "$version" "$dir"
+    echo "Windows and Ubuntu $version installers: $dir"
+    if [ "$RELEASE" = 1 ]; then
+        publish_desktop_installers "$XC_BUILD" "$version" "$dir" "$commit"
+    fi
+    exit 0
+fi
 dir=${RUNNER_TEMP:-$(mktemp -d)}
 tag="build-$XC_BUILD"
 title="Build $XC_BUILD"
-if [ "$platform" = brew ]; then
+if [[ $platform = brew || $platform = desktop ]]; then
     # Remote tags also cover releases whose cask update still needs a retry.
     mac_version=$(git ls-remote --tags --refs origin 'refs/tags/mac-v*' | python3 -c '
 import json, re, sys
@@ -85,14 +110,18 @@ print(f"{major}.{minor}.{patch + 1}")')
     tag="mac-v$mac_version"
     title="MergeRight $mac_version (build $XC_BUILD)"
     echo "Building $title"
+    if [ "$platform" = desktop ]; then
+        mkdir -p "$output_root"
+        desktop_dir=$(mktemp -d "$output_root/MergeRight-$mac_version.XXXXXX")
+    fi
 fi
 
 # WhatsNew.md is tracked as a placeholder so every build has a file to bundle. A release swaps
 # the real notes in for the builds and puts the placeholder back on exit.
-placeholder=$(cat WhatsNew.md)
-trap 'printf "%s\n" "$placeholder" > WhatsNew.md' EXIT
 if [ "$RELEASE" = 1 ]; then
-    Scripts/release_notes.sh "$tag" "$dir"
+    placeholder=$(cat WhatsNew.md)
+    trap 'printf "%s\n" "$placeholder" > WhatsNew.md' EXIT
+    "$tools_dir/release_notes.sh" "$tag" "$dir"
     cp "$dir/WhatsNew.md" WhatsNew.md
     cat WhatsNew.md
 fi
@@ -109,12 +138,12 @@ export_options() {
 # build's notes, because without them What's New silently shows nothing. Leaves it unsigned
 # and prints its path.
 mac_app() {
-    if [ "$platform" = brew ]; then
+    if [[ $platform = brew || $platform = desktop ]]; then
         cargo tauri build --bundles app --no-sign --config "{\"version\":\"$mac_version\"}" >&2
     else
         cargo tauri build --bundles app --no-sign >&2
     fi
-    local app=src-tauri/target/release/bundle/macos/MergeRight.app
+    local app="${CARGO_TARGET_DIR:-src-tauri/target}/release/bundle/macos/MergeRight.app"
     /usr/libexec/PlistBuddy -c "Set :CFBundleVersion $XC_BUILD" "$app/Contents/Info.plist"
     if [ "$RELEASE" = 1 ] && ! rg -q "^# build-$XC_BUILD\$" "$app/Contents/Resources/WhatsNew.md"; then
         echo "MergeRight.app does not carry the notes for build-$XC_BUILD" >&2
@@ -125,7 +154,7 @@ mac_app() {
 
 assets=()
 
-if [ "$platform" = zip ] || [ "$platform" = brew ]; then
+if [[ $platform = zip || $platform = brew || $platform = desktop ]]; then
     app=$(mac_app)
     identity=${MAC_SIGN_IDENTITY:--}
     if [ "$identity" = - ]; then
@@ -136,7 +165,7 @@ if [ "$platform" = zip ] || [ "$platform" = brew ]; then
     fi
     codesign --verify --deep --strict "$app"
     ditto -c -k --keepParent "$app" "$dir/MergeRight-$XC_BUILD.zip"
-    if [ "$platform" = brew ]; then
+    if [[ $platform = brew || $platform = desktop ]]; then
         codesign --verify --strict -R='anchor apple generic and certificate leaf[field.1.2.840.113635.100.6.1.13] exists' "$app"
         executable=$(/usr/libexec/PlistBuddy -c "Print :CFBundleExecutable" "$app/Contents/Info.plist")
         lipo -verify_arch arm64 "$app/Contents/MacOS/$executable"
@@ -154,6 +183,12 @@ if [ "$platform" = zip ] || [ "$platform" = brew ]; then
     else
         assets+=("$dir/MergeRight-$XC_BUILD.zip")
     fi
+fi
+
+if [ "$platform" = desktop ]; then
+    cp "${assets[0]}" "$desktop_dir/"
+    build_desktop_installers "$mac_version" "$desktop_dir"
+    echo "All five desktop packages: $desktop_dir"
 fi
 
 if [ "$platform" = macos ] || [ "$platform" = both ]; then
@@ -209,7 +244,10 @@ fi
 if [ "$RELEASE" = 1 ]; then
     gh release create "$tag" --repo "$GITHUB_REPOSITORY" --target "$(git rev-parse HEAD)" \
         --title "$title" --notes-file "$dir/notes.md" ${assets[@]+"${assets[@]}"}
-    if [ "$platform" = brew ]; then
-        Scripts/publish-cask.sh "$mac_version"
+    if [[ $platform = brew || $platform = desktop ]]; then
+        "$tools_dir/publish-cask.sh" "$mac_version"
+    fi
+    if [ "$platform" = desktop ]; then
+        publish_desktop_installers "$XC_BUILD" "$mac_version" "$desktop_dir" "$(git rev-parse HEAD)"
     fi
 fi

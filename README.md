@@ -2,7 +2,7 @@
 
 MergeRight gathers open pull requests from your GitHub and GitHub Enterprise accounts. Its inbox groups them by who needs to act and explains why each pull request has its rank.
 
-MergeRight runs on macOS 27, Ubuntu 24.04 LTS, and iOS 27. Rust handles pull request data and triage. A Tauri webview hosts the shared interface.
+MergeRight runs on macOS 27, Windows 11, Ubuntu 24.04 LTS, and iOS 27. Rust handles pull request data and triage. A Tauri webview hosts the shared interface.
 
 | Location | Responsibility |
 | --- | --- |
@@ -47,6 +47,29 @@ For updates, run `brew update`, then upgrade while signed in to GitHub CLI:
 ```sh
 brew upgrade --cask afitzgerald/mergeright/mergeright
 ```
+
+## Install or upgrade on Windows and Ubuntu
+
+Open [private releases](https://github.com/afitzgerald/mergeright-tauri/releases) with a GitHub account that can read the repository. Choose the latest release titled **Windows and Ubuntu**. Download the asset for your system. Replace `<version>` with the release version.
+
+| System | Release asset | Install or upgrade |
+| --- | --- | --- |
+| Windows 11, Intel or AMD 64-bit | `MergeRight-<version>-windows-x64-setup.exe` | Close MergeRight and run the installer. |
+| Windows 11, Arm64 | `MergeRight-<version>-windows-arm64-setup.exe` | Close MergeRight and run the installer. |
+| Ubuntu 24.04 LTS, Intel or AMD 64-bit | `MergeRight-<version>-ubuntu-amd64.deb` | Run the command below in the download directory. |
+| Ubuntu 24.04 LTS, Arm64 | `MergeRight-<version>-ubuntu-arm64.deb` | Run the command below in the download directory. |
+
+```sh
+sudo apt install "./MergeRight-<version>-ubuntu-$(dpkg --print-architecture).deb"
+```
+
+Windows requires the WebView2 Runtime. The installer is unsigned, so Windows may show an unknown publisher. On Ubuntu, run MergeRight in a desktop session with a Secret Service keyring such as GNOME Keyring. To upgrade on either system, download the installer from the newer release and repeat the install step.
+
+## Build and publish desktop releases
+
+On your Mac, run `./desktop` to build all five packages locally. Run `./desktop publish`
+to publish a new version, or `./desktop publish-installers` to publish Windows and Ubuntu
+for the current Homebrew version. See [one-time setup and release details](docs/releasing.md).
 
 ## Build and run on macOS
 
