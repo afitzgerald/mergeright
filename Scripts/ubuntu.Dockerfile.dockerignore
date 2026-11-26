@@ -1,0 +1,8 @@
+*
+!src-tauri
+src-tauri/target
+src-tauri/gen/schemas
+!ui
+!LICENSE
+!THIRD_PARTY_NOTICES.md
+!WhatsNew.md

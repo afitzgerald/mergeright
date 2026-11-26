@@ -1,21 +1,34 @@
 # Releasing
 
-A release builds the Mac and iPhone apps from one commit with one build number, bundles the
-release notes into both as What's New, and creates a GitHub release named `build-<N>`.
+Run these commands from the repository root on your Mac:
+
+| Command | Result |
+| --- | --- |
+| `./desktop` | Build the next version from the working tree. Write the notarized Mac ZIP and four Windows and Ubuntu installers together under `dist/`. |
+| `./desktop publish` | Build all five packages from a temporary checkout of `origin/main`, then publish the Mac release, update Homebrew, and publish the matching Windows and Ubuntu release. |
+| `./desktop publish-installers` | Publish Windows and Ubuntu for the version already live on Homebrew. This also completes a release if the Mac publication succeeded before the Windows and Ubuntu upload failed. |
+
+Run `./desktop --help` for a reminder. The wrapper selects the sole Developer ID
+Application identity in your keychain. If you have several, set `MAC_SIGN_IDENTITY`.
+It uses the existing notarization profile and GitHub CLI login. It starts and stops
+Colima when needed. The signing and cross-build toolchain setup is below.
+
+The two private releases use `mac-vX.Y.Z` and `desktop-vX.Y.Z`. TestFlight remains a
+separate command, `Scripts/release.sh both`.
 
 ## What a release does
 
-`Scripts/release.sh [both|macos|ios]` runs these steps. `.github/workflows/release.yml` runs the
-same script, so a laptop and CI make the same release.
+`Scripts/release.sh [both|macos|ios|zip|brew|windows-ubuntu]` runs from the repository root. The manual Release workflow uses the same
+installer names, versions, and publishing commands.
 
 1. **Checks the tree.** On a laptop it must be a clean `origin/main`.
 2. **Checks dependency age.** Nothing under 72 hours old ships (`Scripts/dependency_age.sh`).
 3. **Picks the build number.** Minutes since an arbitrary epoch. It becomes the tag `build-<N>`
    and the apps' `CFBundleVersion`. What's New keys on that number, so the two must agree.
-4. **Writes the notes** (`Scripts/release_notes.sh`). GitHub generates notes for the new tag,
+4. **Writes the Apple release notes** (`Scripts/release_notes.sh`). GitHub generates notes for the new tag,
    grouped by `.github/release.yml`. The script adds the last nine releases' notes, each under
    `# build-N`, newest first. A user who skips a few updates then sees all of them.
-5. **Builds the apps with the notes bundled.**
+5. **Builds the selected apps.**
    - Mac (`macos`): `cargo tauri build`, then sets `CFBundleVersion` and verifies the notes are
      in `Contents/Resources/WhatsNew.md`. It signs the app ad hoc with the sandbox entitlements
      in `src-tauri/macos-appstore.entitlements`, assembles an `.xcarchive` around it by hand,
@@ -26,7 +39,10 @@ same script, so a laptop and CI make the same release.
      export, which uploads to TestFlight.
    - Direct download (`zip`): the unsandboxed Mac app, signed and zipped into the GitHub
      release. Not part of `both`.
-6. **Creates the GitHub release** after both builds succeed. A failed run leaves no release
+   - Homebrew (`brew`): signs and notarizes the Mac app for the private tap.
+   - Windows and Ubuntu (`windows-ubuntu`): builds four installers locally and publishes
+     them together with GitHub-generated notes.
+6. **Creates the GitHub release** after every selected build succeeds. A failed run leaves no release
    behind, so the next run's generated notes still cover the same pull requests.
 
 `WhatsNew.md` at the repository root is a placeholder, so local builds have a file to bundle and
@@ -88,6 +104,41 @@ If the release succeeded but the cask write failed, run `Scripts/publish-cask.sh
 this checkout with an authorized GitHub CLI login. Use the version from tag `mac-vX.Y.Z`. The
 command can be retried. TestFlight and direct-download releases leave the cask at its last
 Homebrew build.
+
+## Publish the Windows and Ubuntu installers
+
+Run the release from your Mac. Install the Tauri CLI and the Windows cross-build
+toolchain once:
+
+```sh
+brew install llvm lld cmake makensis
+cargo install tauri-cli --version '^2' --locked
+cargo install cargo-xwin --version '=0.24.1' --locked
+rustup target add x86_64-pc-windows-msvc aarch64-pc-windows-msvc
+```
+
+Start a local Docker engine with Buildx support for `linux/amd64` and `linux/arm64`.
+On Apple Silicon, an engine with Rosetta support speeds up the amd64 build.
+The first build downloads the Ubuntu toolchains. Later releases reuse Docker and Cargo caches.
+
+```sh
+RELEASE=0 Scripts/release.sh windows-ubuntu   # Build and inspect without publishing
+Scripts/release.sh windows-ubuntu             # Build and publish from clean origin/main
+```
+
+The command cross-builds the unsigned Windows installers and builds and checks each
+Debian package inside Ubuntu 24.04. All four installers use the version in the published Homebrew cask and build
+from its `mac-vX.Y.Z` commit. Publish the Mac release first. The separate
+`desktop-vX.Y.Z` release then points to the same commit. Rebuilding before the
+next Mac release keeps the same version. The command
+prints the output directory under `dist/`. Publishing uses your local GitHub CLI login
+and starts only after all four builds succeed.
+
+**Manual GitHub fallback.** Select **Actions → Release → Run workflow → windows-ubuntu**
+to use native Windows and Ubuntu runners. Each runner installs its package and checks the
+executable. On `main`, leave **release** checked to publish. A branch run or an unchecked
+**release** leaves the installers in the workflow's Artifacts section. Pushes and tags
+do not start a release.
 
 ## The Mac TestFlight build is sandboxed
 
