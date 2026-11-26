@@ -7,7 +7,7 @@ use crate::{
 use futures_util::FutureExt;
 use serde_json::{json, Map, Value};
 use std::{
-    collections::{BTreeSet, HashMap, HashSet},
+    collections::{BTreeMap, BTreeSet, HashMap, HashSet},
     path::Path,
     sync::{
         atomic::{AtomicBool, Ordering},
@@ -177,8 +177,6 @@ impl State {
 
 #[derive(Default)]
 pub(crate) struct FetchStatus {
-    omitted: u64,
-    followed_omitted: u64,
     rate_limit: Option<github::RateLimit>,
     retry_at: Option<i64>,
 }
@@ -594,11 +592,16 @@ impl Engine {
             (accounts, state.stored.preferences.followed_repos.clone())
         };
         let mut tasks = tokio::task::JoinSet::new();
+        let refresh = if expires.is_some() {
+            github::InboxRefresh::Background
+        } else {
+            github::InboxRefresh::Foreground
+        };
         for (account, account_epoch) in accounts {
             let followed = followed.clone();
             tasks.spawn(async move {
                 let result = match storage::secret(&account.id) {
-                    Some(token) => github::fetch_inbox(&account, &token, &followed).await,
+                    Some(token) => github::fetch_inbox(&account, &token, &followed, refresh).await,
                     None => Err(
                         "Open Settings and reconnect this account to restore Keychain access."
                             .to_owned()
@@ -655,6 +658,7 @@ impl Engine {
             let mut had_result = false;
             let mut only_offline_errors = true;
             let mut synced_accounts = BTreeSet::new();
+            let mut omissions = BTreeMap::new();
             let epoch = now();
             candidate.suppressed.retain(|_, until| *until > epoch);
             let enabled_ids: BTreeSet<String> = candidate
@@ -664,6 +668,9 @@ impl Engine {
                 .map(|account| account.id.clone())
                 .collect();
             state.fetches.retain(|id, _| enabled_ids.contains(id));
+            candidate
+                .inbox_omissions
+                .retain(|id, _| enabled_ids.contains(id));
             candidate
                 .pull_requests
                 .retain(|pr| enabled_ids.contains(&pr.account_id));
@@ -688,9 +695,12 @@ impl Engine {
                             }
                         }
                         let status = state.fetches.entry(account.id.clone()).or_default();
-                        status.omitted = inbox.omitted;
-                        status.followed_omitted = inbox.followed_omitted;
+                        omissions.insert(account.id.clone(), inbox.omissions);
                         status.update_limits(None, inbox.rate_limit, epoch);
+                        if let Some(error) = inbox.page_failure {
+                            status.update_limits(error.retry_at, error.rate_limit, epoch);
+                            errors.push(format!("{}: {}", account.login, error.message));
+                        }
                         let previous: HashMap<_, _> = candidate
                             .pull_requests
                             .iter()
@@ -764,12 +774,10 @@ impl Engine {
                         .retain(|pr| !failed_accounts.contains(&pr.account_id));
                     drop_redundant_follows(&mut candidate.pull_requests);
                     candidate.synced_at = Some(epoch);
-                    for id in &failed_accounts {
-                        if let Some(status) = state.fetches.get_mut(id) {
-                            status.omitted = 0;
-                            status.followed_omitted = 0;
-                        }
-                    }
+                    candidate
+                        .inbox_omissions
+                        .retain(|id, _| !failed_accounts.contains(id));
+                    candidate.inbox_omissions.extend(omissions);
                 } else {
                     synced_accounts.clear();
                     candidate
@@ -1241,8 +1249,8 @@ impl Engine {
             "syncError":state.error,
             "syncEpoch":state.sync_epoch,
             "banner":inbox_notices(&state),
-            "omitted":state.fetches.values().map(|status| status.omitted).sum::<u64>(),
-            "followedOmitted":state.fetches.values().map(|s| s.followed_omitted).sum::<u64>(),
+            "omitted":state.stored.inbox_omissions.values().map(|counts| counts.primary).sum::<u64>(),
+            "followedOmitted":state.stored.inbox_omissions.values().map(|counts| counts.followed).sum::<u64>(),
             "syncing":state.syncing,"offline":state.offline,"demo":self.0.demo,"syncedAt":state.stored.synced_at,
             "compactSidebar":state.stored.preferences.compact_sidebar,
             "sidebarShelf":state.stored.preferences.sidebar_shelf,
@@ -1478,6 +1486,7 @@ impl Engine {
                 let belongs = |key: &str| key.starts_with(&prefix) || pr_ids.contains(key);
                 candidate.accounts.retain(|account| account.id != id);
                 candidate.pull_requests.retain(|pr| pr.account_id != id);
+                candidate.inbox_omissions.remove(id);
                 candidate.bookmarks.retain(|key, _| !belongs(key));
                 candidate.reviewed.retain(|key, _| !belongs(key));
                 candidate.suppressed.retain(|key, _| !belongs(key));
@@ -1495,6 +1504,7 @@ impl Engine {
                     .as_bool()
                     .ok_or("Account status is required.")?;
                 if !account.enabled {
+                    candidate.inbox_omissions.remove(id);
                     candidate.pull_requests.retain(|pr| pr.account_id != id);
                 }
             }
@@ -3522,8 +3532,11 @@ mod tests {
         let inbox = |rows| github::Inbox {
             pull_requests: rows,
             avatar_url: Some(avatar_url.into()),
-            omitted: 7,
-            followed_omitted: 3,
+            omissions: crate::model::InboxOmissions {
+                primary: 7,
+                followed: 3,
+            },
+            page_failure: None,
             rate_limit: Some(budget),
         };
         let denied = || {
@@ -3540,7 +3553,10 @@ mod tests {
             ])
             .await
             .is_err());
+        let snapshot = invoke(engine, "snapshot", json!({})).await;
         assert_eq!(engine.0.state.lock().await.stored.pull_requests.len(), 2);
+        assert_eq!(snapshot["omitted"], 0);
+        assert_eq!(snapshot["followedOmitted"], 0);
         let reopened = Engine::new(None, &fixture.root, false);
         assert_eq!(
             reopened.settings().await["accounts"][0]["avatarUrl"],
@@ -3619,12 +3635,57 @@ mod tests {
         let state = engine.0.state.lock().await;
         assert_eq!(engine.0.storage.load().unwrap().pull_requests, [pr.clone()]);
         assert_eq!(state.stored.pull_requests, [pr]);
-        assert_eq!(state.fetches[&first.id].omitted, 7);
-        assert_eq!(state.fetches[&first.id].followed_omitted, 3);
+        assert_eq!(state.stored.inbox_omissions[&first.id].primary, 7);
+        assert_eq!(state.stored.inbox_omissions[&first.id].followed, 3);
         assert!(!state.offline);
         assert_eq!(state.fetches[&first.id].rate_limit, Some(budget));
         assert!(state.fetches[&first.id].paused(retry_at - 1));
         assert!(!state.fetches[&first.id].paused(retry_at));
+    }
+
+    #[tokio::test]
+    async fn partial_page_failure_saves_fresh_rows_and_their_counts_together() {
+        let fixture = OfflineFixture::new();
+        let engine = &fixture.engine;
+        let account = &fixture.account;
+        let fresh = PullRequest {
+            title: "Updated on page one".into(),
+            ..fixture.pr.clone()
+        };
+        let extra = PullRequest {
+            id: format!("{}#second", account.id),
+            ..fresh.clone()
+        };
+        let retry_at = now() + 60;
+        let inbox = github::Inbox {
+            pull_requests: vec![fresh.clone(), extra.clone()],
+            avatar_url: None,
+            omissions: crate::model::InboxOmissions {
+                primary: 22,
+                followed: 3,
+            },
+            rate_limit: None,
+            page_failure: Some(github::ProviderFailure {
+                message: "throttled".into(),
+                retry_at: Some(retry_at),
+                offline: false,
+                rate_limit: None,
+            }),
+        };
+        let result = engine
+            .finish_refresh(vec![(account.clone(), 0, Ok(inbox))])
+            .await;
+        assert!(result.unwrap_err().contains("throttled"));
+        assert!(engine.0.state.lock().await.fetches[&account.id].paused(retry_at - 1));
+
+        let reopened = Engine::new(None, &fixture.root, false);
+        let snapshot = invoke(&reopened, "snapshot", json!({})).await;
+        assert_eq!(snapshot["omitted"], 22);
+        assert_eq!(snapshot["followedOmitted"], 3);
+        assert_eq!(
+            reopened.0.state.lock().await.stored.pull_requests,
+            [fresh, extra]
+        );
     }
 
     #[test]
@@ -4604,8 +4665,8 @@ mod tests {
                 Ok(github::Inbox {
                     pull_requests: vec![pushed.clone(), other.clone()],
                     avatar_url: None,
-                    omitted: 0,
-                    followed_omitted: 0,
+                    omissions: Default::default(),
+                    page_failure: None,
                     rate_limit: None,
                 }),
             )])
@@ -5125,8 +5186,8 @@ mod tests {
                 Ok(github::Inbox {
                     pull_requests: vec![prs[index].clone()],
                     avatar_url: None,
-                    omitted: 0,
-                    followed_omitted: 0,
+                    omissions: Default::default(),
+                    page_failure: None,
                     rate_limit: None,
                 }),
             )
@@ -5321,8 +5382,8 @@ mod tests {
                 Ok(github::Inbox {
                     pull_requests: prs.into(),
                     avatar_url: None,
-                    omitted: 0,
-                    followed_omitted: 0,
+                    omissions: Default::default(),
+                    page_failure: None,
                     rate_limit: None,
                 }),
             )])

@@ -14,7 +14,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use url::Url;
 
-use crate::model::{Account, Label, PullRequest};
+use crate::model::{Account, InboxOmissions, Label, PullRequest};
 
 macro_rules! query {
     ($name:literal) => {
@@ -413,11 +413,20 @@ impl<'a> GitHub<'a> {
         query: &str,
         variables: Value,
     ) -> Result<Value, ProviderFailure> {
-        let read = query.split_whitespace().next() == Some("query");
+        let retry = query.split_whitespace().next() == Some("query");
+        self.graphql_with_retry(query, variables, retry).await
+    }
+
+    async fn graphql_with_retry(
+        &self,
+        query: &str,
+        variables: Value,
+        retry: bool,
+    ) -> Result<Value, ProviderFailure> {
         let request = self
             .request(Method::POST, self.graphql.clone())?
             .json(&json!({"query": query, "variables": variables}));
-        let mut body = json_request(request, read).await?.checked(self.token)?;
+        let mut body = json_request(request, retry).await?.checked(self.token)?;
         let data = body["data"].take();
         if data.is_null() {
             return Err("GitHub did not return the requested data".to_owned().into());
@@ -705,7 +714,6 @@ pub async fn account(host: &str, token: &str) -> Result<Profile, String> {
 }
 
 pub(crate) const FILE_CAP: usize = 300;
-const INBOX_SLICE_SIZE: usize = 50;
 
 const REQUESTED: &str = "is:open is:pr review-requested:@me archived:false";
 const AUTHORED: &str = "is:open is:pr author:@me archived:false";
@@ -714,8 +722,8 @@ const INVOLVED: &str = "is:open is:pr involves:@me -author:@me archived:false";
 pub struct Inbox {
     pub pull_requests: Vec<PullRequest>,
     pub avatar_url: Option<String>,
-    pub omitted: u64,
-    pub followed_omitted: u64,
+    pub omissions: InboxOmissions,
+    pub page_failure: Option<ProviderFailure>,
     pub rate_limit: Option<RateLimit>,
 }
 
@@ -736,33 +744,108 @@ impl RateLimit {
     pub fn is_low(self, now: i64) -> bool {
         self.reset_at > now && u128::from(self.remaining) * 100 < u128::from(self.limit) * 15
     }
+
+    fn allows_inbox_page(self, cost: u64, now: i64) -> bool {
+        let projected = Self {
+            remaining: self.remaining.saturating_sub(cost.max(1)),
+            ..self
+        };
+        self.limit > 0 && self.reset_at > now && !projected.is_low(now)
+    }
 }
 
-fn omitted(slice: &Value) -> u64 {
-    let search = &slice["search"];
-    let received = nodes(search).len();
-    if received < INBOX_SLICE_SIZE {
+fn omitted(pages: &[Value]) -> u64 {
+    let Some(last) = pages.last() else { return 0 };
+    let search = &last["search"];
+    if !flag(&search["pageInfo"]["hasNextPage"]) {
         return 0;
     }
+    // Count null slots. A moving search can return the same PR on successive pages.
+    // Each search has its own total, so only deduplicate IDs within that search.
+    let mut ids = HashSet::new();
+    let received = pages
+        .iter()
+        .flat_map(|page| nodes(&page["search"]))
+        .filter(|node| node["id"].as_str().is_none_or(|id| ids.insert(id)))
+        .count();
     search["issueCount"]
         .as_u64()
         .unwrap_or_default()
         .saturating_sub(received as u64)
 }
 
-fn rate_budget(slices: &[&Value]) -> Option<RateLimit> {
-    slices
-        .iter()
-        .filter_map(|slice| {
-            let rate = &slice["rateLimit"];
-            Some(RateLimit {
-                limit: rate["limit"].as_u64()?,
-                remaining: rate["remaining"].as_u64()?,
-                cost: rate["cost"].as_u64().unwrap_or_default(),
-                reset_at: time(&rate["resetAt"]),
-            })
-        })
+fn page_rate(slice: &Value) -> Option<RateLimit> {
+    let rate = &slice["rateLimit"];
+    Some(RateLimit {
+        limit: rate["limit"].as_u64()?,
+        remaining: rate["remaining"].as_u64()?,
+        cost: rate["cost"].as_u64()?,
+        reset_at: time(&rate["resetAt"]),
+    })
+}
+
+fn rate_budget(rates: impl IntoIterator<Item = RateLimit>) -> Option<RateLimit> {
+    rates
+        .into_iter()
         .max_by_key(|budget| (budget.reset_at, std::cmp::Reverse(budget.remaining)))
+}
+
+#[derive(Clone, Copy)]
+pub(crate) enum InboxRefresh {
+    Foreground,
+    Background,
+}
+
+async fn paginate_requested<F, Fut>(
+    pages: &mut Vec<Value>,
+    budget: &mut Option<RateLimit>,
+    refresh: InboxRefresh,
+    mut fetch: F,
+    mut accept_rows: impl FnMut(Vec<PullRequest>),
+) -> Result<(), ProviderFailure>
+where
+    F: FnMut(String) -> Fut,
+    Fut: std::future::Future<Output = Result<(Value, Vec<PullRequest>), ProviderFailure>>,
+{
+    let extra_requests = match refresh {
+        InboxRefresh::Foreground => 3,
+        InboxRefresh::Background => 1,
+    };
+    let mut seen = HashSet::new();
+    for _ in 0..extra_requests {
+        let last = pages
+            .last()
+            .expect("the first review-requested page was fetched");
+        let info = &last["search"]["pageInfo"];
+        if !flag(&info["hasNextPage"]) {
+            break;
+        }
+        let Some(cursor) = info["endCursor"]
+            .as_str()
+            .filter(|cursor| !cursor.trim().is_empty())
+        else {
+            break;
+        };
+        if !seen.insert(cursor.to_owned()) {
+            break;
+        }
+        // Estimate the next request at the last review page's cost. Other searches
+        // share this account's budget and may have reported a lower balance.
+        let Some((available, page)) = budget.zip(page_rate(last)) else {
+            break;
+        };
+        if !available.allows_inbox_page(page.cost, crate::model::now()) {
+            break;
+        }
+        let (next, rows) = fetch(cursor.to_owned()).await.map_err(|mut failure| {
+            failure.message = format!("Could not load more review requests. {}", failure.message);
+            failure
+        })?;
+        *budget = rate_budget(budget.iter().copied().chain(page_rate(&next)));
+        pages.push(next);
+        accept_rows(rows);
+    }
+    Ok(())
 }
 
 fn qualifier(pattern: &str) -> Option<String> {
@@ -861,6 +944,31 @@ impl GitHub<'_> {
             after = Some(cursor.to_owned());
         }
         Ok(alerts)
+    }
+
+    async fn inbox_page(
+        &self,
+        term: String,
+        after: Option<String>,
+    ) -> Result<Value, ProviderFailure> {
+        // Each optional page gets one HTTP attempt, including during background refresh.
+        let retry = after.is_none();
+        let data = self
+            .graphql_with_retry(
+                query!("inboxSlice"),
+                json!({ "query": term, "after": after }),
+                retry,
+            )
+            .await?;
+        if !data["search"]["nodes"].is_array()
+            || !data["search"]["issueCount"].is_u64()
+            || !data["search"]["pageInfo"]["hasNextPage"].is_boolean()
+        {
+            return Err("GitHub returned an incomplete inbox page."
+                .to_owned()
+                .into());
+        }
+        Ok(data)
     }
 
     async fn viewer_teams(&self, account: &Account) -> Result<Value, ProviderFailure> {
@@ -1056,6 +1164,7 @@ pub(crate) async fn fetch_inbox(
     account: &Account,
     token: &str,
     following: &[String],
+    refresh: InboxRefresh,
 ) -> Result<Inbox, ProviderFailure> {
     let github = GitHub::new(&account.host, token)?;
     let follow_terms = following
@@ -1067,8 +1176,7 @@ pub(crate) async fn fetch_inbox(
         "is:open is:pr archived:false -involves:@me sort:updated-desc {}",
         follow_terms.join(" ")
     );
-    let fetch =
-        |term: String| github.graphql_request(query!("inboxSlice"), json!({ "query": term }));
+    let fetch = |term: String| github.inbox_page(term, None);
     let (requested, authored, involved, followed, teams) = tokio::try_join!(
         fetch(REQUESTED.to_owned()),
         fetch(AUTHORED.to_owned()),
@@ -1082,9 +1190,6 @@ pub(crate) async fn fetch_inbox(
         },
         github.viewer_teams(account),
     )?;
-    let viewer = requested["viewer"]["login"]
-        .as_str()
-        .unwrap_or(&account.login);
     let orgs = nodes(&teams["viewer"]["organizations"]);
     let org_terms = orgs
         .iter()
@@ -1110,22 +1215,91 @@ pub(crate) async fn fetch_inbox(
             Some((id, members))
         })
         .collect();
-    let mut seen = HashSet::new();
-    let mut candidates = Vec::new();
-    for (slice, requested, followed, team_only) in [
-        (&requested, true, false, false),
+    let mut budget = rate_budget(
+        [&requested, &authored, &involved, &followed, &team_slice]
+            .into_iter()
+            .filter_map(page_rate),
+    );
+    let viewer = requested["viewer"]["login"]
+        .as_str()
+        .unwrap_or(&account.login)
+        .to_owned();
+    let mut review_ids: HashSet<String> = nodes(&requested["search"])
+        .iter()
+        .filter_map(|node| node["id"].as_str())
+        .map(str::to_owned)
+        .collect();
+    let mut requested = vec![requested];
+    let candidates = inbox_candidates([
+        (&requested[0], true, false, false),
         (&authored, false, false, false),
         (&involved, false, false, false),
         (&followed, false, true, false),
         (&team_slice, false, false, true),
-    ] {
-        for node in nodes(&slice["search"]) {
-            let id = text(&node["id"]);
-            if !id.is_empty() && seen.insert(id) {
-                candidates.push((node, requested, followed, team_only));
+    ]);
+    let initial = load_inbox_rows(&github, account, &viewer, &team_members, candidates).await?;
+    let (mut result, other): (Vec<_>, Vec<_>) = initial
+        .into_iter()
+        .partition(|pr| review_ids.contains(&pr.node_id));
+
+    // Finish each page before requesting the next one. A throttle stops all provider
+    // requests while completed rows remain available for this refresh.
+    let fetch_page = |cursor| load_review_page(&github, account, &viewer, &team_members, cursor);
+    let page_failure =
+        paginate_requested(&mut requested, &mut budget, refresh, fetch_page, |rows| {
+            for pr in rows {
+                if review_ids.insert(pr.node_id.clone()) {
+                    result.push(pr);
+                }
             }
-        }
-    }
+        })
+        .await
+        .err();
+    result.extend(
+        other
+            .into_iter()
+            .filter(|pr| !review_ids.contains(&pr.node_id)),
+    );
+    let avatar_url = requested[0]["viewer"]["login"]
+        .as_str()
+        .filter(|login| login.eq_ignore_ascii_case(&account.login))
+        .and_then(|_| requested[0]["viewer"]["avatarUrl"].as_str())
+        .filter(|url| !url.is_empty())
+        .map(str::to_owned);
+    Ok(Inbox {
+        pull_requests: result,
+        avatar_url,
+        omissions: InboxOmissions {
+            primary: omitted(&requested) + omitted(&[authored]) + omitted(&[involved]),
+            followed: omitted(&[followed]),
+        },
+        rate_limit: budget,
+        page_failure,
+    })
+}
+
+async fn load_review_page(
+    github: &GitHub<'_>,
+    account: &Account,
+    viewer: &str,
+    team_members: &HashMap<u64, HashSet<String>>,
+    cursor: String,
+) -> Result<(Value, Vec<PullRequest>), ProviderFailure> {
+    let page = github
+        .inbox_page(REQUESTED.to_owned(), Some(cursor))
+        .await?;
+    let candidates = inbox_candidates([(&page, true, false, false)]);
+    let rows = load_inbox_rows(github, account, viewer, team_members, candidates).await?;
+    Ok((page, rows))
+}
+
+async fn load_inbox_rows(
+    github: &GitHub<'_>,
+    account: &Account,
+    viewer: &str,
+    team_members: &HashMap<u64, HashSet<String>>,
+    candidates: Vec<(&Value, bool, bool, bool)>,
+) -> Result<Vec<PullRequest>, ProviderFailure> {
     let branch_key = |node: &'_ Value| {
         [
             text(&node["repository"]["owner"]["login"]).to_owned(),
@@ -1143,11 +1317,10 @@ pub(crate) async fn fetch_inbox(
         .map(|(node, _, _, _)| branch_key(node))
         .filter(|key| seen_branches.insert(key.clone()))
         .collect::<Vec<_>>();
-    let github_ref = &github;
     let rules = stream::iter(branches)
         .map(|key| async move {
             let [owner, repo, branch] = &key;
-            github_ref
+            github
                 .branch_rules(account, owner, repo, branch)
                 .await
                 .map(|rule| (key, rule))
@@ -1165,7 +1338,7 @@ pub(crate) async fn fetch_inbox(
             requested,
             followed,
             matched_rule,
-            &team_members,
+            team_members,
         );
         if team_only && !pr.requested {
             continue;
@@ -1184,20 +1357,23 @@ pub(crate) async fn fetch_inbox(
         }
         result.push(pr);
     }
-    let primary = [&requested, &authored, &involved];
-    let avatar_url = requested["viewer"]["login"]
-        .as_str()
-        .filter(|login| login.eq_ignore_ascii_case(&account.login))
-        .and_then(|_| requested["viewer"]["avatarUrl"].as_str())
-        .filter(|url| !url.is_empty())
-        .map(str::to_owned);
-    Ok(Inbox {
-        pull_requests: result,
-        avatar_url,
-        omitted: primary.into_iter().map(omitted).sum(),
-        followed_omitted: omitted(&followed),
-        rate_limit: rate_budget(&[&requested, &authored, &involved, &followed, &team_slice]),
-    })
+    Ok(result)
+}
+
+fn inbox_candidates<'a>(
+    slices: impl IntoIterator<Item = (&'a Value, bool, bool, bool)>,
+) -> Vec<(&'a Value, bool, bool, bool)> {
+    let mut seen = HashSet::new();
+    let mut candidates = Vec::new();
+    for (slice, requested, followed, team_only) in slices {
+        for node in nodes(&slice["search"]) {
+            let id = text(&node["id"]);
+            if !id.is_empty() && seen.insert(id) {
+                candidates.push((node, requested, followed, team_only));
+            }
+        }
+    }
+    candidates
 }
 
 fn has_more_nodes(connection: &Value, loaded: usize) -> bool {
@@ -3799,6 +3975,229 @@ mod tests {
         assert_eq!(collect_checks(&rollup, "github.com").rollup, "failure");
     }
 
+    fn inbox_page_fixture(first: usize, size: usize, total: usize, cursor: Option<&str>) -> Value {
+        let rows: Vec<_> = (first..first + size)
+            .map(|n| json!({"id": format!("pr-{n}"), "state": "OPEN", "number": n,
+                "author": {"login": "contributor"}, "repository": {"nameWithOwner": "example/repo"}}))
+            .collect();
+        json!({
+            "search": {"issueCount": total, "nodes": rows, "pageInfo": {
+                "hasNextPage": cursor.is_some(), "endCursor": cursor
+            }},
+            "rateLimit": {"limit": 1000, "remaining": 800, "cost": 2, "resetAt": "2099-01-01T00:00:00Z"}
+        })
+    }
+
+    #[tokio::test]
+    async fn requested_pages_keep_precedence_and_rank_with_the_other_searches() {
+        let mut pages = vec![inbox_page_fixture(1, 50, 52, Some("after-50"))];
+        let mut budget = page_rate(&pages[0]);
+        let mut cursors = Vec::new();
+        paginate_requested(
+            &mut pages,
+            &mut budget,
+            InboxRefresh::Foreground,
+            |cursor| {
+                cursors.push(cursor);
+                let mut last = inbox_page_fixture(51, 2, 52, None);
+                last["search"]["pageInfo"]["endCursor"] = json!("end");
+                last["rateLimit"]["remaining"] = json!(795);
+                std::future::ready(Ok((last, vec![])))
+            },
+            |_| {},
+        )
+        .await
+        .unwrap();
+        assert_eq!(cursors, ["after-50"]);
+        assert_eq!(budget.unwrap().remaining, 795);
+        assert_eq!(omitted(&pages), 0);
+
+        let involved = inbox_page_fixture(52, 2, 2, None);
+        let account = Account {
+            id: "account".into(),
+            login: "viewer".into(),
+            enabled: true,
+            ..Default::default()
+        };
+        let mut prs = Vec::new();
+        for (node, requested, followed, _) in inbox_candidates(
+            pages
+                .iter()
+                .map(|page| (page, true, false, false))
+                .chain([(&involved, false, false, false)]),
+        ) {
+            prs.push(map_pull_request(
+                node,
+                &account,
+                &account.login,
+                requested,
+                followed,
+                None,
+                &HashMap::new(),
+            ));
+        }
+        assert_eq!(prs.len(), 53);
+        let ranked =
+            crate::triage::rank(&prs, &Default::default(), &[account], crate::model::now());
+        assert_eq!(
+            ranked
+                .iter()
+                .filter(|row| row.bucket == "needsMyReview")
+                .count(),
+            52
+        );
+        assert_eq!(
+            ranked
+                .iter()
+                .find(|row| row.pr.number == 52)
+                .unwrap()
+                .bucket,
+            "needsMyReview"
+        );
+    }
+
+    #[tokio::test]
+    async fn requested_pages_obey_the_foreground_and_background_request_caps() {
+        for (refresh, extra) in [(InboxRefresh::Foreground, 3), (InboxRefresh::Background, 1)] {
+            let mut pages = vec![inbox_page_fixture(0, 50, 300, Some("50"))];
+            let mut budget = page_rate(&pages[0]);
+            let mut calls = 0;
+            paginate_requested(
+                &mut pages,
+                &mut budget,
+                refresh,
+                |cursor| {
+                    calls += 1;
+                    assert_eq!(cursor, (50 * calls).to_string());
+                    let next = (50 * (calls + 1)).to_string();
+                    std::future::ready(Ok((
+                        inbox_page_fixture(50 * calls, 50, 300, Some(&next)),
+                        vec![],
+                    )))
+                },
+                |_| {},
+            )
+            .await
+            .unwrap();
+            assert_eq!(calls, extra);
+            assert_eq!(omitted(&pages), (300 - 50 * (1 + extra)) as u64);
+        }
+    }
+
+    #[tokio::test]
+    async fn requested_pages_check_the_shared_balance_and_each_new_page_cost() {
+        let first = inbox_page_fixture(1, 2, 10, Some("start"));
+        let mut budget = page_rate(&first).unwrap();
+        // A sibling search reported 151 points. Spending two would cross the 15% reserve.
+        budget.remaining = 151;
+        let mut pages = vec![first];
+        let mut available = Some(budget);
+        paginate_requested(
+            &mut pages,
+            &mut available,
+            InboxRefresh::Foreground,
+            |_| async { panic!("the shared balance is too low") },
+            |_| {},
+        )
+        .await
+        .unwrap();
+        assert_eq!(omitted(&pages), 8);
+
+        budget.remaining = 152;
+        available = Some(budget);
+        let mut calls = 0;
+        paginate_requested(
+            &mut pages,
+            &mut available,
+            InboxRefresh::Foreground,
+            |_| {
+                calls += 1;
+                let mut next = inbox_page_fixture(3, 2, 10, Some("next"));
+                next["rateLimit"]["remaining"] = json!(150);
+                std::future::ready(Ok((next, vec![])))
+            },
+            |_| {},
+        )
+        .await
+        .unwrap();
+        assert_eq!(calls, 1);
+        assert_eq!(available.unwrap().remaining, 150);
+        assert_eq!(omitted(&pages), 6);
+    }
+
+    #[tokio::test]
+    async fn missing_and_cycling_cursors_keep_the_successful_results() {
+        for stalled in [Value::Null, json!(""), json!("A")] {
+            let mut pages = vec![inbox_page_fixture(1, 2, 9, Some("A"))];
+            let mut available = page_rate(&pages[0]);
+            let mut cursors = Vec::new();
+            paginate_requested(
+                &mut pages,
+                &mut available,
+                InboxRefresh::Foreground,
+                |cursor| {
+                    let mut next = match cursor.as_str() {
+                        "A" => inbox_page_fixture(3, 2, 9, Some("B")),
+                        "B" => inbox_page_fixture(4, 2, 9, Some("unused")),
+                        _ => panic!("unexpected cursor"),
+                    };
+                    if cursor == "B" {
+                        next["search"]["pageInfo"]["endCursor"] = stalled.clone();
+                    }
+                    cursors.push(cursor);
+                    std::future::ready(Ok((next, vec![])))
+                },
+                |_| {},
+            )
+            .await
+            .unwrap();
+            assert_eq!(cursors, ["A", "B"]);
+            assert_eq!(omitted(&pages), 4); // PR 4 appeared on two pages.
+        }
+    }
+
+    #[tokio::test]
+    async fn failed_continuation_keeps_the_prefix_and_reports_the_throttle() {
+        let mut pages = vec![inbox_page_fixture(1, 50, 122, Some("A"))];
+        let mut budget = page_rate(&pages[0]);
+        let mut cursors = Vec::new();
+        let mut accepted = Vec::new();
+        let failure = paginate_requested(
+            &mut pages,
+            &mut budget,
+            InboxRefresh::Foreground,
+            |cursor| {
+                let result = match cursor.as_str() {
+                    "A" => Ok((
+                        inbox_page_fixture(51, 50, 122, Some("B")),
+                        vec![PullRequest {
+                            number: 51,
+                            ..Default::default()
+                        }],
+                    )),
+                    "B" => Err(ProviderFailure {
+                        message: "throttled".into(),
+                        offline: false,
+                        retry_at: Some(123),
+                        rate_limit: None,
+                    }),
+                    _ => panic!("unexpected cursor"),
+                };
+                cursors.push(cursor);
+                std::future::ready(result)
+            },
+            |rows| accepted.extend(rows),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(cursors, ["A", "B"]);
+        assert_eq!(pages.len(), 2);
+        assert_eq!(accepted.len(), 1);
+        assert_eq!(accepted[0].number, 51);
+        assert_eq!(omitted(&pages), 22);
+        assert_eq!(failure.retry_at, Some(123));
+    }
+
     #[test]
     fn omitted_results_count_received_slots_and_keep_the_latest_rate_window() {
         let requested = json!({"search":{"issueCount":53,"nodes":[{"id":"one"},null]},
@@ -3807,16 +4206,27 @@ mod tests {
             "rateLimit":{"limit":1000,"remaining":220,"cost":1,"resetAt":"2026-01-01T01:00:00Z"}});
         let followed = json!({"search":{"issueCount":5,"nodes":[{"id":"one"}]},
             "rateLimit":{"limit":1000,"remaining":149,"cost":3,"resetAt":"2026-01-01T01:00:00Z"}});
-        assert_eq!(omitted(&requested) + omitted(&involved), 0);
-        assert_eq!(omitted(&followed), 0);
+        assert_eq!(
+            omitted(std::slice::from_ref(&requested)) + omitted(std::slice::from_ref(&involved)),
+            0
+        );
+        assert_eq!(omitted(std::slice::from_ref(&followed)), 0);
         // A null slot still consumed one of the fifty requested search results.
         let mut full = requested.clone();
-        full["search"]["nodes"] = json!(vec![Value::Null; INBOX_SLICE_SIZE]);
-        assert_eq!(omitted(&full), 3);
+        full["search"]["nodes"] = json!(vec![Value::Null; 50]);
+        full["search"]["pageInfo"]["hasNextPage"] = json!(false);
+        assert_eq!(omitted(std::slice::from_ref(&full)), 0);
+        full["search"]["pageInfo"]["hasNextPage"] = json!(true);
+        assert_eq!(omitted(std::slice::from_ref(&full)), 3);
         full["search"]["issueCount"] = Value::Null;
-        assert_eq!(omitted(&full), 0);
-        assert_eq!(omitted(&Value::Null), 0);
-        let budget = rate_budget(&[&requested, &involved, &followed]).unwrap();
+        assert_eq!(omitted(std::slice::from_ref(&full)), 0);
+        assert_eq!(omitted(&[]), 0);
+        let budget = rate_budget(
+            [&requested, &involved, &followed]
+                .into_iter()
+                .filter_map(page_rate),
+        )
+        .unwrap();
         assert_eq!(budget.remaining, 149);
         assert_eq!(budget.cost, 3);
         assert!(budget.is_low(budget.reset_at - 1));
