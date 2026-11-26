@@ -576,6 +576,9 @@ export function createSettings({ dialog, engine, desktop, mac = desktop, onUpdat
     showMessage(notice);
   }
 
+  const steps = n => `<span class="settings-steps" role="img" aria-label="Step ${n} of 3">${
+    [1, 2, 3].map(i => `<i${i === n ? " class=\"on\"" : ""}></i>`).join("")}</span>`;
+
   function renderAccountForm() {
     const onboarding = view === "onboarding";
     const button = (title, cmd, style = "") => action(title, cmd, "", style);
@@ -583,28 +586,46 @@ export function createSettings({ dialog, engine, desktop, mac = desktop, onUpdat
     if (desktop) {
       header.innerHTML = "";
       if (onboarding && flow === "welcome") {
-        article.innerHTML = `<div class="settings-welcome">
-          <img src="settings-app-icon.png" alt="" width="64" height="64"><h2 id="settings-title">MergeRight</h2>
+        article.innerHTML = `<div class="settings-welcome settings-hero">
+          <img src="settings-app-icon.png" alt="" width="56" height="56"><h2 id="settings-title">Welcome to MergeRight</h2>
           <p class="settings-welcome-subtitle">One inbox for every pull request across your GitHub accounts.</p>
-          <ul><li>${icon("eye")}Ranks what is blocked on you, and tells you why.</li>
-            <li>${icon("numberList", "", "checklist")}Reads CI logs and shows the lines that actually failed.</li>
-            <li>${icon("stack", "", "square.stack.3d.up")}Detects stacked pull requests and orders them.</li>
-            <li>${icon("lock")}Tokens live in the ${credentialStore}. No servers of ours in the path.</li></ul>
-        </div><footer class="settings-form-footer">${button("Skip", "close")}${button("Continue", "continue", "settings-primary")}</footer>`;
+          <ul class="settings-cards">
+            <li>${icon("eye")}<span>Ranks what is blocked on you, and tells you why.</span></li>
+            <li>${icon("numberList", "", "checklist")}<span>Shows the CI lines that actually failed.</span></li>
+            <li>${icon("stack", "", "square.stack.3d.up")}<span>Detects stacked pull requests and orders them.</span></li>
+            <li>${icon("lock")}<span>Tokens stay in the ${credentialStore}. No servers of ours in the path.</span></li></ul>
+        </div><footer class="settings-form-footer">${steps(1)}${button("Skip", "close")}${button("Continue", "concepts", "settings-primary")}</footer>`;
+        return;
+      }
+      if (onboarding && flow === "concepts") {
+        article.innerHTML = `<div class="settings-welcome">
+          <h2 id="settings-title">Where your pull requests land</h2>
+          <p class="settings-welcome-subtitle">Every pull request goes in exactly one bucket, so nothing shows twice.</p>
+          <ul class="settings-cards">
+            <li>${icon("eye")}<span><b>Needs my review</b>Waiting on your review. Ones the author is fixing sink lower.</span></li>
+            <li>${icon("person")}<span><b>My pull requests</b>You opened them. Each shows what still blocks the merge.</span></li>
+            <li>${icon("binoculars")}<span><b>Watching</b>Everything else open on repositories you watch.</span></li>
+            <li>${icon("buildings")}<span><b>Following</b>Repositories you follow, kept apart from your own work.</span></li>
+            <li>${icon("pencil")}<span><b>Drafts</b>Draft pull requests, kept out of the way.</span></li></ul>
+        </div><footer class="settings-form-footer">${steps(2)}${button("Back", "welcome")}${button("Continue", "continue", "settings-primary")}</footer>`;
         return;
       }
       if (onboarding && flow === "done") {
-        article.innerHTML = `<div class="settings-welcome">
-          <h2 class="settings-connected" id="settings-title">✓ Signed in as ${escape(justSignedIn)}</h2>
-          <p>The first sync pulls every open pull request you author, review or watch. Add more accounts any time in Settings → Accounts.</p>
-          <p class="settings-small">${mac
-            ? "Press ⌘R to refresh, ⌘1–⌘5 to switch buckets, ⌘↩ to open the current pull request in a browser."
-            : "Press Ctrl+R to refresh, Ctrl+1–5 to switch buckets, or Ctrl+Enter to open the current pull request in a browser."}</p>
-          </div><footer class="settings-form-footer">${button("Start", "start", "settings-primary")}</footer>`;
+        const [refresh, buckets, open] = mac ? ["⌘R", "⌘1–⌘5", "⌘↩"] : ["Ctrl+R", "Ctrl+1–5", "Ctrl+Enter"];
+        article.innerHTML = `<div class="settings-welcome settings-hero">
+          <span class="settings-badge" aria-hidden="true">${icon("check")}</span>
+          <h2 id="settings-title">You're in, ${escape(justSignedIn)}</h2>
+          <p class="settings-welcome-subtitle">The first sync pulls every open pull request you author, review or watch. Add more accounts any time in Settings → Accounts.</p>
+          <ul class="settings-keys">
+            <li><kbd>${refresh}</kbd>Refresh</li>
+            <li><kbd>${buckets}</kbd>Switch bucket</li>
+            <li><kbd>${open}</kbd>Open the pull request in a browser</li></ul>
+        </div><footer class="settings-form-footer">${steps(3)}${button("Start", "start", "settings-primary")}</footer>`;
         return;
       }
       const form = `<form class="settings-account-form" data-settings-form="account">
-        <h2 id="${onboarding ? "settings-title" : "settings-account-sheet-title"}">${onboarding ? "Add your first account" : "Add Account"}</h2>
+        <h2 id="${onboarding ? "settings-title" : "settings-account-sheet-title"}">${onboarding ? "Connect GitHub" : "Add Account"}</h2>
+        ${onboarding ? '<p class="settings-welcome-subtitle">Sign in with a token or device flow. Use your company host for GitHub Enterprise. You can add more accounts later.</p>' : ""}
         <div class="settings-provider">Provider <span>GitHub</span></div>
         <input class="settings-field" type="text" name="host" aria-label="Host" placeholder="Host" value="${escape(signInHost)}" required>
         ${device ? devicePanel(device, desktop) : `<input class="settings-field" type="password" name="token" aria-label="Personal access token"
@@ -612,7 +633,7 @@ export function createSettings({ dialog, engine, desktop, mac = desktop, onUpdat
           <div class="settings-control">${externalLink("Create a token with the right scopes", tokenCreationURL(signInHost, true))}
           ${state.oauthAvailable ? button("Sign in with device flow", "deviceCode") : ""}</div>`}
         <footer class="settings-form-footer">
-          ${button(onboarding ? "Back" : "Cancel", onboarding ? "welcome" : "back")}
+          ${onboarding ? steps(3) : ""}${button(onboarding ? "Back" : "Cancel", onboarding ? "concepts" : "back")}
           <button class="settings-button settings-primary" type="submit" disabled>${onboarding ? "Add Account" : "Add"}</button>
         </footer></form>`;
       if (onboarding) {
@@ -966,6 +987,7 @@ export function createSettings({ dialog, engine, desktop, mac = desktop, onUpdat
           article.querySelector(".settings-content").scrollTop = 0;
           render();
           break;
+        case "concepts": cancelDevice(); flow = "concepts"; render(); break;
         case "continue": flow = "signIn"; render(); break;
         case "welcome": cancelDevice(); flow = "welcome"; render(); break;
         case "addAccount": signInHost = value || "https://github.com"; route("addAccount"); break;

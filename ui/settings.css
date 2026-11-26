@@ -339,6 +339,33 @@
 .settings-welcome-subtitle { font-size: 16px; line-height: 1.36; }
 .settings-welcome ul { padding: 0; margin: 9px 0; list-style: none; display: grid; gap: 8px; color: var(--settings-secondary); }
 .settings-welcome li { display: flex; gap: 6px; align-items: center; }
+.settings-mac .settings-welcome { overflow-y: auto; }
+.settings-welcome .settings-cards { gap: 6px; margin: 6px 0 0; }
+.settings-cards li {
+  align-items: flex-start; gap: 12px; padding: 7px 12px;
+  background: var(--settings-card); border: 1px solid var(--settings-divider); border-radius: 10px;
+}
+.settings-cards li { align-items: center; }
+.settings-cards li .ui-icon, .settings-badge {
+  flex: none; box-sizing: content-box; width: 16px; height: 16px; padding: 7px; border-radius: 8px;
+  color: var(--settings-active); background: color-mix(in srgb, var(--settings-active) 13%, transparent);
+}
+.settings-cards span { line-height: 1.3; }
+.settings-cards b { display: block; margin-bottom: 1px; color: var(--settings-text); font-size: 13.5px; }
+.settings-hero img { border-radius: 13px; }
+.settings-badge { display: grid; place-items: center; box-sizing: border-box; width: 44px; height: 44px; padding: 0; border-radius: 50%;
+  color: var(--settings-positive); background: color-mix(in srgb, var(--settings-positive) 15%, transparent); }
+.settings-badge .ui-icon { width: 22px; height: 22px; stroke-width: 2.4; }
+.settings-mac .settings-account-form .settings-welcome-subtitle { margin: 0; font-size: 14px; color: var(--settings-secondary); }
+.settings-keys li { display: flex; align-items: center; gap: 10px; }
+.settings-keys kbd {
+  min-width: 70px; padding: 2px 8px; text-align: center; font: 12px var(--ui-font);
+  color: var(--settings-text); background: var(--settings-card);
+  border: 1px solid var(--settings-divider); border-bottom-width: 2px; border-radius: 6px;
+}
+.settings-steps { display: flex; gap: 5px; align-items: center; margin-right: auto; }
+.settings-steps i { width: 6px; height: 6px; border-radius: 50%; background: var(--settings-divider); }
+.settings-steps i.on { background: var(--settings-active); }
 .settings-welcome li .ui-icon { width: 15px; height: 15px; }
 .settings-mac .settings-account-form { display: flex; flex: 1; flex-direction: column; gap: 12px; }
 .settings-mac .settings-account-form h2 { margin: 0; font-size: 20px; }
