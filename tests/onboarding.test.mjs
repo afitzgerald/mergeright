@@ -185,3 +185,29 @@ for (const [formKind, actionName] of [["account", "addAccount"], ["linear", "con
     assert.equal(submit.disabled, false);
   });
 }
+
+test("desktop onboarding explains the five buckets before sign-in", async () => {
+  globalThis.document = { addEventListener() {} };
+  globalThis.window = { addEventListener() {} };
+  const article = { querySelector: () => null };
+  const elements = new Map([[".settings-body", article], [".settings-header", {}], [".settings-message", {}]]);
+  const handlers = new Map();
+  const dialog = {
+    open: false,
+    showModal() { this.open = true; },
+    querySelector: selector => elements.get(selector),
+    addEventListener: (event, handler) => handlers.set(event, handler),
+  };
+  const engine = async () => ({ accounts: [], preferences: {}, oauthAvailable: false });
+  await createSettings({ dialog, engine, desktop: true }).open(true);
+  const click = settings => handlers.get("click")({ target: { closest: () => ({ dataset: { settings } }) } });
+  click("concepts");
+  for (const bucket of ["Needs my review", "My pull requests", "Watching", "Following", "Drafts"]) {
+    assert.match(article.innerHTML, new RegExp(bucket));
+  }
+  click("continue");
+  assert.match(article.innerHTML, /Connect GitHub/);
+  click("concepts");
+  click("welcome");
+  assert.match(article.innerHTML, /One inbox for every pull request/);
+});
