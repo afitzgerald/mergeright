@@ -165,7 +165,8 @@ function accountRow(account, state, desktop) {
   // The demo shows the swipe too; the engine refuses account changes in demo mode.
   if (desktop) return row(content);
   return row(`<div class="settings-swipe-content">${content}</div>
-    ${action("Sign out", "removeAccount", account.id, "settings-swipe-action")}`, 'data-settings-swipe="account"');
+    ${action("Sign out", "removeAccount", account.id, "settings-swipe-action")}`,
+    `data-settings-swipe="account" data-settings-account="${escape(account.id)}"`);
 }
 
 function linear(state, replace, desktop) {
@@ -481,7 +482,16 @@ export function createSettings({ dialog, engine, desktop, mac = desktop, onUpdat
     if (foreground !== requestedInForeground) void requestOnboardingConsent();
   }
 
-  function observeAccounts(count, syncedAt) {
+  function observeAccounts(count, syncedAt, accounts = []) {
+    if (!desktop && state) {
+      for (const account of state.accounts) {
+        const current = accounts.find(item => item.id === account.id);
+        if (!current || current.avatarUrl === account.avatarUrl) continue;
+        account.avatarUrl = current.avatarUrl;
+        const image = article.querySelector(`[data-settings-account="${CSS.escape(account.id)}"] .settings-avatar`);
+        if (image) image.outerHTML = avatar(account);
+      }
+    }
     const ready = Boolean(count && syncedAt);
     const firstSuccessfulSync = ready && !firstSyncReady;
     firstSyncReady = ready;

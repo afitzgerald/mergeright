@@ -191,7 +191,7 @@ async function refreshView() {
       if (desktop && linked && snapshot.selected) {
         rows.querySelector(`[data-pr="${CSS.escape(snapshot.selected)}"]`)?.scrollIntoView({block:"nearest"});
       }
-      settingsView.observeAccounts(snapshot.accounts, snapshot.syncedAt);
+      settingsView.observeAccounts(snapshot.accounts, snapshot.syncedAt, snapshot.accountRows);
       const firstSnapshot = previousAccountCount === undefined;
       const shouldOnboard = !snapshot.storageError && !snapshot.accounts &&
         (firstSnapshot || (!desktop && previousAccountCount > 0));
