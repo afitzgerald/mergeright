@@ -1398,6 +1398,16 @@ export function createDetail({ element, engine, onClose, onUpdate, onSelect, row
       handle.setAttribute("aria-label", next ? "Minimize review sheet" : "Expand review sheet");
     }
     setExpanded(expanded);
+    // The keyboard shrinks only the visual viewport; keep the sheet inside it.
+    const viewport = dialog.ownerDocument.defaultView.visualViewport;
+    function fit() {
+      if (!dialog.isConnected) return ["resize", "scroll"].forEach(name => viewport.removeEventListener(name, fit));
+      const inset = Math.max(0, Math.round(innerHeight - viewport.height - viewport.offsetTop));
+      dialog.style.setProperty("--review-viewport-height", `${Math.round(viewport.height)}px`);
+      if (inset > 70) dialog.style.setProperty("--review-bottom", `${inset + 8}px`);
+      else dialog.style.removeProperty("--review-bottom");
+    }
+    if (viewport) { ["resize", "scroll"].forEach(name => viewport.addEventListener(name, fit)); fit(); }
     bindSheetHandle(handle, {
       isSwipe: (distance) => Math.abs(distance) >= 26,
       onTap: () => setExpanded(!expanded),
