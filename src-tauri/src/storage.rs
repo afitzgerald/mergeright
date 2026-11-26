@@ -1,4 +1,4 @@
-use crate::model::{decode_legacy_accounts, Account, Preferences, PullRequest};
+use crate::model::{decode_legacy_accounts, Account, MergeOutcome, Preferences, PullRequest};
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
@@ -13,6 +13,20 @@ use std::{
 
 const FILE_MAX_AGE: Duration = Duration::from_secs(14 * 86_400);
 
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MergeAttempt {
+    pub attempt_id: String,
+    pub host: String,
+    pub account_id: String,
+    pub repo: String,
+    pub number: u32,
+    pub node_id: String,
+    pub head: String,
+    pub outcome: MergeOutcome,
+    pub affected: Vec<u32>,
+}
+
 #[derive(Clone, Debug, Default, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct Stored {
@@ -26,6 +40,7 @@ pub struct Stored {
     pub whats_new_seen_build: Option<String>,
     // Hide recently merged or closed requests while GitHub's search index catches up.
     pub suppressed: BTreeMap<String, i64>,
+    pub merge_requests: BTreeMap<String, MergeAttempt>,
     pub reviewed: BTreeMap<String, ReviewMark>,
     pub notified: Vec<String>,
     /// Set once the store has held an account, added here or imported. Removing every account
@@ -34,7 +49,25 @@ pub struct Stored {
     pub had_accounts: bool,
 }
 
+impl MergeAttempt {
+    pub fn overlaps(&self, other: &Self) -> bool {
+        self.host.eq_ignore_ascii_case(&other.host)
+            && self.repo.eq_ignore_ascii_case(&other.repo)
+            && self.outcome.active()
+            && self.affected.iter().any(|pr| other.affected.contains(pr))
+    }
+}
+
 impl Stored {
+    pub fn apply_merge_requests(&mut self) {
+        for pr in &mut self.pull_requests {
+            pr.merge_request = self
+                .merge_requests
+                .get(&pr.id)
+                .map(|request| request.outcome.clone());
+        }
+    }
+
     /// A store that has never held an account, a bookmark or a synced inbox. It is still the
     /// blank one the app made on first launch, so nothing in it is the user's yet.
     fn is_pristine(&self) -> bool {

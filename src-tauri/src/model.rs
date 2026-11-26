@@ -69,6 +69,41 @@ pub enum Mergeability {
     Blocked,
 }
 
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NativeStack {
+    pub id: String,
+    pub position: usize,
+    pub size: usize,
+    pub base_ref: String,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(tag = "status", rename_all = "camelCase")]
+pub enum MergeOutcome {
+    Pending { uuid: String },
+    Enqueued,
+    Merged,
+    Failed { message: String },
+    Unknown,
+}
+
+impl MergeOutcome {
+    pub fn message(&self) -> String {
+        match self {
+            Self::Pending { .. } => "Merge request pending".into(),
+            Self::Enqueued => "In the merge queue".into(),
+            Self::Merged => "Merged pull request".into(),
+            Self::Failed { message } => format!("Merge failed — {message}"),
+            Self::Unknown => "Merge outcome unknown. Check the pull request on GitHub.".into(),
+        }
+    }
+
+    pub fn active(&self) -> bool {
+        matches!(self, Self::Pending { .. } | Self::Enqueued | Self::Unknown)
+    }
+}
+
 #[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct PullRequest {
@@ -88,6 +123,12 @@ pub struct PullRequest {
     pub stale_reviewers: Vec<String>,
     pub base_ref: String,
     pub head_ref: String,
+    pub native_stack: Option<NativeStack>,
+    pub in_merge_queue: bool,
+    pub merge_queue_enabled: bool,
+    // Projected from the durable request record when the inbox is loaded or refreshed.
+    #[serde(skip)]
+    pub merge_request: Option<MergeOutcome>,
     pub checks: String,
     pub check_runs: Vec<serde_json::Value>,
     pub check_count: Option<u32>,

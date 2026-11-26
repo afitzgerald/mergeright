@@ -97,6 +97,17 @@ terms on one field exclude every listed value.
 The sidebar also has an organization scope menu. Use it to show one organization, or to hide
 one.
 
+## Merging pull requests
+
+Merging a native GitHub stack opens a confirmation with every open pull request from the base
+through the selected pull request. This confirmation also appears when routine merge confirmation
+is off. On a branch with a merge queue, GitHub chooses the queue's merge method.
+
+A pending request stays in the inbox while GitHub checks the merge. An enqueued pull request
+stays open until the queue merges it. Refresh checks the result and shows any failure from GitHub.
+If a submission response is lost, MergeRight checks the pull request on subsequent
+refreshes. You can also open the pull request on GitHub to check its status.
+
 ## Keyboard
 
 The `Pull Request`, `View` and `MergeRight` menus list the shortcuts that are menu items.

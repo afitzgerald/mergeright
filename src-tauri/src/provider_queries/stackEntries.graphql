@@ -1,0 +1,17 @@
+query StackEntries($id: ID!, $after: String) {
+  node(id: $id) {
+    ... on PullRequestStack {
+      baseRefName
+      entries(first: 100, after: $after) {
+        pageInfo { hasNextPage endCursor }
+        nodes {
+          position
+          pullRequest {
+            id number title state headRefOid
+            # queue setting
+          }
+        }
+      }
+    }
+  }
+}

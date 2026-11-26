@@ -1462,3 +1462,45 @@ test("the Mac tab row, Linear included when a ticket is likely, shows before the
   assert.match(html, /Loading ticket…/);
   assert.match(html, /data-detail="approve"[\s\S]*Submit review[\s\S]*Merge/);
 });
+
+for (const platform of ["desktop", "mobile"]) {
+  test(platform + " confirms the native stack scope with ordinary confirmation off", async () => {
+    const stack = {id:"stack",base:"main",pulls:[
+      {number:7,title:"Base <change>",head:"base-head"}, {number:9,title:"Selected",head:"head"},
+    ]};
+    const writes = [];
+    const open = detailScreen(platform, "conversation", false, async (action, payload) => {
+      if (action === "mergePreview") return {stack, queue:true};
+      if (action === "settings") return {preferences:{confirmBeforeMerge:false}};
+      if (action === "write") writes.push(payload);
+      if (action === "detail") return {pr:{id:"pr",number:9,state:"open",updatedSha:"head",baseRef:"feature",
+        mergeQueueEnabled:true, mergeStatus:{final:false,reasons:[]}}, mergeMethods:["squash"]};
+    });
+    await open("pr");
+    const confirmation = await open.click("mergeForm");
+    assert.match(confirmation, /#7 Base &lt;change&gt;<\/li><li>#9 Selected/);
+    assert.match(confirmation, /Add to merge queue<\/button>/);
+    assert.deepEqual(writes, []);
+    const original = globalThis.FormData;
+    try {
+      globalThis.FormData = class { constructor() { return new Map(); } };
+      const form = {dataset:{write:"merge"}};
+      await open.dispatch("submit", {preventDefault() {}, target:{closest:() => form}, submitter:{}});
+      assert.deepEqual(writes, [{id:"pr",kind:"merge",method:"queue",head:"head",base:"feature",stack,queue:true,bypassReasons:undefined}]);
+    } finally {
+      globalThis.FormData = original;
+    }
+  });
+}
+
+test("merge failures stay visible on both platforms and leave retry available", async () => {
+  for (const platform of ["desktop", "mobile"]) {
+    const open = detailScreen(platform, "conversation", false, async action => action === "detail" ? {
+      pr:{id:"pr",state:"open",mergeStatus:{final:false,reasons:[]},
+        mergeRequest:{status:"failed",message:"Required check failed"}}, mergeMethods:["squash"],
+    } : null);
+    const markup = await open("pr");
+    assert.match(markup, /Merge failed — Required check failed/);
+    assert.match(markup, /data-detail="mergeForm"/);
+  }
+});

@@ -472,6 +472,12 @@ function rowCorner(row) {
   const review = row.bucket === "needsMyReview";
   const watch = row.bucket === "watching" || row.bucket === "following";
   if (watch && row.state && row.state !== "open") return row.state === "merged" ? "Merged" : "Closed";
+  switch (row.mergeRequest?.status) {
+    case "pending": return "Merge pending";
+    case "enqueued": return "In merge queue";
+    case "failed": return "Merge failed";
+    case "unknown": return "Merge outcome unknown";
+  }
   // looksReadyToMerge collapses the rest to one icon.
   const ready = row.looksReadyToMerge;
   if (watch && ready) result += cornerItem("done", "good", "Ready to merge", "", "arrow.triangle.merge");
