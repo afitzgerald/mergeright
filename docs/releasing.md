@@ -4,21 +4,27 @@ Run these commands from the repository root on your Mac:
 
 | Command | Result |
 | --- | --- |
-| `./desktop` | Build the next version from the working tree. Write the notarized Mac ZIP and four Windows and Ubuntu installers together under `dist/`. |
-| `./desktop publish` | Build all five packages from a temporary checkout of `origin/main`, then publish the Mac release, update Homebrew, and publish the matching Windows and Ubuntu release. |
-| `./desktop publish-installers` | Publish Windows and Ubuntu for the version already live on Homebrew. This also completes a release if the Mac publication succeeded before the Windows and Ubuntu upload failed. |
+| `./desktop` | Build the next version from the working tree. Write the notarized Mac ZIP, four Windows and Ubuntu installers, and the Android APK together under `dist/`. |
+| `./desktop publish` | Build all six packages from a temporary checkout of `origin/main`, then publish the Mac release, update Homebrew, and publish the matching Windows and Ubuntu release and the Android release. |
+| `./desktop publish-windows` | Publish the two Windows installers for the version already live on Homebrew. |
+| `./desktop publish-ubuntu` | Publish the two Ubuntu packages for the version already live on Homebrew. |
+| `./desktop publish-android` | Publish the Android APK for the version already live on Homebrew. |
+
+The three single-kind commands also complete a release whose Mac publication succeeded
+before a later upload failed. Windows and Ubuntu share one release: the first one
+published creates it, and the other is added to it. Republishing a kind replaces its files.
 
 Run `./desktop --help` for a reminder. The wrapper selects the sole Developer ID
 Application identity in your keychain. If you have several, set `MAC_SIGN_IDENTITY`.
 It uses the existing notarization profile and GitHub CLI login. It starts and stops
-Colima when needed. The signing and cross-build toolchain setup is below.
+Colima when the Ubuntu packages need it. The signing and cross-build toolchain setup is below.
 
-The two private releases use `mac-vX.Y.Z` and `desktop-vX.Y.Z`. TestFlight remains a
-separate command, `Scripts/release.sh both`.
+The three private releases use `mac-vX.Y.Z`, `desktop-vX.Y.Z` and `android-vX.Y.Z`.
+TestFlight remains a separate command, `Scripts/release.sh both`.
 
 ## What a release does
 
-`Scripts/release.sh [both|macos|ios|zip|brew|windows-ubuntu]` runs from the repository root. The manual Release workflow uses the same
+`Scripts/release.sh [both|macos|ios|zip|brew|windows-ubuntu|windows|ubuntu|android]` runs from the repository root. The manual Release workflow uses the same
 installer names, versions, and publishing commands.
 
 1. **Checks the tree.** On a laptop it must be a clean `origin/main`.
@@ -40,8 +46,9 @@ installer names, versions, and publishing commands.
    - Direct download (`zip`): the unsandboxed Mac app, signed and zipped into the GitHub
      release. Not part of `both`.
    - Homebrew (`brew`): signs and notarizes the Mac app for the private tap.
-   - Windows and Ubuntu (`windows-ubuntu`): builds four installers locally and publishes
-     them together with GitHub-generated notes.
+   - Windows and Ubuntu (`windows-ubuntu`, or `windows` or `ubuntu` alone): builds the
+     installers locally and publishes them with GitHub-generated notes.
+   - Android (`android`): builds the signed 64-bit ARM APK and publishes it on its own release.
 6. **Creates the GitHub release** after every selected build succeeds. A failed run leaves no release
    behind, so the next run's generated notes still cover the same pull requests.
 
@@ -55,16 +62,19 @@ From a laptop, on a clean `origin/main`:
 
 ```sh
 git switch --detach origin/main
-DEVELOPMENT_TEAM=YOURTEAMID Scripts/release.sh            # iOS and Mac to TestFlight, and the release
-RELEASE=0 DEVELOPMENT_TEAM=YOURTEAMID Scripts/release.sh ios   # one platform, no release
+Scripts/release.sh            # iOS and Mac to TestFlight, and the release
+RELEASE=0 Scripts/release.sh ios   # one platform, no release
 Scripts/release.sh zip                                    # the direct-download Mac app
 ```
+
+The team comes from the Apple Development certificate in your keychain. Set
+`DEVELOPMENT_TEAM` to use another team.
 
 To check the signing without publishing a build, set `EXPORT_DESTINATION=export`. The signed
 package or ipa then lands in a folder instead of going to App Store Connect:
 
 ```sh
-RELEASE=0 EXPORT_DESTINATION=export DEVELOPMENT_TEAM=YOURTEAMID Scripts/release.sh macos
+RELEASE=0 EXPORT_DESTINATION=export Scripts/release.sh macos
 ```
 
 Or start **Actions, Release, Run workflow**, or `gh workflow run release.yml`. The workflow needs
@@ -139,6 +149,46 @@ to use native Windows and Ubuntu runners. Each runner installs its package and c
 executable. On `main`, leave **release** checked to publish. A branch run or an unchecked
 **release** leaves the installers in the workflow's Artifacts section. Pushes and tags
 do not start a release.
+
+## Publish the Android APK
+
+Install Android Studio, then the SDK, an NDK and the Android Rust targets once:
+
+```sh
+rustup target add aarch64-linux-android armv7-linux-androideabi i686-linux-android x86_64-linux-android
+```
+
+The release script finds Android Studio's JDK and the newest NDK under
+`~/Library/Android/sdk`. Set `JAVA_HOME`, `ANDROID_HOME` or `NDK_HOME` to override them.
+
+**The release keystore.** Every update must be signed with the same key, or Android refuses
+to install it over the previous version. Create the key once, keep it outside the
+repository, and back up the file and its password together. Losing either means users
+must uninstall and reinstall.
+
+```sh
+keytool=("/Applications/Android Studio.app/Contents/jbr/Contents/Home/bin/keytool")
+"${keytool[@]}" -genkeypair -storetype PKCS12 -keystore ~/.private_keys/mergeright-android.p12 \
+  -alias mergeright -keyalg RSA -keysize 4096 -validity 10000 -dname "CN=MergeRight"
+security add-generic-password -a "$USER" -s mergeright-android-keystore -w   # prompts for it
+```
+
+The script uses `~/.private_keys/mergeright-android.p12` when it exists, or
+`ANDROID_KEYSTORE_PATH` (see `.envrc.example`). It reads the password from
+`ANDROID_KEYSTORE_PASSWORD` or the `mergeright-android-keystore` keychain item, and
+`ANDROID_KEY_ALIAS` defaults to `mergeright`. `./desktop` builds an unsigned APK, with a
+warning, when no keystore is set. Publishing refuses to.
+
+```sh
+RELEASE=0 Scripts/release.sh android   # Build and inspect without publishing
+./desktop publish-android              # Build and publish from clean origin/main
+```
+
+Like the Windows and Ubuntu installers, the APK uses the Homebrew version and builds from its
+`mac-vX.Y.Z` commit, so the first Android release needs a Mac release that includes the
+Android project. Android's version code comes from the version: 0.1.4 becomes 1004. The APK
+holds only 64-bit ARM code, which covers current phones. Install it by opening the file on
+the phone, which asks once to allow installs from that app, or with `adb install`.
 
 ## The Mac TestFlight build is sandboxed
 

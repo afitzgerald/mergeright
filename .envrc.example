@@ -5,3 +5,7 @@
 export ASC_KEY_PATH=$HOME/.private_keys/AuthKey_XXXXXXXXXX.p8
 export ASC_KEY_ID=XXXXXXXXXX
 export ASC_ISSUER_ID=00000000-0000-0000-0000-000000000000
+
+# Android release signing (docs/releasing.md). The password can live in the login keychain
+# under mergeright-android-keystore instead of ANDROID_KEYSTORE_PASSWORD.
+export ANDROID_KEYSTORE_PATH=$HOME/.private_keys/mergeright-android.p12

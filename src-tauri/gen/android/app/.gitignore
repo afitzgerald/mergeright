@@ -4,5 +4,7 @@
 /tauri.build.gradle.kts
 /proguard-tauri.pro
 /tauri.properties
-# Copied from the repository root by every build, as a bundle resource (tauri.conf.json).
+# Copied from the repository root by every build: the bundle resources in tauri.conf.json.
+/src/main/assets/LICENSE
 /src/main/assets/THIRD_PARTY_NOTICES.md
+/src/main/assets/WhatsNew.md

@@ -5,11 +5,13 @@ cd "$(dirname "$0")"
 
 usage() {
     cat <<'HELP'
-Usage: ./desktop [build | publish | publish-installers]
+Usage: ./desktop [build | publish | publish-windows | publish-ubuntu | publish-android]
 
-  build               Build all five packages locally (default).
-  publish             Build and publish the next version for all desktops.
-  publish-installers  Publish Windows and Ubuntu for the current Homebrew version.
+  build            Build all five packages and the Android APK locally (default).
+  publish          Build and publish the next version for all desktops and Android.
+  publish-windows  Publish the two Windows installers for the current Homebrew version.
+  publish-ubuntu   Publish the two Ubuntu packages for the current Homebrew version.
+  publish-android  Publish the Android APK for the current Homebrew version.
 HELP
 }
 
@@ -18,7 +20,7 @@ platform=desktop
 case ${1:-build} in
     build) export RELEASE=0 ;;
     publish) export RELEASE=1 ;;
-    publish-installers) export RELEASE=1; platform=windows-ubuntu ;;
+    publish-windows|publish-ubuntu|publish-android) export RELEASE=1; platform=${1#publish-} ;;
     -h|--help|help) usage; exit ;;
     *) usage >&2; exit 2 ;;
 esac
@@ -45,7 +47,8 @@ cleanup() {
 }
 trap cleanup EXIT
 
-if ! docker info >/dev/null 2>&1; then
+# Only the Ubuntu packages build in Docker.
+if [[ $platform = desktop || $platform = ubuntu ]] && ! docker info >/dev/null 2>&1; then
     context=$(docker context show)
     if [[ -n ${DOCKER_HOST:-} || ( $context != default && $context != colima ) ]] || ! command -v colima >/dev/null; then
         echo "Start Docker for context $context, then rerun ./desktop." >&2
