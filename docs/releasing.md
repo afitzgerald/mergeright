@@ -22,7 +22,7 @@ Colima when the Ubuntu packages need it. The signing and cross-build toolchain s
 The three private releases use `mac-vX.Y.Z`, `desktop-vX.Y.Z` and `android-vX.Y.Z`.
 `./desktop publish` also uploads the iPhone and Mac apps to TestFlight, so every platform
 ships one version and one build number. `SKIP_TESTFLIGHT=1` or `SKIP_ANDROID=1` leaves that
-part out. `Scripts/release.sh both` still uploads TestFlight on its own, as the next version.
+part out. `Scripts/release.sh both` still uploads TestFlight on its own, as the next version. To add\nTestFlight to a version already released, set that version and its build number:\n`MAC_VERSION=0.1.5 XC_BUILD=762530 Scripts/release.sh both`.
 
 Every release of a version carries the same notes: GitHub's generated notes since the previous
 version's `mac-v` tag. What's New shows them, then one section for each older version.
