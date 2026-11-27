@@ -1108,6 +1108,18 @@ impl Engine {
             }
             #[cfg(target_os = "ios")]
             "pasteToken" => Ok(json!(platform::paste_token().await)),
+            // The clipboard read is a blocking round trip to Kotlin, so it stays off the async workers.
+            #[cfg(target_os = "android")]
+            "pasteToken" => {
+                let text = match self.0.app.clone() {
+                    Some(app) => tokio::task::spawn_blocking(move || platform::paste_token(&app))
+                        .await
+                        .ok()
+                        .flatten(),
+                    None => None,
+                };
+                Ok(json!(text))
+            }
             "detail" | "cachedDetail" => self.detail(&payload, action == "cachedDetail").await,
             "detailFiles" => self.detail_files(&payload).await,
             "detailTicket" => self.detail_ticket(&payload).await,

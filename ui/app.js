@@ -10,7 +10,7 @@ import { installMacTitlebar } from "./mac-titlebar.js";
 import { prLabelChip } from "./pr-labels.js";
 
 const mac = /Macintosh/.test(navigator.userAgent) && navigator.maxTouchPoints < 2;
-const desktop = mac || !/iPhone|iPad|iPod|Macintosh/.test(navigator.userAgent);
+const desktop = mac || !/iPhone|iPad|iPod|Macintosh|Android/.test(navigator.userAgent);
 document.body.classList.toggle("mobile", !desktop);
 document.body.classList.toggle("desktop", desktop);
 document.body.classList.toggle("mac", mac);

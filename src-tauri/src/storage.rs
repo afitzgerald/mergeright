@@ -974,14 +974,13 @@ mod tests {
     }
 }
 
-#[cfg(all(
-    any(
-        target_os = "macos",
-        target_os = "ios",
-        target_os = "linux",
-        target_os = "windows"
-    ),
-    not(test)
+#[cfg(any(
+    target_os = "macos",
+    target_os = "ios",
+    target_os = "linux",
+    target_os = "windows",
+    target_os = "android",
+    test
 ))]
 const SERVICE: &str = "app.mergeright.token";
 pub const LINEAR: &str = "linear";
@@ -1110,6 +1109,7 @@ pub fn secret(id: &str) -> Option<String> {
     target_os = "ios",
     target_os = "linux",
     target_os = "windows",
+    target_os = "android",
     test
 )))]
 pub fn secret(_: &str) -> Option<String> {
@@ -1151,6 +1151,7 @@ pub fn save_secret(id: &str, token: &str) -> Result<(), String> {
     target_os = "ios",
     target_os = "linux",
     target_os = "windows",
+    target_os = "android",
     test
 )))]
 pub fn save_secret(_: &str, _: &str) -> Result<(), String> {
@@ -1174,6 +1175,7 @@ pub fn remove_secret(id: &str) -> Result<(), String> {
     target_os = "ios",
     target_os = "linux",
     target_os = "windows",
+    target_os = "android",
     test
 )))]
 pub fn remove_secret(_: &str) -> Result<(), String> {
@@ -1251,5 +1253,73 @@ mod linux_secrets {
             .map_err(|error| {
                 format!("Could not remove the credential from the system keyring: {error}")
             })
+    }
+}
+
+#[cfg(all(target_os = "android", not(test)))]
+pub use android_secrets::{remove_secret, save_secret, secret, set_secret_directory};
+
+/// Android has no Keychain that Rust can reach without JNI, so each token is a file in the
+/// app's private data directory. Android's app sandbox keeps other apps out, file-based
+/// encryption protects it at rest, and the manifest turns off backups so it never leaves the
+/// device. Upgrade path: wrap the file with an Android Keystore key through JNI.
+// Tests build it on every platform, against a temporary directory.
+#[cfg(any(target_os = "android", test))]
+mod android_secrets {
+    use super::{write, SERVICE};
+    use sha2::{Digest, Sha256};
+    use std::{fs, io::ErrorKind, path::PathBuf, sync::OnceLock};
+
+    static DIRECTORY: OnceLock<PathBuf> = OnceLock::new();
+
+    pub fn set_secret_directory(app_data: &std::path::Path) {
+        let _ = DIRECTORY.set(app_data.join("secrets"));
+    }
+
+    fn path(id: &str) -> Option<PathBuf> {
+        let digest = Sha256::digest(format!("{SERVICE}|{id}").as_bytes());
+        let name: String = digest.iter().map(|byte| format!("{byte:02x}")).collect();
+        Some(DIRECTORY.get()?.join(name))
+    }
+
+    pub fn secret(id: &str) -> Option<String> {
+        serde_json::from_slice(&fs::read(path(id)?).ok()?).ok()
+    }
+
+    pub fn save_secret(id: &str, token: &str) -> Result<(), String> {
+        let path = path(id).ok_or("The credential store is not ready yet.")?;
+        let failed = |error: std::io::Error| format!("Could not save the credential: {error}");
+        fs::create_dir_all(path.parent().expect("secret path has a directory")).map_err(failed)?;
+        write(&path, token, true).map_err(failed)
+    }
+
+    pub fn remove_secret(id: &str) -> Result<(), String> {
+        let Some(path) = path(id) else { return Ok(()) };
+        match fs::remove_file(path) {
+            Err(error) if error.kind() != ErrorKind::NotFound => {
+                Err(format!("Could not remove the credential: {error}"))
+            }
+            _ => Ok(()),
+        }
+    }
+
+    #[cfg(test)]
+    #[test]
+    fn a_saved_token_reads_back_is_replaced_and_is_removed() {
+        let root = std::env::temp_dir().join(format!("mergeright-secrets-{}", uuid::Uuid::new_v4()));
+        set_secret_directory(&root);
+        let id = "github|github.com|octocat";
+        assert_eq!(secret(id), None);
+        save_secret(id, "ghp_first").unwrap();
+        save_secret(id, "ghp_second").unwrap();
+        assert_eq!(secret(id).as_deref(), Some("ghp_second"));
+        // The file name is a hash, so the account name never lands on disk.
+        let names: Vec<_> = fs::read_dir(root.join("secrets")).unwrap().flatten().collect();
+        assert_eq!(names.len(), 1);
+        assert!(!names[0].file_name().to_string_lossy().contains("octocat"));
+        remove_secret(id).unwrap();
+        remove_secret(id).unwrap();
+        assert_eq!(secret(id), None);
+        let _ = fs::remove_dir_all(root);
     }
 }

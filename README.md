@@ -179,6 +179,16 @@ python3 tests/desktop-smoke.py src-tauri/target/debug/mergeright
 
 The macOS driver starts on loopback when the feature is enabled in a debug build and the harness supplies a port in demo mode.
 
+On Android, the suite runs a shorter phone flow: tabs, search, a pull request and its diff, a label, and Settings. Start one emulator or attach one device, and put `adb` on `PATH`. Use the [ChromeDriver](https://googlechromelabs.github.io/chrome-for-testing/) that matches the device's Android System WebView major version. Android apps take no arguments, so build demo mode into a debug APK with `MERGERIGHT_ANDROID_DEMO`. The harness installs the APK over a debug build of MergeRight. Android refuses to install it over a release APK, which is signed with another key. Uninstall that first, which also removes its sign-in.
+
+```sh
+export JAVA_HOME="/Applications/Android Studio.app/Contents/jbr/Contents/Home"
+export ANDROID_HOME="$HOME/Library/Android/sdk" NDK_HOME="$ANDROID_HOME/ndk/<version>"
+(cd src-tauri && MERGERIGHT_ANDROID_DEMO=1 cargo tauri android build --debug --apk --target aarch64)
+python3 tests/desktop-smoke.py --android --native-driver /path/to/chromedriver \
+  src-tauri/gen/android/app/build/outputs/apk/universal/debug/app-universal-debug.apk
+```
+
 On Windows, run the suite from the signed-in desktop session. If starting it over SSH, run the command as a scheduled task with **Run only when user is logged on**. Put `tauri-driver.exe` on `PATH`. The cross-built driver also needs the [Microsoft Visual C++ Redistributable](https://learn.microsoft.com/en-us/cpp/windows/latest-supported-vc-redist/) for the guest's architecture.
 
 Use the Microsoft Edge WebDriver version that matches the installed WebView2 Runtime. Check the [runtime registry entry](https://learn.microsoft.com/microsoft-edge/webview2/concepts/distribution#detect-if-a-webview2-runtime-is-already-installed) again after Windows updates. [Microsoft WebView2 test guide](https://learn.microsoft.com/microsoft-edge/webview2/how-to/webdriver)
