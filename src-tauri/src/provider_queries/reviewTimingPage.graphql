@@ -1,0 +1,14 @@
+query ReviewTimingPage($id: ID!, $cursor: String!) {
+  node(id: $id) {
+    ... on PullRequest {
+      reviewTiming: timelineItems(last: 100, before: $cursor, itemTypes: [REVIEW_REQUESTED_EVENT, READY_FOR_REVIEW_EVENT]) {
+        pageInfo { hasPreviousPage startCursor }
+        nodes {
+          __typename
+          ... on ReviewRequestedEvent { createdAt requestedReviewer { ... on Node { id } } }
+          ... on ReadyForReviewEvent { createdAt }
+        }
+      }
+    }
+  }
+}

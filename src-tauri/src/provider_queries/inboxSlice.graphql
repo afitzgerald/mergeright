@@ -15,16 +15,25 @@ query InboxSlice($query: String!, $after: String) {
         labels(first: 20) { totalCount nodes { name color } }
         assignees(first: 10) { nodes { login avatarUrl name } }
         reviewRequests(first: 20) {
+          pageInfo { hasNextPage endCursor }
           totalCount
           nodes {
             requestedReviewer {
               __typename
-              ... on User { login avatarUrl name }
-              ... on Team { name slug }
+              ... on User { id login avatarUrl name }
+              ... on Team { id databaseId slug }
             }
           }
         }
-        reviews(last: 30) { totalCount nodes { id state submittedAt bodyText: body author { login avatarUrl __typename ... on User { name } } } }
+        reviewTiming: timelineItems(last: 50, itemTypes: [REVIEW_REQUESTED_EVENT, READY_FOR_REVIEW_EVENT]) {
+          pageInfo { hasPreviousPage startCursor }
+          nodes {
+            __typename
+            ... on ReviewRequestedEvent { createdAt requestedReviewer { ... on Node { id } } }
+            ... on ReadyForReviewEvent { createdAt }
+          }
+        }
+        reviews(last: 30) { totalCount nodes { id state submittedAt commit { oid } bodyText: body author { login avatarUrl __typename ... on User { name } } } }
         viewerLatestReview { state commit { oid } }
         comments { totalCount }
         reviewThreads(last: 100) { totalCount nodes { isResolved isOutdated } }

@@ -1610,6 +1610,7 @@ pub fn write(
                 .map(|login| json!({"login":login,"name":display_name(login)}))
                 .collect::<Vec<_>>());
         }
+        "reviewChanges" => return json!(fixture_files(pr).into_iter().take(2).collect::<Vec<_>>()),
         "commitFiles" => {
             let mut files = fixture_files(pr);
             if files.is_empty() {

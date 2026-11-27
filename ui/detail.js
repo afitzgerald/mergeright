@@ -337,6 +337,19 @@ export function createDetail({ element, engine, onClose, onUpdate, onSelect, row
   let mergeVisible = false;
   let commit;
   let commitFiles;
+  let scopeRequest = 0;
+  let scopeNotice = "";
+  const reviewScopeTitle = "Changes since my last review";
+
+  function reviewRange() {
+    const {lastReviewedSha, updatedSha} = source();
+    return lastReviewedSha && updatedSha && lastReviewedSha !== updatedSha
+      ? `${lastReviewedSha}...${updatedSha}` : undefined;
+  }
+
+  function reviewingChanges() { return Boolean(commit?.includes("...")); }
+  function followsComparison(route) { return Boolean(route?.followRevision && route.commit?.includes("...")); }
+  function fileRef() { return reviewingChanges() ? source().updatedSha : commit ?? source().updatedSha; }
   let selectedChecks;
   let fileContents;
   const renderedMarkdown = new Set();
@@ -471,8 +484,9 @@ export function createDetail({ element, engine, onClose, onUpdate, onSelect, row
         } else if (changedConflict) renderStatusUpdate();
         return;
       }
-      if (mobile && data && !route) {
-        route = { ...phoneRoute(), followRevision: true, diffPosition: commit ? undefined : stream.capturePosition() };
+      if (mobile && !route) {
+        if (followsComparison(retryRoute)) route = retryRoute;
+        else if (data) route = { ...phoneRoute(), followRevision: true, diffPosition: commit ? undefined : stream.capturePosition() };
       }
     }
     labelPicker.close();
@@ -527,6 +541,8 @@ export function createDetail({ element, engine, onClose, onUpdate, onSelect, row
     scopePaths.clear();
     commit = undefined;
     commitFiles = undefined;
+    scopeRequest++;
+    scopeNotice = "";
     selectedChecks = undefined;
     bookmarkFilter = false;
     toggledFailures.clear();
@@ -574,7 +590,7 @@ export function createDetail({ element, engine, onClose, onUpdate, onSelect, row
         path = route.path;
         for (const [key, position] of route.pages) scrollPages.set(key, position);
         for (const [file, folded] of route.folds) fileFolds.set(file, folded);
-      } else {
+      } else if (!followsComparison(route)) {
         path = scopedFiles().some(file => file.path === route.path) ? route.path : undefined;
         if (path && route.diffPosition?.path === path) {
           stream.storePosition(streamScope(), route.diffPosition);
@@ -633,6 +649,8 @@ export function createDetail({ element, engine, onClose, onUpdate, onSelect, row
   async function load(route = data ? undefined : retryRoute, preserveTicketEditor) {
     const generation = ++request;
     const id = selected;
+    const initialOpen = !data && !route;
+    const initialScopeRequest = scopeRequest;
     loadedSummary = summary;
     let scroll = route?.followRevision ? 0 : scrollPosition();
     clearTimeout(loadTimer);
@@ -664,8 +682,32 @@ export function createDetail({ element, engine, onClose, onUpdate, onSelect, row
       if (next?.ticketPending && data?.pr?.id === id && data.linear) next.linear ??= data.linear;
       if (displayData(next, route)) scroll = route.position;
       error = undefined;
-      retryRoute = undefined;
       loadPending(id, next);
+      const pr = source();
+      const followComparison = mobile && followsComparison(route) &&
+        (route.head !== pr.updatedSha || route.base !== pr.baseRef) && initialScopeRequest === scopeRequest;
+      if (followComparison) {
+        if (reviewRange()) {
+          await selectDiffScope(reviewRange(), route.path);
+        } else {
+          await selectDiffScope("", route.path);
+          scopeNotice = pr.lastReviewedSha === pr.updatedSha
+            ? "You have reviewed the current revision. Showing the full diff."
+            : "The reviewed commit is unavailable. Showing the full diff.";
+        }
+      } else if (reviewingChanges() && commit !== reviewRange()) {
+        await selectDiffScope("");
+      } else if (initialOpen && initialScopeRequest === scopeRequest && isOpen(pr) && !pr.mine &&
+          pr.updatedSha && pr.updatedSha !== pr.lastReviewedSha &&
+          (pr.tier === 3 || pr.rerequested || (pr.bucket === "needsMyReview" && pr.lastReviewedSha))) {
+        tab = "files";
+        if (reviewRange()) {
+          await selectDiffScope(reviewRange());
+        } else if (!pr.lastReviewedSha) {
+          scopeNotice = "The reviewed commit is unavailable. Showing the full diff.";
+        }
+      }
+      if (generation === request) retryRoute = undefined;
     } catch (cause) {
       if (generation !== request) return;
       error = String(cause);
@@ -1117,7 +1159,7 @@ export function createDetail({ element, engine, onClose, onUpdate, onSelect, row
         ${focused ? reviewButton(`#${pr.number ?? ""} ${pr.title ?? ""}`, "focusFold", focusFolded ? "down" : "chevron", {kind:"focus-strip"}) : ""}
         ${!focused || !focusFolded ? `${titleMarkup(pr)}${securityBanner()}${actionBar(pr)}${composer && !mergeVisible ? reviewComposer(false) : ""}${desktopTabs(pr)}` : ""}
       `}
-      ${phoneDiff && commit ? `<div class="phone-commit-banner">${icon("merge", "", "arrow.triangle.branch")}
+      ${phoneDiff && commit && !reviewingChanges() ? `<div class="phone-commit-banner">${icon("merge", "", "arrow.triangle.branch")}
         <span>Commit ${escape(commit.slice(0, 7))} only · comment on all commits</span></div>` : ""}
       ${phoneDiff && diffFind ? diffFindBar() : ""}
       ${phoneDiff && !commit && (data.threads ?? []).some(thread => !thread.line) ?
@@ -1920,6 +1962,7 @@ export function createDetail({ element, engine, onClose, onUpdate, onSelect, row
 
   function emptyFileList() {
     if (bookmarkFilter) return '<p class="muted">No bookmarks. Bookmark a file from its header in the diff.</p>';
+    if (reviewingChanges() && !commitFiles?.length) return '<p class="muted">No file changes since your last review.</p>';
     const fileError = commit ? null : data.errors?.files;
     const total = reportedFileCount();
     if (!commit && data.filesPending) return '<p class="muted detail-loading" role="status">Loading files…</p>';
@@ -1952,6 +1995,9 @@ export function createDetail({ element, engine, onClose, onUpdate, onSelect, row
   }
 
   function filesPanel() {
+    if (loading && followsComparison(retryRoute) && !commit && !scopeNotice) {
+      return '<p class="muted detail-loading" role="status">Loading changes since your last review…</p>';
+    }
     const files = scopedFiles();
     const info = fileListInfo(files);
     const visibleFiles = fileList(files, info);
@@ -1964,8 +2010,9 @@ export function createDetail({ element, engine, onClose, onUpdate, onSelect, row
       return {sha, title: `${sha.slice(0, 7)}${mobile ? " " : "\u00a0"} ${subject}`};
     });
     const allCommits = `All ${commits.length} commits`;
-    const commitPicker = commits.length > 1 && !(mobile && bookmarkFilter) ? `<select aria-label="Commit" data-detail-input="commit">
-      <option value="">${allCommits}</option>${commits.map(({sha, title}) =>
+    const range = reviewRange();
+    const commitPicker = (commits.length > 1 || range) && !(mobile && bookmarkFilter) ? `<select aria-label="Commit" data-detail-input="commit">
+      <option value="">${allCommits}</option>${range ? `<option value="${escape(range)}" ${commit === range ? "selected" : ""}>${reviewScopeTitle}</option>` : ""}${commits.map(({sha, title}) =>
       `<option value="${escape(sha)}" ${commit === sha ? "selected" : ""}>${escape(title)}</option>`).join("")}</select>` : "";
     const phoneFileRow = (file) => {
       const count = info.unresolved.get(file.path);
@@ -1985,11 +2032,12 @@ export function createDetail({ element, engine, onClose, onUpdate, onSelect, row
       streamItems = buildStreamItems(files, bookmarks);
     }
     const diffTools = !mobile && chosen ? `<div data-change-walk-slot>${changeWalkBar()}</div>${diffFind ? diffFindBar() : ""}` : "";
-    return `${!mobile && commitPicker ? `<label class="file-commit-picker">${icon("merge", "", "arrow.triangle.branch")} ${commitPicker}</label>` : ""}
+    return `${reviewingChanges() ? `<div class="diff-file-cap"><span>${reviewScopeTitle}</span> ${button("Show full diff", "fullDiff")}</div>` :
+      scopeNotice ? `<p class="diff-file-cap" role="status">${escape(scopeNotice)}</p>` : ""}${!mobile && commitPicker ? `<label class="file-commit-picker">${icon("merge", "", "arrow.triangle.branch")} ${commitPicker}</label>` : ""}
       ${filesNotice(files.length, chosen)}<div class="files-layout ${chosen ? "file-selected" : ""}${continuous ? " continuous-files" : ""}">
       ${mobile ? chosen ? "" : `<nav class="file-list" aria-label="Changed files">${commitPicker ?
         `<label class="phone-commit-picker">${icon("merge", "", "arrow.triangle.branch")}
-          <span aria-hidden="true">${escape(commits.find(item => item.sha === commit)?.title ?? allCommits)}</span>
+          <span aria-hidden="true">${escape(reviewingChanges() ? reviewScopeTitle : commits.find(item => item.sha === commit)?.title ?? allCommits)}</span>
           ${icon("selector")}${commitPicker}</label>` : ""}${visibleFiles.map(phoneFileRow).join("") || emptyFileList()}</nav>` :
         macFilesList(files, visibleFiles, info)}
       ${!mobile && chosen ? '<div class="pane-resize file-list-divider" data-pane-resize="files" role="separator" aria-label="File list width" aria-orientation="vertical" aria-controls="mac-files-pane" tabindex="0"></div>' : ""}
@@ -2098,7 +2146,7 @@ export function createDetail({ element, engine, onClose, onUpdate, onSelect, row
       const shown = readable ? effectiveFile(file, rebuilt.state(source(), file, {commit})) : undefined;
       const pr = source();
       const revision = {id: selected, headSha: pr.updatedSha, baseRef: pr.baseRef};
-      if (commit) revision.commit = commit;
+      if (commit && !reviewingChanges()) revision.commit = commit;
       diffContext.select(streamScope(), shown, revision, contextDelay, hideWhitespace);
     }
   }
@@ -2298,7 +2346,7 @@ export function createDetail({ element, engine, onClose, onUpdate, onSelect, row
 
   function changeWalkBar() {
     const current = changePosition?.path === path && fileContents === undefined ? changePosition : undefined;
-    const where = commit ? "commit" : "pull request";
+    const where = reviewingChanges() ? "comparison" : commit ? "commit" : "pull request";
     const index = current?.ids ? `${current.index + 1} of ${current.count}` : "";
     const edge = current?.edge ? `${current.edge > 0 ? "Last" : "First"} change in this ${where}` : "";
     const status = current?.waiting ? "Loading changes…" : [index, edge].filter(Boolean).join(" · ");
@@ -2766,6 +2814,7 @@ ${escape(text)}</pre>` : "";
 
   function changeTab(next) {
     if (next !== tab) reviewerPicker.close();
+    if (loading) scopeRequest++;
     scrollPages.set(scrollKey(), scrollPosition());
     if (tab === "conversation" || tab === "ticket") previousPage = tab;
     tab = next;
@@ -2803,6 +2852,7 @@ ${escape(text)}</pre>` : "";
     switch (action) {
       case "back": return onClose();
       case "reload": return load();
+      case "fullDiff": return selectDiffScope("", path);
       case "failingRun": {
         const failed = data?.checks?.find(item => failingCheck.test(checkState(item)));
         const url = failed?.url || failed?.detailsUrl;
@@ -3013,6 +3063,8 @@ ${escape(text)}</pre>` : "";
           const [side, number] = value.split(":");
           const next = lineTarget(inlineTarget, path, side, Number(number), extend && !mobile);
           if (next === inlineTarget) return;
+          // A cached diff can be edited while its automatic re-review comparison is loading.
+          scopeRequest++;
           inlineTarget = next;
         }
         break;
@@ -3103,9 +3155,9 @@ ${escape(text)}</pre>` : "";
       }
       case "fileContents": {
         if (fileContents !== undefined) { fileContents = undefined; break; }
-        const ref = commit ?? source().updatedSha;
+        const ref = fileRef();
         const output = await write("fileContents", { path: value, ref }, { reload: false });
-        if (id !== selected || value !== path || ref !== (commit ?? source().updatedSha)) return;
+        if (id !== selected || value !== path || ref !== fileRef()) return;
         fileContents = output?.content ?? output?.text ?? "No text preview is available for this file.";
         break;
       }
@@ -3426,29 +3478,46 @@ ${escape(text)}</pre>` : "";
       return;
     }
     if (event.target.dataset.detailInput !== "commit") return;
-    const id = selected;
     const control = event.target;
-    run(control, async () => {
-      const ref = control.value;
-      const output = ref ? await write("commitFiles", { sha: ref }, { reload: false }) : null;
-      if (id !== selected) return;
-      scrollPages.set(scrollKey(), scrollPosition());
-      if (path) scopePaths.set(commit ?? "", path);
-      inlineTarget = undefined;
-      fileContents = undefined;
-      commit = ref || undefined;
-      changePosition = undefined;
-      changeLanding = undefined;
-      changeGroupCache.clear();
-      commitFiles = Array.isArray(output) ? output : output?.files;
-      const files = scopedFiles();
-      const remembered = scopePaths.get(commit ?? "");
-      path = mobile ? undefined : files.find(file => file.path === remembered)?.path ?? initialStreamPath();
-      diffSearch.clearPosition();
-      render();
-      restoreScroll(scrollPages.get(scrollKey()) ?? 0);
-    });
+    run(control, () => selectDiffScope(control.value));
   });
+
+  async function selectDiffScope(ref, preferredPath) {
+    const generation = ++scopeRequest;
+    const range = reviewRange();
+    let output;
+    scopeNotice = "";
+    if (ref && ref === range) {
+      const {lastReviewedSha, updatedSha} = source();
+      try {
+        output = await write("reviewChanges", {reviewed: lastReviewedSha, head: updatedSha}, {reload:false});
+      } catch (error) {
+        if (generation !== scopeRequest || range !== reviewRange()) return;
+        scopeNotice = `Couldn’t compare with your last review. Showing the full diff. ${String(error)}`;
+        ref = "";
+      }
+      if (range !== reviewRange()) return;
+    } else if (ref) {
+      output = await write("commitFiles", {sha:ref}, {reload:false});
+    }
+    if (generation !== scopeRequest) return;
+    scrollPages.set(scrollKey(), scrollPosition());
+    if (path) scopePaths.set(commit ?? "", path);
+    inlineTarget = undefined;
+    fileContents = undefined;
+    commit = ref || undefined;
+    changePosition = undefined;
+    changeLanding = undefined;
+    changeGroupCache.clear();
+    commitFiles = Array.isArray(output) ? output : output?.files;
+    const files = scopedFiles();
+    const remembered = preferredPath ?? scopePaths.get(commit ?? "");
+    const matchingPath = files.find(file => file.path === remembered)?.path;
+    path = mobile ? (preferredPath && matchingPath) : matchingPath ?? initialStreamPath();
+    diffSearch.clearPosition();
+    render();
+    restoreScroll(scrollPages.get(scrollKey()) ?? 0);
+  }
   element.addEventListener("submit", (event) => {
     const form = event.target.closest("form[data-write]");
     if (!form) return;

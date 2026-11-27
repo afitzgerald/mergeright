@@ -9,7 +9,7 @@ query Detail($owner: String!, $name: String!, $number: Int!) {
       reviewDecision mergeable state isDraft viewerCanUpdate
       labels(first: 20) { totalCount nodes { name color } }
       assignees(first: 30) { nodes { login name avatarUrl } }
-      reviewRequests(first: 30) { nodes { requestedReviewer { ... on User { login name avatarUrl } ... on Team { name slug } } } }
+      reviewRequests(first: 30) { nodes { requestedReviewer { ... on User { login name avatarUrl } ... on Team { teamName: name slug } } } }
       reviewThreads(first: 100) {
         nodes {
           id isResolved isOutdated path line diffSide startLine
