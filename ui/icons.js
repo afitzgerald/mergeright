@@ -109,12 +109,10 @@ const appleTierSymbols = [
 const requested = new Set();
 const pending = new Set();
 let symbolStyles;
-const platform = typeof window !== "undefined" && window.__TAURI__
-  ? /iPhone|iPad|iPod/.test(navigator.userAgent) ||
-    (/Macintosh/.test(navigator.userAgent) && navigator.maxTouchPoints > 1)
-    ? "ios"
-    : /Macintosh/.test(navigator.userAgent) ? "mac" : undefined
-  : undefined;
+// Only the Mac swaps in SF Symbols. The iPhone shows the app's own SVG icons, as Android does:
+// SF Symbols drew smaller inside the same box, and some mapped to different glyphs.
+const platform = typeof window !== "undefined" && window.__TAURI__ &&
+  /Macintosh/.test(navigator.userAgent) && navigator.maxTouchPoints < 2 ? "mac" : undefined;
 
 function request(key) {
   if (requested.has(key)) return;
@@ -180,8 +178,7 @@ async function loadSymbols() {
   for (const name of names) pending.delete(name);
   if (pending.size) queueMicrotask(loadSymbols);
   try {
-    const command = platform === "ios" ? "ios_system_symbols" : "desktop_system_symbols";
-    const symbols = await window.__TAURI__.core.invoke(command, { names });
+    const symbols = await window.__TAURI__.core.invoke("desktop_system_symbols", { names });
     if (!symbolStyles) {
       symbolStyles = document.createElement("style");
       document.head.append(symbolStyles);

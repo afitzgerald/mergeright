@@ -2,7 +2,7 @@ use serde_json::Value;
 use tauri::AppHandle;
 use url::Url;
 
-#[cfg(any(target_os = "macos", target_os = "ios", test))]
+#[cfg(any(target_os = "macos", test))]
 pub fn validate_symbol_names(names: &[String]) -> Result<(), String> {
     if names.len() > 128
         || names.iter().any(|name| {
@@ -23,7 +23,7 @@ pub fn validate_symbol_names(names: &[String]) -> Result<(), String> {
 
 /// A symbol request is `name`, or `name@side@weight`: a square of `side` device pixels
 /// (4-256) in a CSS font weight (100-900). A bare name keeps the 64px regular-weight bitmap.
-#[cfg(any(target_os = "macos", target_os = "ios", test))]
+#[cfg(any(target_os = "macos", test))]
 pub fn symbol_request(key: &str) -> (&str, u16, u16) {
     let mut parts = key.split('@');
     let name = parts.next().unwrap_or_default();
@@ -113,7 +113,6 @@ pub fn legacy_accounts() -> Vec<crate::model::Account> {
 
 #[cfg(target_os = "ios")]
 pub(crate) mod ios {
-    use std::collections::BTreeMap;
     use std::ffi::{c_char, c_void, CStr, CString};
     use std::sync::atomic::{AtomicU64, Ordering};
     use std::sync::Mutex;
@@ -134,12 +133,6 @@ pub(crate) mod ios {
         );
         fn mergeright_ios_review_feedback();
         fn mergeright_ios_paste_token(request: u64, completion: extern "C" fn(u64, *const c_char));
-        fn mergeright_ios_system_symbols(
-            names: *const u8,
-            length: usize,
-            context: *mut c_void,
-            completion: extern "C" fn(*mut c_void, *const u8, usize),
-        );
     }
 
     pub fn register_main_view(window: &tauri::WebviewWindow) {
@@ -184,41 +177,6 @@ pub(crate) mod ios {
 
     pub fn review_feedback() {
         unsafe { mergeright_ios_review_feedback() };
-    }
-
-    type Symbols = BTreeMap<String, String>;
-
-    extern "C" fn receive_symbols(context: *mut c_void, bytes: *const u8, length: usize) {
-        // The iOS shim invokes this callback synchronously while its response and our result are live.
-        let response = unsafe { std::slice::from_raw_parts(bytes, length) };
-        let output = unsafe { &mut *context.cast::<Symbols>() };
-        if let Ok(symbols) = serde_json::from_slice(response) {
-            *output = symbols;
-        }
-    }
-
-    #[tauri::command]
-    pub async fn ios_system_symbols(
-        app: tauri::AppHandle,
-        names: Vec<String>,
-    ) -> Result<Symbols, String> {
-        super::validate_symbol_names(&names)?;
-        let json = serde_json::to_vec(&names).map_err(|error| error.to_string())?;
-        let (send, receive) = oneshot::channel();
-        app.run_on_main_thread(move || {
-            let mut result = Symbols::new();
-            unsafe {
-                mergeright_ios_system_symbols(
-                    json.as_ptr(),
-                    json.len(),
-                    (&mut result as *mut Symbols).cast(),
-                    receive_symbols,
-                );
-            }
-            let _ = send.send(result);
-        })
-        .map_err(|error| error.to_string())?;
-        receive.await.map_err(|error| error.to_string())
     }
 
     static STATUS_GATE: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());

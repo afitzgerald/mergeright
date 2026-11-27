@@ -8,6 +8,9 @@
 
 :root {
   color-scheme: light dark;
+  /* iOS WebKit otherwise enlarges long text blocks after layout. reading-zoom.js scales text instead. */
+  -webkit-text-size-adjust: 100%;
+  text-size-adjust: 100%;
   --ui-font: -apple-system, BlinkMacSystemFont, system-ui, sans-serif;
   font-size: 13px;
   --surface: #fff;

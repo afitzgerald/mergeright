@@ -549,7 +549,8 @@ export function createDetail({ element, engine, onClose, onUpdate, onSelect, row
     failureRevision = undefined;
     element.scrollTop = 0;
     if (id) {
-      settings = {};
+      // Known before the detail arrives, so the loading header is drawn at the reading zoom.
+      settings = {...diffPreferences, ...readingPreferences};
       split = undefined;
       wrap = undefined;
       await load(route);
@@ -1098,8 +1099,10 @@ export function createDetail({ element, engine, onClose, onUpdate, onSelect, row
   }
 
   function detailLoadStatus() {
-    // Keep the header and overview up and spin only where the conversation goes.
-    if (loading) return `${mobile && ["conversation", "ticket"].includes(tab) ? phoneOverview(source()) : ""}
+    // Keep the header and overview up and spin only where the conversation goes. The overview sits
+    // in .reading-content, at the reading zoom, so it does not grow when the detail lands.
+    if (loading) return `${mobile && ["conversation", "ticket"].includes(tab)
+      ? `<div class="reading-content">${phoneOverview(source())}</div>` : ""}
       <p class="muted detail-loading" role="status">Loading ${visibleTab() === "ticket" ? "ticket" : "conversation"}…</p>`;
     if (!error) return "";
     if (!mobile) return `<p class="error">${escape(error)}</p>${button("Retry", "reload")}`;
@@ -1151,7 +1154,7 @@ export function createDetail({ element, engine, onClose, onUpdate, onSelect, row
     const visible = Boolean(data);
     const phoneDiff = mobile && tab === "files" && path && visible;
     const diffMenuFile = phoneDiff && diffMenuVisible && scopedFiles().find(file => file.path === path);
-    const readingKey = visible && onDetail
+    const readingKey = (visible || mobile && loading) && onDetail
       ? mobile || visibleTab() === "conversation" ? "conversationZoom" : "ticketZoom"
       : undefined;
     element.innerHTML = `
@@ -1850,7 +1853,8 @@ export function createDetail({ element, engine, onClose, onUpdate, onSelect, row
     const resize = next.fileListWidth !== undefined && next.fileListWidth !== settings.fileListWidth;
     diffPreferences = { ...next };
     if (!changed && !resize) return;
-    settings = {...settings, ...next};
+    // A zoom pinched this session wins over the stored one until its save comes back.
+    settings = {...settings, ...next, ...readingPreferences};
     if (resize) syncFileDivider?.();
     if (!changed) return;
     applyReadingPreferences();

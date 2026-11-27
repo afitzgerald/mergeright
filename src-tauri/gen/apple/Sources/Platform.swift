@@ -66,48 +66,6 @@ func openPlatformSettings() {
     }
 }
 
-@_cdecl("mergeright_ios_system_symbols")
-func renderSystemSymbols(
-    _ namesJSON: UnsafePointer<UInt8>,
-    _ length: Int,
-    _ context: UnsafeMutableRawPointer,
-    _ completion: @convention(c) (UnsafeMutableRawPointer, UnsafePointer<UInt8>, Int) -> Void
-) {
-    MainActor.assumeIsolated {
-        let data = Data(bytes: namesJSON, count: length)
-        guard let names = try? JSONDecoder().decode([String].self, from: data) else { return }
-        let format = UIGraphicsImageRendererFormat()
-        format.scale = 1
-        let weights: [Int: UIImage.SymbolWeight] = [100: .ultraLight, 200: .thin, 300: .light, 400: .regular,
-                                                    500: .medium, 600: .semibold, 700: .bold, 800: .heavy, 900: .black]
-        var symbols: [String: String] = [:]
-        for key in names {
-            // `name` or `name@side@weight`: drawn natively at the icon's on-screen pixel size and
-            // font weight, rather than shrunk from 64px by CSS.
-            let parts = key.split(separator: "@").map(String.init)
-            let side = parts.count > 1 ? Int(parts[1]).flatMap { (4...256).contains($0) ? $0 : nil } ?? 64 : 64
-            let weight = parts.count > 2 ? Int(parts[2]).flatMap { weights[$0] } ?? .regular : .regular
-            let unit = CGFloat(side) / 64
-            let configuration = UIImage.SymbolConfiguration(pointSize: 56 * unit, weight: weight)
-            let canvas = CGSize(width: side, height: side)
-            let renderer = UIGraphicsImageRenderer(size: canvas, format: format)
-            guard let symbol = UIImage(systemName: parts[0], withConfiguration: configuration),
-                  symbol.size.width > 0, symbol.size.height > 0 else { continue }
-            let scale = min(1, 60 * unit / max(symbol.size.width, symbol.size.height))
-            let width = symbol.size.width * scale
-            let height = symbol.size.height * scale
-            let frame = CGRect(x: (canvas.width - width) / 2, y: (canvas.height - height) / 2,
-                               width: width, height: height)
-            symbols[key] = renderer.pngData { _ in symbol.draw(in: frame) }.base64EncodedString()
-        }
-        guard let result = try? JSONEncoder().encode(symbols) else { return }
-        result.withUnsafeBytes { bytes in
-            guard let address = bytes.bindMemory(to: UInt8.self).baseAddress else { return }
-            completion(context, address, bytes.count)
-        }
-    }
-}
-
 @_cdecl("mergeright_ios_notify")
 func notifyPlatform(_ json: UnsafePointer<CChar>) {
     let data = Data(String(cString: json).utf8)
