@@ -254,7 +254,7 @@ A branch chain needs at least two pull requests.
 - **Section header** - the tier icon and name.
 - **Row gutter** - the tone colour.
 - **Line 1** - the author avatar (hidden on your own pull requests when only one account is
-  signed in), the title, the number.
+  signed in), the title (up to three lines), the number.
 - **Line 2** - the unread dot, the stack badge, the corner, the age.
 - **Line 3** - the first three labels, then `+N`. Only when there are labels.
 
@@ -264,7 +264,7 @@ The row's tooltip is `reason`. The detail header has a "Why this rank" popover l
 ### List row (iPhone)
 
 - **Line 1** - a pencil for a draft, `repo #1234`, the stack badge, the age.
-- **Line 2** - the title.
+- **Line 2** - the title (up to three lines).
 - **Line 3** - author, then the first clause of `reason` (for example "Held back: failing
   checks for priya to fix first"), then the corner. A "Reviewed, last touched" or "Draft, last
   touched" reason is not shown.
