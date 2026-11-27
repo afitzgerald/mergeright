@@ -44,7 +44,24 @@ build_desktop_installer() (
     config=$(mktemp -d)
     trap 'rm -f "$config/version.json"; rmdir "$config"' EXIT
     printf '{"version":"%s"}\n' "$version" > "$config/version.json"
-    "${command[@]}" --target "$target" --bundles "$bundle" --config "$config/version.json" -- --locked
+    command+=(--target "$target" --bundles "$bundle" --config "$config/version.json")
+    if [[ $bundle = nsis ]]; then
+        signing_config=${MERGERIGHT_WINDOWS_SIGN_CONFIG:-}
+        if [[ -z $signing_config && $(uname -s) = Darwin ]]; then
+            signing_dir="$HOME/.local/share/mergeright/windows-test-signing"
+            if [[ -s $signing_dir/tauri.json && -s $signing_dir/cert.pem ]]; then
+                signing_config="$signing_dir/tauri.json"
+                openssl x509 -in "$signing_dir/cert.pem" -outform DER \
+                    -out "$out/MergeRight-Windows-Test.cer"
+            fi
+        fi
+        if [[ -z $signing_config ]]; then
+            echo "Windows signing setup is missing. See docs/releasing.md." >&2
+            exit 1
+        fi
+        command+=(--config "$signing_config")
+    fi
+    "${command[@]}" -- --locked
     path="$target_dir/$target/release/bundle/$bundle/MergeRight_${version}_${arch}"
     if [[ $bundle = deb ]]; then
         cp "$path.deb" "$out/MergeRight-${version}-ubuntu-$arch.deb"
@@ -67,7 +84,9 @@ build_desktop_installers() {
 # and the other uploads into it, so either can be published, or republished, on its own.
 publish_desktop_installers() {
     local build=$1 version=$2 dir=$3 commit=$4 kind=${5:-both} assets=()
-    if [[ $kind != ubuntu ]]; then assets+=("$dir/MergeRight-${version}-"windows-{x64,arm64}-setup.exe); fi
+    if [[ $kind != ubuntu ]]; then
+        assets+=("$dir/MergeRight-${version}-"windows-{x64,arm64}-setup.exe "$dir/MergeRight-Windows-Test.cer")
+    fi
     if [[ $kind != windows ]]; then assets+=("$dir/MergeRight-${version}-"ubuntu-{amd64,arm64}.deb); fi
     if gh release view "desktop-v$version" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
         gh release upload "desktop-v$version" --repo "$GITHUB_REPOSITORY" --clobber "${assets[@]}"
