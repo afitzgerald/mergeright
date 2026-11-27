@@ -57,6 +57,16 @@ build_android_apk() (
     config=$(mktemp -d)
     trap 'rm -f "$config/version.json"; rmdir "$config"' EXIT
     printf '{"version":"%s"}\n' "$version" > "$config/version.json"
+    # tauri's build script writes the Kotlin glue (TauriActivity and friends) into this project,
+    # and a fresh checkout such as ./desktop publish's has none. That script does not declare
+    # where it writes, so once it has run for another checkout in a shared target folder,
+    # Cargo does not run it again; a caching rustc wrapper (such as kache) replays it from
+    # elsewhere too. Without the glue Gradle fails, so build without the wrapper and clean
+    # tauri when the glue is missing.
+    export RUSTC_WRAPPER="" CARGO_BUILD_RUSTC_WRAPPER=""
+    if ! compgen -G "src-tauri/gen/android/app/src/main/java/*/*/*/generated/TauriActivity.kt" >/dev/null; then
+        cargo clean --manifest-path src-tauri/Cargo.toml --release --target aarch64-linux-android -p tauri
+    fi
     cargo tauri android build --apk --target aarch64 --config "$config/version.json"
     mkdir -p "$out"
     name="MergeRight-${version}-android-arm64"
