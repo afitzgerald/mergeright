@@ -8,6 +8,7 @@ import { pushedPRChange } from "./phone-push.js";
 import { accountBudget } from "./account-budget.js";
 import { installMacTitlebar } from "./mac-titlebar.js";
 import { prLabelChip } from "./pr-labels.js";
+import { createSavedFilters, savedFilterIcon } from "./saved-filters.js";
 
 const mac = /Macintosh/.test(navigator.userAgent) && navigator.maxTouchPoints < 2;
 const desktop = mac || !/iPhone|iPad|iPod|Macintosh|Android/.test(navigator.userAgent);
@@ -42,9 +43,6 @@ const icons = {
   drafts: "pencil",
   settings: "gear",
 };
-const filterIcons = ["cross", "done", "overdue", "personPlus"];
-// The built-in saved filters' SF Symbols.
-const filterSymbols = ["xmark.octagon", "checkmark.seal", "clock.badge.exclamationmark", "person.fill.questionmark"];
 const tierIcons = ["merge", "warning", "cross", "refresh", "bubble", "personPlus", "overdue", "clock", "eye", "more"];
 const tabs = [
   ["needsMyReview", "Review", "eye.fill"],
@@ -96,6 +94,9 @@ const settingsView = createSettings({
   dialog: $("settings-dialog"), engine, desktop, mac, onUpdate: refreshView,
   onTabVisibilityChange: renderPhoneTabs,
 });
+const savedFilters = createSavedFilters({
+  dialog: $("saved-filters-dialog"), engine, search, onChange: refreshView, onToggle: toggleFilter,
+});
 const rowActions = createInboxActions({
   rows, menu: $("row-menu"), mobile: !desktop, findRow,
   hasQueuedDraft: (id) => detailView.hasQueuedDraft?.(id) ?? true,
@@ -107,9 +108,10 @@ $("search-icon").innerHTML = icon("search");
 $("scope-icon").innerHTML = icon("scope");
 $("desktop-settings").innerHTML = `<span class="glyph">${icon("gear")}</span><span class="nav-label">Settings</span>`;
 $("compact-toggle").innerHTML = icon("sidebar");
+$("manage-filters").innerHTML = `<span class="glyph">${icon("gear")}</span><span class="nav-label">Manage filters</span>`;
+$("phone-saved-filters").innerHTML = icon("bookmark");
 const searchClear = !desktop ? document.createElement("button") : null;
 if (searchClear) {
-  search.placeholder = "Filter — try is:failing";
   searchClear.type = "button";
   searchClear.className = "toolbar-search-clear";
   searchClear.dataset.action = "clearSearch";
@@ -306,11 +308,13 @@ function render() {
     <span class="count" title="${item.shown} of ${item.total}">${numberBadge(item)}</span>
     <span class="count compact-count" title="${item.shown} of ${item.total}" aria-hidden="true">${item.shown || ""}</span>
   </button>`).join(""));
-  setHTML("filters", current.filters.map((filter, i) => `<button class="nav-button" title="${escape(filter.name)}"
+  setHTML("filters", current.filters.map(filter => `<button type="button" class="nav-button" title="${escape(filter.name)}"
     data-filter="${escape(filter.id)}" aria-pressed="${filter.active}">
-    <span class="glyph">${icon(filterIcons[i], "", filterSymbols[i])}</span>
+    <span class="glyph">${savedFilterIcon(filter.id)}</span>
     <span class="nav-label">${escape(filter.name)}</span>
   </button>`).join(""));
+  $("manage-filters").disabled = $("phone-saved-filters").disabled = false;
+  savedFilters.render(current.filters);
   renderPhoneTabs();
   const accountRows = current.accountRows ?? [];
   $("accounts-group").hidden = !accountRows.length;
@@ -818,6 +822,9 @@ async function dispatch(action) {
       if (searchClear) searchClear.hidden = true;
       await refreshView();
       return;
+    case "savedFilters":
+      if (current) savedFilters.open();
+      return;
     case "showSyncError": {
       const error = visibleSyncError();
       if (!error) return;
@@ -857,6 +864,18 @@ async function dispatch(action) {
   }
 }
 
+function toggleFilter(id) {
+  pendingFilter = pendingFilter.then(async () => {
+    let query, next;
+    do {
+      query = search.value;
+      next = await engine("toggleFilter", { id, query });
+    } while (query !== search.value);
+    search.value = next;
+    refreshView();
+  }).catch(report);
+}
+
 document.addEventListener("click", (event) => {
   if (scopeControl.open) {
     if (event.target === scopeControl && !desktop) closeScopeMenu(true);
@@ -879,17 +898,7 @@ document.addEventListener("click", (event) => {
   } else if (pr) selectPR(pr).catch(report);
   else if (layout) changeLayout(layout).catch(report);
   else if (target) selectBucket(target).catch(report);
-  else if (filter) {
-    pendingFilter = pendingFilter.then(async () => {
-      let query, next;
-      do {
-        query = search.value;
-        next = await engine("toggleFilter", { id: filter, query });
-      } while (query !== search.value);
-      search.value = next;
-      refreshView();
-    }).catch(report);
-  }
+  else if (filter) toggleFilter(filter);
   else if (action) dispatch(action).catch(report);
 });
 
