@@ -21,6 +21,9 @@ const tokenLists = {
 const mergeOptions = [
   ["merge", "Create a merge commit"], ["squash", "Squash and merge"], ["rebase", "Rebase and merge"],
 ];
+// Android shares the phone layout but has no background refresh or notifications yet.
+const android = typeof navigator !== "undefined" && /Android/.test(navigator.userAgent);
+const phoneName = android ? "phone" : "iPhone";
 const macDiffFontSize = { min: 9, max: 20 };
 const codeSizeProgress = (size) => 100 * (size - macDiffFontSize.min) / (macDiffFontSize.max - macDiffFontSize.min);
 const notificationLabels = [
@@ -288,12 +291,12 @@ function mobileSettings(state, replaceLinear) {
     group("Triage", stepper("Review overdue after", "firstReviewOverdueHours", prefs, 1, 72, 1, " h", false) +
       stepper("Overdue after", "overdueHours", prefs, 2, 240, 2, " h", false) +
       ["urgentLabels", "deprioritizedLabels"].map((key) => navigationRow(tokenLists[key][0], key)).join(""),
-      "These settings are kept on this iPhone. The Mac has its own, so set them on both if you tuned them there.") +
+      `These settings are kept on this ${phoneName}. The Mac has its own, so set them on both if you tuned them there.`) +
     group("Merging", picker("Default method", "defaultMergeMethod", mergeOptions, prefs) +
       toggle("Ask before merging", "confirmBeforeMerge", prefs)) +
     group("Reviews", toggle("Re-request stale reviews", "reRequestStaleReviews", prefs)) +
-    group("Notifications", visibilityPermission(state) + notificationLabels.map(([key, , title]) => toggle(title, key, prefs)).join(""),
-      "The iPhone checks when iOS lets it, often tens of minutes apart. A notification found late says when the change could have happened, and one the Mac already showed you may arrive here too.") +
+    (android ? "" : group("Notifications", visibilityPermission(state) + notificationLabels.map(([key, , title]) => toggle(title, key, prefs)).join(""),
+      "The iPhone checks when iOS lets it, often tens of minutes apart. A notification found late says when the change could have happened, and one the Mac already showed you may arrive here too.")) +
     group("Diff", stepper("Code size", "diffFontSize", prefs, 8, 18, 1, "pt", false) +
       toggle("Wrap long lines", "wrapLongLines", prefs) + toggle("Syntax highlighting", "syntaxHighlightingEnabled", prefs) +
       toggle("Show whitespace-only changes", "showWhitespaceChanges", prefs)) +
@@ -335,13 +338,13 @@ function tokenCreationURL(host, desktop) {
   }
   const target = new URL("/settings/tokens/new", url.origin);
   target.searchParams.set("scopes", "repo,read:org,read:user");
-  target.searchParams.set("description", desktop ? "MergeRight" : "MergeRight on iPhone");
+  target.searchParams.set("description", desktop ? "MergeRight" : android ? "MergeRight on Android" : "MergeRight on iPhone");
   return target.href;
 }
 
 export function createSettings({ dialog, engine, desktop, mac = desktop, onUpdate, onTabVisibilityChange, standalone = false }) {
   const panes = mac ? desktopPanes : desktopPanes.filter(([id]) => id !== "notifications");
-  const credentialStore = mac ? "Keychain" : "system credential store";
+  const credentialStore = mac ? "Keychain" : android ? "app's private storage" : "system credential store";
   let state;
   let generation = 0;
   let permissionRead = 0;
@@ -659,7 +662,7 @@ export function createSettings({ dialog, engine, desktop, mac = desktop, onUpdat
     header.innerHTML = heading("MergeRight", "", !onboarding ? button("Cancel", "back", "settings-sheet-cancel") : "");
     article.innerHTML = `<form class="settings-account-form" data-settings-form="account">
       ${group("", row('<div class="settings-signin-intro"><strong>What is blocked on you, and why.</strong>' +
-        '<p>Your token is kept in the iPhone Keychain and used to talk to GitHub directly. Nothing is proxied through a server of ours.</p></div>'))}
+        `<p>Your token is kept in ${android ? "MergeRight's private storage on this phone" : "the iPhone Keychain"} and used to talk to GitHub directly. Nothing is proxied through a server of ours.</p></div>`))}
       ${state.oauthAvailable ? group("Sign in with GitHub", row(device ? devicePanel(device, desktop) :
         button("Sign in with GitHub", "deviceCode", "settings-text"))) : ""}
       ${group("Personal access token", row(`<span class="settings-token-link">${icon("external")}

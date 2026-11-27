@@ -226,6 +226,58 @@ def smoke(app, mac):
     print("PASS Settings navigation and diff preference", flush=True)
 
 
+def phone_smoke(app):
+    app.see("body.mobile #rows [data-pr]")
+    for bucket in ("mine", "watching", "needsMyReview"):
+        tab = f'#bottom-tabs [data-bucket="{bucket}"]'
+        app.click(tab)
+        app.see(tab + '[aria-current="page"]')
+    app.type("#search", "payment webhook")
+    wait_for(
+        "the payment webhook search result",
+        lambda: app.js(
+            'const rows = document.querySelectorAll("#rows [data-pr]"); '
+            'return rows.length === 1 && rows[0].textContent.includes("payment webhook");'
+        ),
+    )
+    app.click("#rows [data-pr]")
+    app.see('body.detail-open [data-detail="back"]')
+    print("PASS inbox tabs, search, and opening a pull request", flush=True)
+
+    app.click('[data-detail="tab"][data-value="files"]')
+    app.click('[data-detail="file"]')
+    app.see('[data-detail="inlineForm"]')
+    app.click('[data-detail="backFiles"]')
+    app.click('[data-detail="backDetail"]')
+    app.see('[data-detail="manageLabels"]')
+    print("PASS changed files and the file diff", flush=True)
+
+    app.click('[data-detail="manageLabels"]')
+    app.type("dialog.pr-label-picker[open] input", "android-smoke")
+    app.click("[data-label-create]:not(:disabled)")
+    app.see('.pr-label-option[aria-pressed="true"]:not(:disabled)')
+    app.click("[data-label-done]")
+    wait_for(
+        "the new label on the pull request",
+        lambda: app.js('return [...document.querySelectorAll("#detail .review-labels")]'
+                       '.some(e => e.textContent.includes("android-smoke"));'),
+    )
+    app.click('[data-detail="back"]')
+    app.see("body:not(.detail-open) #rows [data-pr]")
+    print("PASS adding and applying a fixture label", flush=True)
+
+    app.click('#bottom-tabs [data-action="settings"]')
+    app.see("#settings-dialog[open]")
+    wrap = '[data-preference="wrapLongLines"]'
+    # WebDriver scrolls it only to the edge, under the fixed tab bar.
+    before = app.js("const e = document.querySelector(arguments[0]); e.scrollIntoView({block: 'center'}); "
+                    "return e.checked;", wrap)
+    app.click(wrap)
+    wait_for("the wrap preference to change",
+             lambda: app.js("return document.querySelector(arguments[0]).checked;", wrap) != before)
+    print("PASS Settings and a diff preference", flush=True)
+
+
 def unused_port():
     with socket.socket() as connection:
         connection.bind(("127.0.0.1", 0))
@@ -251,12 +303,27 @@ def stop_process(process):
         process.wait()
 
 
-def run(binary, native_driver, step_delay=0):
-    mac = sys.platform == "darwin"
+def run(binary, native_driver, step_delay=0, android_package=None):
+    mac = sys.platform == "darwin" and not android_package
     port = unused_port()
     driver = Driver(port, step_delay)
     env = os.environ.copy()
-    if mac:
+    if android_package:
+        # ChromeDriver starts the installed app on the one attached device or emulator
+        # and drives its WebView. The APK must be a debug build made with MERGERIGHT_ANDROID_DEMO.
+        installed = subprocess.run(["adb", "install", "-r", str(binary)], capture_output=True, text=True)
+        if installed.returncode:
+            if "INSTALL_FAILED_UPDATE_INCOMPATIBLE" in installed.stdout + installed.stderr:
+                raise RuntimeError(
+                    "The device has a MergeRight signed with another key, such as a release APK. "
+                    f"Uninstall it first (adb uninstall {android_package}), which also removes its sign-in."
+                )
+            raise RuntimeError(f"adb install failed:\n{installed.stdout}{installed.stderr}")
+        command = [str(native_driver or "chromedriver"), f"--port={port}"]
+        capabilities = {"goog:chromeOptions": {
+            "androidPackage": android_package, "androidActivity": ".MainActivity",
+        }}
+    elif mac:
         env["TAURI_WEBDRIVER_PORT"] = str(port)
         command = [str(binary), "--demo"]
         capabilities = {"wdio:tauriServiceOptions": {"windowLabel": "main"}}
@@ -296,9 +363,12 @@ def run(binary, native_driver, step_delay=0):
                 session = driver.request("POST", "/session", {"capabilities": {"alwaysMatch": capabilities}})
                 driver.session = "/session/" + session["sessionId"]
                 try:
-                    if os.name == "nt":
-                        driver.command("POST", "/window/maximize", {})
-                    smoke(driver, mac)
+                    if android_package:
+                        phone_smoke(driver)
+                    else:
+                        if os.name == "nt":
+                            driver.command("POST", "/window/maximize", {})
+                        smoke(driver, mac)
                 finally:
                     with suppress(DriverError, OSError):
                         driver.command("DELETE", "")
@@ -313,12 +383,15 @@ def run(binary, native_driver, step_delay=0):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("binary", type=Path, help="Path to the MergeRight desktop executable")
-    parser.add_argument("--native-driver", type=Path, help="Override the Ubuntu or Windows WebDriver executable")
+    parser.add_argument("binary", type=Path, help="Path to the MergeRight desktop executable, or the APK with --android")
+    parser.add_argument("--native-driver", type=Path,
+                        help="Override the Ubuntu or Windows WebDriver executable, or ChromeDriver with --android")
+    parser.add_argument("--android", action="store_const", const="com.fitzgeraldweb.mergeright",
+                        help="Install the APK on the attached Android device or emulator and run the phone suite")
     parser.add_argument("--step-delay", type=float, default=0, help="Seconds to pause after a click")
     options = parser.parse_args()
     if not options.binary.is_file():
         parser.error(f"Application executable not found: {options.binary}")
     if not math.isfinite(options.step_delay) or options.step_delay < 0:
         parser.error("--step-delay must be a finite number of seconds at or above zero")
-    run(options.binary.resolve(), options.native_driver, options.step_delay)
+    run(options.binary.resolve(), options.native_driver, options.step_delay, options.android)

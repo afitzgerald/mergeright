@@ -27,14 +27,40 @@ mod merge;
 pub(crate) use merge::{merge_preview, poll_merge, prepare_merge};
 
 static HTTP: LazyLock<Result<Client, String>> = LazyLock::new(|| {
-    Client::builder()
+    let builder = Client::builder()
         .user_agent("MergeRight")
         .connect_timeout(Duration::from_secs(12))
         .timeout(Duration::from_secs(35))
-        .redirect(reqwest::redirect::Policy::none())
+        .redirect(reqwest::redirect::Policy::none());
+    #[cfg(target_os = "android")]
+    let builder = builder.tls_certs_only(android_roots()?);
+    builder
         .build()
         .map_err(|_| "Could not initialize the HTTP client".to_owned())
 });
+
+/// reqwest's default verifier on Android must first be initialised from Java, which nothing in
+/// a Tauri app does, and without that every request panics. So the client trusts the device's
+/// system CA store, read from disk. Android 14 and later update it through the Conscrypt APEX.
+/// User-installed CAs are left out, as Android leaves them out for apps by default. A system CA
+/// the user turned off in Settings is still trusted: Android keeps that list from apps, so only
+/// a Java verifier (rustls-platform-verifier with its Kotlin side) could honour it.
+#[cfg(target_os = "android")]
+fn android_roots() -> Result<Vec<reqwest::Certificate>, String> {
+    let roots: Vec<_> = ["/apex/com.android.conscrypt/cacerts", "/system/etc/security/cacerts"]
+        .into_iter()
+        .find_map(|directory| std::fs::read_dir(directory).ok())
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|entry| std::fs::read(entry.path()).ok())
+        .filter_map(|pem| reqwest::Certificate::from_pem(&pem).ok())
+        .collect();
+    if roots.is_empty() {
+        return Err("Could not read this device's trusted certificates, so HTTPS is unavailable.".into());
+    }
+    Ok(roots)
+}
 
 pub(crate) fn client() -> Result<&'static Client, String> {
     HTTP.as_ref().map_err(Clone::clone)

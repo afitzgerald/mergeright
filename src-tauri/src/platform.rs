@@ -448,6 +448,13 @@ pub fn open_url(app: &AppHandle, url: &Url) -> Result<(), String> {
         gtk::gio::AppInfo::launch_default_for_uri(url.as_str(), gtk::gio::AppLaunchContext::NONE)
             .map_err(|error| format!("Could not open the link: {error}"))
     }
+    #[cfg(target_os = "android")]
+    {
+        use tauri_plugin_opener::OpenerExt;
+        app.opener()
+            .open_url(url.as_str(), None::<&str>)
+            .map_err(|error| format!("Could not open the link: {error}"))
+    }
     #[cfg(target_os = "windows")]
     {
         let _ = app;
@@ -457,7 +464,8 @@ pub fn open_url(app: &AppHandle, url: &Url) -> Result<(), String> {
         target_os = "macos",
         target_os = "ios",
         target_os = "linux",
-        target_os = "windows"
+        target_os = "windows",
+        target_os = "android"
     )))]
     {
         let _ = (app, url);
@@ -486,6 +494,13 @@ pub fn copy_text(app: &AppHandle, text: &str) -> Result<(), String> {
         })
         .map_err(|error| error.to_string())
     }
+    #[cfg(target_os = "android")]
+    {
+        use tauri_plugin_clipboard_manager::ClipboardExt;
+        app.clipboard()
+            .write_text(text)
+            .map_err(|error| format!("Could not copy text to the clipboard: {error}"))
+    }
     #[cfg(target_os = "windows")]
     {
         let _ = app;
@@ -496,7 +511,8 @@ pub fn copy_text(app: &AppHandle, text: &str) -> Result<(), String> {
         target_os = "macos",
         target_os = "ios",
         target_os = "linux",
-        target_os = "windows"
+        target_os = "windows",
+        target_os = "android"
     )))]
     {
         let _ = (app, text);
@@ -507,6 +523,12 @@ pub fn copy_text(app: &AppHandle, text: &str) -> Result<(), String> {
 #[cfg(target_os = "ios")]
 pub async fn paste_token() -> Option<String> {
     ios::paste_token().await
+}
+
+#[cfg(target_os = "android")]
+pub fn paste_token(app: &AppHandle) -> Option<String> {
+    use tauri_plugin_clipboard_manager::ClipboardExt;
+    app.clipboard().read_text().ok()
 }
 
 pub fn configure_background_refresh(configured: bool) {

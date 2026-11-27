@@ -1,0 +1,8 @@
+/src/main/**/generated
+/src/main/jniLibs/**/*.so
+/src/main/assets/tauri.conf.json
+/tauri.build.gradle.kts
+/proguard-tauri.pro
+/tauri.properties
+# Copied from the repository root by every build, as a bundle resource (tauri.conf.json).
+/src/main/assets/THIRD_PARTY_NOTICES.md

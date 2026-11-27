@@ -245,9 +245,14 @@ async fn close_settings_window(window: tauri::WebviewWindow) -> Result<(), Strin
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-    let demo = std::env::args_os().any(|arg| arg == "--demo");
+    // An Android app gets no arguments, so the smoke test bakes demo mode into its own debug build.
+    let demo = std::env::args_os().any(|arg| arg == "--demo")
+        || cfg!(all(target_os = "android", debug_assertions))
+            && option_env!("MERGERIGHT_ANDROID_DEMO").is_some();
     let builder = tauri::Builder::default().setup(move |app| {
         let path = app.path().app_data_dir()?;
+        #[cfg(target_os = "android")]
+        storage::set_secret_directory(&path);
         let engine = Engine::new(Some(app.handle().clone()), &path, demo);
         #[cfg(target_os = "ios")]
         {
@@ -338,6 +343,10 @@ pub fn run() {
     const FLUSHING: u8 = 1;
     const READY: u8 = 2;
     let exiting = Arc::new(AtomicU8::new(IDLE));
+    #[cfg(target_os = "android")]
+    let builder = builder
+        .plugin(tauri_plugin_clipboard_manager::init())
+        .plugin(tauri_plugin_opener::init());
     let app = builder
         .build(tauri::generate_context!())
         .expect("could not start MergeRight");
