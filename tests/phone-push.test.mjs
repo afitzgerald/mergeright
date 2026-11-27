@@ -20,3 +20,9 @@ test("an own write opens the next retained neighbor, then the previous, or retur
   assert.deepEqual(pushedPRChange("b", before, ["a", "new"], written), { action: "advance", next: "a" });
   assert.deepEqual(pushedPRChange("b", before, ["new"], written), { action: "advance", next: undefined });
 });
+
+test("forwardOnly keeps the last row open instead of going back", () => {
+  const w = { recentWrite: true, forwardOnly: true };
+  assert.equal(pushedPRChange("d", ["a", "b", "c", "d"], ["a", "b", "c"], w), undefined);
+  assert.deepEqual(pushedPRChange("b", ["a", "b", "c"], ["a", "c"], w), { action: "advance", next: "c" });
+});

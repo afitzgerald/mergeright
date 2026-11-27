@@ -75,6 +75,7 @@ const phoneRoutes = new Map();
 let pendingPhoneRoute;
 let phonePush;
 let phoneMoveToast;
+const approvedHere = new Set();
 const marksKey = "mergeright.inbox.read";
 const readMarks = new Map(Object.entries(readLocalMarks()));
 const detailView = createDetail({
@@ -91,10 +92,12 @@ const detailView = createDetail({
   onApprovalHeld: async (id) => {
     // The neighbor an own write would open if this row left now.
     const ids = visibleRows().map(row => row.id);
-    const next = pushedPRChange(id, ids, ids.filter(row => row !== id), { recentWrite: true }).next;
+    const next = pushedPRChange(id, ids, ids.filter(row => row !== id), { recentWrite: true, forwardOnly: true }).next;
+    approvedHere.add(id);
     if (next && current?.selected === id) await selectPR(next, true);
   },
   onApprovalUndone: async (id) => {
+    approvedHere.delete(id);
     if (current?.selected !== id) await selectPR(id, true);
   },
 });
@@ -237,6 +240,7 @@ async function reconcileInboxSelection(snapshot) {
   const change = pushedPRChange(id, before, drawn(snapshot), {
     ranked: snapshot.selected === id,
     recentWrite,
+    forwardOnly: approvedHere.has(id),
     announced: phonePush?.announced,
   });
   if (change?.action === "advance") {
