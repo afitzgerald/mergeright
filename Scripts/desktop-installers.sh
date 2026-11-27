@@ -30,7 +30,8 @@ build_desktop_installer() (
     mkdir -p "$out"
     if [[ $(uname -s) = Darwin && $bundle = deb ]]; then
         docker buildx build --platform "linux/$arch" -f "$desktop_dockerfile" \
-            --build-arg "VERSION=$version" --output "type=local,dest=$out" .
+            --build-arg "VERSION=$version" --build-arg "XC_BUILD=${XC_BUILD:-}" \
+            --output "type=local,dest=$out" .
         return
     fi
 

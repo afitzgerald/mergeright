@@ -18,6 +18,11 @@ since=()
 if [[ -n $previous_tag ]]; then since=(-f previous_tag_name="$previous_tag"); fi
 gh api "repos/${GITHUB_REPOSITORY}/releases/generate-notes" \
   -f tag_name="$tag" ${since[@]+"${since[@]}"} -q .body > "$dir/notes.md"
+# What's New drops a release with no items, and a version of internal changes only has none.
+# A line of its own keeps the version in the list.
+if ! grep -qE '^[*-] ' "$dir/notes.md"; then
+    printf '\n### Other changes\n* Maintenance release with no changes you will notice\n' >> "$dir/notes.md"
+fi
 {
   echo "# build-${XC_BUILD:-${tag#build-}} $version"
   cat "$dir/notes.md"

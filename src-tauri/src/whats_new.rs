@@ -79,9 +79,13 @@ fn read_bundle() -> Option<Bundle> {
     Bundle::from_markdown(&notes, build.to_string())
 }
 
+/// Off Apple platforms there is no app bundle to read, so a release build compiles in its notes
+/// and build number: Scripts/release.sh writes WhatsNew.md and exports XC_BUILD before building.
+/// Other builds have no XC_BUILD and show no What's New, as on Apple platforms.
 #[cfg(not(any(target_os = "macos", target_os = "ios")))]
 fn read_bundle() -> Option<Bundle> {
-    None
+    let build = option_env!("XC_BUILD").filter(|build| !build.is_empty())?;
+    Bundle::from_markdown(include_str!("../../WhatsNew.md"), build.to_owned())
 }
 
 fn build_key(version: &str) -> Option<Vec<(usize, &str)>> {
