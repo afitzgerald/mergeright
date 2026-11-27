@@ -29,7 +29,7 @@
 # RELEASE=0 skips the notes and the GitHub release. Needs `gh` signed in (GH_TOKEN on a runner).
 set -euo pipefail
 tools_dir=$(cd "$(dirname "$0")" && pwd)
-output_root="$tools_dir/../dist"
+output_root=${DIST_DIR:-$tools_dir/../dist}
 cd "${2:-$tools_dir/..}"
 
 platform=${1:-both}
