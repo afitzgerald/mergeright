@@ -120,7 +120,7 @@ fn app_menu(app: &AppHandle, selection: &[MenuItem<Wry>; 6]) -> tauri::Result<Me
         .separator()
         .services()
         .separator()
-        .hide()
+        .item(&shortcut(app, "hide", "Hide MergeRight", "Shift+Cmd+H")?)
         .hide_others()
         .show_all()
         .separator()
@@ -201,7 +201,7 @@ fn app_menu(app: &AppHandle, selection: &[MenuItem<Wry>; 6]) -> tauri::Result<Me
             app,
             "foldFile",
             "Expand or Collapse File",
-            "Cmd+L",
+            "Shift+Cmd+L",
         )?)
         .item(&shortcut(
             app,
@@ -209,13 +209,8 @@ fn app_menu(app: &AppHandle, selection: &[MenuItem<Wry>; 6]) -> tauri::Result<Me
             "Bookmark File",
             "Shift+Cmd+B",
         )?)
-        .item(&shortcut(
-            app,
-            "previousFile",
-            "Previous File",
-            "Alt+ArrowUp",
-        )?)
-        .item(&shortcut(app, "nextFile", "Next File", "Alt+ArrowDown")?)
+        .item(&shortcut(app, "previousFile", "Previous File", "Cmd+H")?)
+        .item(&shortcut(app, "nextFile", "Next File", "Cmd+L")?)
         .item(&shortcut(
             app,
             "nextComment",
@@ -518,6 +513,9 @@ pub fn on_menu_event(app: &AppHandle, event: MenuEvent) {
     let command = event.id().0.as_str();
     match command {
         "show" => raise_window(app),
+        "hide" => {
+            let _ = app.hide();
+        }
         "quit" => app.exit(0),
         "settings" | "refresh" | "search" | "findNext" | "findPrevious" | "nextComment"
         | "previousChange" | "nextChange" | "foldFile" | "bookmarkFile" | "previousFile"

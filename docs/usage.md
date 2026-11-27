@@ -157,11 +157,11 @@ on the selected pull request.
 
 | Key | Action |
 |---|---|
-| `⌥↓` `⌥↑` | Next / previous file |
+| `⌘L` `⌘H` | Next / previous file |
 | `⇧⌘B` | Bookmark this file |
 | `⌘K` `⌘J` | Next / previous change, then the next / previous file; collapsed files are passed over |
 | `⌘+` `⌘−` `⌘0` | Larger / smaller / default code size (Files tab with a file open) |
-| `⌘L` | Expand or collapse the open file |
+| `⇧⌘L` | Expand or collapse the open file |
 | `⇧⌘J` | Next unresolved comment thread. It wraps around |
 | `⌘F` | Find in the diff |
 | `⌘G` `⇧⌘G` | Next / previous match |
@@ -191,6 +191,7 @@ Approve button to submit.
 - **Merge is `⇧⌘↵`, not `⇧⌘M`.** `⇧⌘M` is Mute repository.
 - **`⌘R` is Refresh.** Request changes is `⇧⌘R`.
 - **`⌘F` and `⌘G` change meaning** in the Files tab: they search the diff, not the list.
+- **`⌘H` is Previous File.** Hide MergeRight is `⇧⌘H`.
 
 Some actions are bound twice: in a menu and on the button that performs them. Both do the
 same thing.
