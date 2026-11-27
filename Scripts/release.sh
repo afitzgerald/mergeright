@@ -29,7 +29,7 @@
 # RELEASE=0 skips the notes and the GitHub release. Needs `gh` signed in (GH_TOKEN on a runner).
 set -euo pipefail
 tools_dir=$(cd "$(dirname "$0")" && pwd)
-output_root="$tools_dir/../dist"
+output_root=${DIST_DIR:-$tools_dir/../dist}
 cd "${2:-$tools_dir/..}"
 
 platform=${1:-both}
@@ -128,19 +128,27 @@ if [[ $follows_mac = true ]]; then
     exit 0
 fi
 dir=${RUNNER_TEMP:-$(mktemp -d)}
-# Every build type ships one version: the newest mac-v tag's, one patch up. Remote tags also
-# cover releases whose cask update still needs a retry. The notes start after that newest tag.
-read -r mac_version previous_tag < <(git ls-remote --tags --refs origin 'refs/tags/mac-v*' | python3 -c '
-import json, re, sys
+# Every build type ships one version: the newest mac-v tag's, one patch up, or MAC_VERSION to
+# rebuild a released version (TestFlight for a version already on the other platforms). Remote
+# tags also cover releases whose cask update still needs a retry. The notes start after the
+# newest tag below that version.
+read -r mac_version previous_tag < <(git ls-remote --tags --refs origin 'refs/tags/mac-v*' |
+    MAC_VERSION=${MAC_VERSION:-} python3 -c '
+import json, os, re, sys
 versions = [tuple(map(int, json.load(open("src-tauri/tauri.conf.json"))["version"].split(".")))]
 tagged = []
 for line in sys.stdin:
     match = re.fullmatch(r"[0-9a-f]+\s+refs/tags/mac-v(\d+)\.(\d+)\.(\d+)", line.strip())
     if match:
         tagged.append(tuple(map(int, match.groups())))
-major, minor, patch = max(versions + tagged)
-previous = "mac-v%d.%d.%d" % max(tagged) if tagged else ""
-print(f"{major}.{minor}.{patch + 1} {previous}")')
+if os.environ["MAC_VERSION"]:
+    version = tuple(map(int, os.environ["MAC_VERSION"].split(".")))
+else:
+    major, minor, patch = max(versions + tagged)
+    version = (major, minor, patch + 1)
+older = [v for v in tagged if v < version]
+previous = "mac-v%d.%d.%d" % max(older) if older else ""
+print("%d.%d.%d" % version, previous)')
 tag="build-$XC_BUILD"
 title="MergeRight $mac_version (build $XC_BUILD)"
 echo "Building $title"

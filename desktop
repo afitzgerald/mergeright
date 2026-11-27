@@ -67,7 +67,9 @@ if [[ $RELEASE = 1 ]]; then
     git worktree add -q --detach "$checkout" FETCH_HEAD
     release_checkout=$checkout
     export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$PWD/src-tauri/target}"
-    Scripts/release.sh "$platform" "$release_checkout"
+    # The checkout's own scripts, so a publish from an older branch still releases the way
+    # origin/main does. Packages land in this tree's dist/, which outlives the checkout.
+    DIST_DIR="$PWD/dist" "$release_checkout/Scripts/release.sh" "$platform" "$release_checkout"
 else
     Scripts/release.sh "$platform"
 fi
