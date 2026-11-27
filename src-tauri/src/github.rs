@@ -284,6 +284,28 @@ impl JsonReply {
         }
         Ok(body)
     }
+
+    fn graphql_data(self, token: &str) -> Result<Value, ProviderFailure> {
+        let mut body = self.checked(token)?;
+        let data = body["data"].take();
+        if data.is_null() {
+            return Err("GitHub did not return the requested data".to_owned().into());
+        }
+        Ok(data)
+    }
+
+    fn graphql_resource_limited(&self) -> bool {
+        let is_resource_error = |error: &Value| {
+            error["type"] == "RESOURCE_LIMITS_EXCEEDED"
+                || text(&error["message"])
+                    .trim_end_matches('.')
+                    .eq_ignore_ascii_case("Resource limits for this query exceeded")
+        };
+        let mut errors = self.errors();
+        self.status == StatusCode::OK
+            && errors.next().is_some_and(is_resource_error)
+            && errors.all(is_resource_error)
+    }
 }
 
 async fn json_reply(request: RequestBuilder) -> Result<JsonReply, ProviderFailure> {
@@ -321,11 +343,13 @@ async fn json_request(request: RequestBuilder, read: bool) -> Result<JsonReply, 
 }
 
 fn provider_error(status: reqwest::StatusCode, response: &Value, token: &str) -> String {
+    let mut seen = HashSet::new();
     let errors = response["errors"]
         .as_array()
         .into_iter()
         .flatten()
         .filter_map(|error| error["message"].as_str())
+        .filter(|message| seen.insert(*message))
         .take(3)
         .collect::<Vec<_>>();
     let message = if errors.is_empty() {
@@ -444,24 +468,21 @@ impl<'a> GitHub<'a> {
         variables: Value,
     ) -> Result<Value, ProviderFailure> {
         let retry = query.split_whitespace().next() == Some("query");
-        self.graphql_with_retry(query, variables, retry).await
+        self.graphql_reply(query, variables, retry)
+            .await?
+            .graphql_data(self.token)
     }
 
-    async fn graphql_with_retry(
+    async fn graphql_reply(
         &self,
         query: &str,
         variables: Value,
         retry: bool,
-    ) -> Result<Value, ProviderFailure> {
+    ) -> Result<JsonReply, ProviderFailure> {
         let request = self
             .request(Method::POST, self.graphql.clone())?
             .json(&json!({"query": query, "variables": variables}));
-        let mut body = json_request(request, retry).await?.checked(self.token)?;
-        let data = body["data"].take();
-        if data.is_null() {
-            return Err("GitHub did not return the requested data".to_owned().into());
-        }
-        Ok(data)
+        json_request(request, retry).await
     }
 
     async fn rest(
@@ -982,15 +1003,22 @@ impl GitHub<'_> {
         term: String,
         after: Option<String>,
     ) -> Result<Value, ProviderFailure> {
-        // Each optional page gets one HTTP attempt, including during background refresh.
-        let retry = after.is_none();
-        let data = self
-            .graphql_with_retry(
+        let request = |first, retry| {
+            self.graphql_reply(
                 document,
-                json!({ "query": term, "after": after }),
+                json!({ "query": term, "after": after, "first": first }),
                 retry,
             )
-            .await?;
+        };
+        let mut reply = request(50, after.is_none()).await?;
+        // A resource error can accompany partial data. Retry from the same cursor.
+        for first in [20, 5, 1] {
+            if !reply.graphql_resource_limited() {
+                break;
+            }
+            reply = request(first, false).await?;
+        }
+        let data = reply.graphql_data(self.token)?;
         if !data["search"]["nodes"].is_array()
             || !data["search"]["issueCount"].is_u64()
             || !data["search"]["pageInfo"]["hasNextPage"].is_boolean()
@@ -1303,8 +1331,9 @@ pub(crate) async fn fetch_inbox(
         pull_requests: result,
         avatar_url,
         omissions: InboxOmissions {
-            primary: omitted(&requested) + omitted(&[authored]) + omitted(&[involved]),
-            followed: omitted(&[followed]),
+            review: omitted(&requested),
+            authored: omitted(&[authored]),
+            team_search_limited: flag(&team_slice["search"]["pageInfo"]["hasNextPage"]),
         },
         rate_limit: budget,
         page_failure,
@@ -3399,6 +3428,56 @@ mod tests {
             authorization: authorization("Bearer fixture").unwrap(),
         };
         (github, server)
+    }
+
+    #[tokio::test]
+    #[ignore = "binds a local HTTP fixture server"]
+    async fn inbox_page_retries_resource_errors_at_the_same_cursor() {
+        let query = query!("inboxSlice");
+        let page = json!({"search": {
+            "nodes": [{"id": "complete"}],
+            "issueCount": 23,
+            "pageInfo": {"hasNextPage": true, "endCursor": "next"}
+        }});
+        let error = json!({
+            "data": {"search": {"nodes": [{"id": "partial"}]}},
+            "errors": [{"message": "Resource limits for this query exceeded."}]
+        });
+        let (github, server) = replay(vec![
+            (200, "", error.to_string()),
+            (200, "", error.to_string()),
+            (200, "", json!({"data": page}).to_string()),
+        ]);
+
+        let loaded = github
+            .inbox_page(query, REQUESTED.to_owned(), Some("previous".to_owned()))
+            .await
+            .unwrap();
+
+        assert_eq!(loaded, page);
+        let requests = server.join().unwrap();
+        assert_eq!(requests.len(), 3);
+        for ((_, payload), size) in requests.iter().zip([50, 20, 5]) {
+            assert_eq!(payload["query"], query);
+            assert_eq!(
+                payload["variables"],
+                json!({
+                    "query": REQUESTED, "after": "previous", "first": size
+                })
+            );
+        }
+    }
+
+    #[test]
+    fn repeated_provider_errors_are_shown_once() {
+        let message = "Resource limits for this query exceeded.";
+        let response = json!({"errors": [
+            {"message": message}, {"message": message}, {"message": message}
+        ]});
+        assert_eq!(
+            provider_error(StatusCode::OK, &response, "fixture"),
+            message
+        );
     }
 
     #[tokio::test]

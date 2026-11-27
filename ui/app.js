@@ -389,7 +389,8 @@ rows.addEventListener("scroll", () => {
 function renderRows() {
   if (!desktop) rows.dataset.inboxTab = bucket;
   const sections = visibleSections();
-  const notices = desktop ? "" : inboxNoticeMarkup();
+  const limit = inboxLimitNotice();
+  const notices = desktop ? "" : inboxNoticeMarkup(limit);
   const banner = notices ? `<div class="inbox-notices" aria-live="polite">${notices}</div>` : "";
   if (sections.length) {
     const activeElement = document.activeElement?.dataset.pr;
@@ -415,7 +416,7 @@ function renderRows() {
     watching: ["Nothing on the watch list.", "Add repositories to the watch list in Settings to follow them here."],
     following: ["Nothing new in the repositories you follow.", "Add a repository or owner/* under Following in Settings."],
   };
-  const [title, description] = emptyTitles[bucket] ?? emptyTitles.needsMyReview;
+  const [title, description] = limit ? ["No results loaded.", ""] : emptyTitles[bucket] ?? emptyTitles.needsMyReview;
   let empty;
   let searchEmpty = false;
   if (current.storageError) {
@@ -437,7 +438,7 @@ function renderRows() {
       : "Nothing here in the selected organization scope.";
     empty = `${icon(icons[bucket])}<h2>${title}</h2><p>${reason}</p>`;
   } else {
-    empty = `${icon(icons[bucket])}<h2>${title}</h2><p>${description}</p>`;
+    empty = `${icon(icons[bucket])}<h2>${title}</h2>${description ? `<p>${description}</p>` : ""}`;
   }
   setHTML("rows", `${banner}<div class="placeholder${searchEmpty ? " inbox-search-empty" : ""}">${empty}</div>`);
   rowActions.close();
@@ -511,16 +512,18 @@ function renderRow(row) {
     ${desktop ? "" : icon("chevron", "row-chevron")}</button>`);
 }
 
-function inboxNoticeMarkup() {
-  const omitted = current.omitted
-    ? `About ${current.omitted} more inbox search result${current.omitted === 1 ? "" : "s"} on GitHub.`
+function inboxLimitNotice() {
+  const review = bucket === "needsMyReview";
+  const omitted = review ? current.reviewOmitted : bucket === "mine" ? current.authoredOmitted : 0;
+  const count = omitted
+    ? `About ${omitted} more search result${omitted === 1 ? "" : "s"} on GitHub.`
     : "";
-  const showFollowed = desktop ? bucket === "following" : bucket === "watching";
-  const followed = showFollowed && current.followedOmitted
-    ? `About ${current.followedOmitted} more search result${current.followedOmitted === 1 ? "" : "s"} in the repositories you follow.`
-    : "";
-  const counts = [omitted, followed].filter(Boolean).map(notice =>
-    `<p class="banner banner-info">${icon("scope")} ${escape(notice)}</p>`);
+  const team = review && current.teamSearchLimited ? "Some team review requests may be missing." : "";
+  return count || team ? ["Inbox results limited.", count, team].filter(Boolean).join(" ") : "";
+}
+
+function inboxNoticeMarkup(notice = inboxLimitNotice()) {
+  const limit = notice ? `<p class="banner banner-info">${icon("scope")} ${escape(notice)}</p>` : "";
   const pending = [...new Set(current.banner)].map(notice =>
     `<p class="banner">${icon("warning")} ${escape(notice)}</p>`);
   let offline = "";
@@ -534,7 +537,7 @@ function inboxNoticeMarkup() {
     offline = `<p class="banner">${icon("warning")} <span>${escape(notice)}</span>
       ${desktop ? `<button class="secondary" data-action="refresh"${current.syncing ? " disabled" : ""}>Try Again</button>` : ""}</p>`;
   }
-  return [offline, ...counts, ...pending].join("");
+  return [offline, limit, ...pending].join("");
 }
 
 function visibleSyncError() {

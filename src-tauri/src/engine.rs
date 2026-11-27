@@ -1320,8 +1320,9 @@ impl Engine {
             "syncError":state.error,
             "syncEpoch":state.sync_epoch,
             "banner":inbox_notices(&state),
-            "omitted":state.stored.inbox_omissions.values().map(|counts| counts.primary).sum::<u64>(),
-            "followedOmitted":state.stored.inbox_omissions.values().map(|counts| counts.followed).sum::<u64>(),
+            "reviewOmitted":state.stored.inbox_omissions.values().map(|counts| counts.review).sum::<u64>(),
+            "authoredOmitted":state.stored.inbox_omissions.values().map(|counts| counts.authored).sum::<u64>(),
+            "teamSearchLimited":state.stored.inbox_omissions.values().any(|counts| counts.team_search_limited),
             "syncing":state.syncing,"offline":state.offline,"demo":self.0.demo,"syncedAt":state.stored.synced_at,
             "compactSidebar":state.stored.preferences.compact_sidebar,
             "sidebarShelf":state.stored.preferences.sidebar_shelf,
@@ -3692,8 +3693,9 @@ mod tests {
             pull_requests: rows,
             avatar_url: Some(avatar_url.into()),
             omissions: crate::model::InboxOmissions {
-                primary: 7,
-                followed: 3,
+                review: 7,
+                authored: 3,
+                team_search_limited: false,
             },
             page_failure: None,
             rate_limit: Some(budget),
@@ -3714,8 +3716,8 @@ mod tests {
             .is_err());
         let snapshot = invoke(engine, "snapshot", json!({})).await;
         assert_eq!(engine.0.state.lock().await.stored.pull_requests.len(), 2);
-        assert_eq!(snapshot["omitted"], 0);
-        assert_eq!(snapshot["followedOmitted"], 0);
+        assert_eq!(snapshot["reviewOmitted"], 0);
+        assert_eq!(snapshot["authoredOmitted"], 0);
         let reopened = Engine::new(None, &fixture.root, false);
         assert_eq!(
             reopened.settings().await["accounts"][0]["avatarUrl"],
@@ -3748,8 +3750,8 @@ mod tests {
             snapshot["syncError"],
             "other: Open Settings and reconnect this account to restore Keychain access."
         );
-        assert_eq!(snapshot["omitted"], 7);
-        assert_eq!(snapshot["followedOmitted"], 3);
+        assert_eq!(snapshot["reviewOmitted"], 7);
+        assert_eq!(snapshot["authoredOmitted"], 3);
 
         let offline = || {
             Err(github::ProviderFailure {
@@ -3794,8 +3796,8 @@ mod tests {
         let state = engine.0.state.lock().await;
         assert_eq!(engine.0.storage.load().unwrap().pull_requests, [pr.clone()]);
         assert_eq!(state.stored.pull_requests, [pr]);
-        assert_eq!(state.stored.inbox_omissions[&first.id].primary, 7);
-        assert_eq!(state.stored.inbox_omissions[&first.id].followed, 3);
+        assert_eq!(state.stored.inbox_omissions[&first.id].review, 7);
+        assert_eq!(state.stored.inbox_omissions[&first.id].authored, 3);
         assert!(!state.offline);
         assert_eq!(state.fetches[&first.id].rate_limit, Some(budget));
         assert!(state.fetches[&first.id].paused(retry_at - 1));
@@ -3820,8 +3822,9 @@ mod tests {
             pull_requests: vec![fresh.clone(), extra.clone()],
             avatar_url: None,
             omissions: crate::model::InboxOmissions {
-                primary: 22,
-                followed: 3,
+                review: 22,
+                authored: 3,
+                team_search_limited: true,
             },
             rate_limit: None,
             page_failure: Some(github::ProviderFailure {
@@ -3839,8 +3842,9 @@ mod tests {
 
         let reopened = Engine::new(None, &fixture.root, false);
         let snapshot = invoke(&reopened, "snapshot", json!({})).await;
-        assert_eq!(snapshot["omitted"], 22);
-        assert_eq!(snapshot["followedOmitted"], 3);
+        assert_eq!(snapshot["reviewOmitted"], 22);
+        assert_eq!(snapshot["authoredOmitted"], 3);
+        assert_eq!(snapshot["teamSearchLimited"], true);
         assert_eq!(
             reopened.0.state.lock().await.stored.pull_requests,
             [fresh, extra]
