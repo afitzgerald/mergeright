@@ -3,7 +3,7 @@
 # What's New, and the GitHub release `build-<N>` cut once the builds are done.
 # .github/workflows/release.yml runs this, and so does a laptop.
 #
-#   Scripts/release.sh [both|macos|ios|zip|brew|desktop|windows-ubuntu]
+#   Scripts/release.sh [both|macos|ios|zip|brew|desktop|windows-ubuntu|windows|ubuntu|android]
 #
 # both   ios and macos, under one build number. This is the normal release.
 # ios    archives and uploads the iPhone app to TestFlight.
@@ -14,11 +14,14 @@
 #        or, when that is unset, ad hoc. Notarization is not done here; see docs/signing.md.
 #        Not part of `both`.
 #
-# desktop builds the notarized Mac ZIP and four installers at one version.
+# desktop builds the notarized Mac ZIP, four installers and the Android APK at one version.
+#        SKIP_ANDROID=1 leaves the APK out, so an Android setup problem cannot hold up the rest.
 # windows-ubuntu builds four installers on a Mac and publishes them together.
+# windows, ubuntu and android each build and publish one kind, at the Homebrew version.
 # brew   publishes a Developer ID signed, notarized Apple Silicon app to the private tap.
 #
-# ios, macos and both need DEVELOPMENT_TEAM (your Apple team ID). XC_AUTH carries an App Store
+# ios, macos and both need DEVELOPMENT_TEAM (your Apple team ID). On a Mac it defaults to the
+# team of the Apple Development certificate in the login keychain. XC_AUTH carries an App Store
 # Connect key on a runner; left empty, xcodebuild signs and uploads as the Apple ID in Xcode >
 # Settings > Accounts. EXPORT_DESTINATION=export writes the signed package or ipa into a
 # folder instead of uploading it, to check the signing without publishing a build.
@@ -29,7 +32,14 @@ output_root="$tools_dir/../dist"
 cd "${2:-$tools_dir/..}"
 
 platform=${1:-both}
-case $platform in both|macos|ios|zip|brew|desktop|windows-ubuntu) ;; *) echo "usage: $0 [both|macos|ios|zip|brew|desktop|windows-ubuntu]" >&2; exit 2 ;; esac
+case $platform in both|macos|ios|zip|brew|desktop|windows-ubuntu|windows|ubuntu|android) ;; *) echo "usage: $0 [both|macos|ios|zip|brew|desktop|windows-ubuntu|windows|ubuntu|android]" >&2; exit 2 ;; esac
+# Builds that follow the Homebrew version from its mac-vX.Y.Z commit, and the installers each builds.
+case $platform in
+    windows-ubuntu) follows_mac=true; installers=both ;;
+    windows|ubuntu) follows_mac=true; installers=$platform ;;
+    android) follows_mac=true; installers= ;;
+    *) follows_mac=false; installers= ;;
+esac
 RELEASE=${RELEASE:-1}
 EXPORT_DESTINATION=${EXPORT_DESTINATION:-upload}
 
@@ -52,12 +62,13 @@ if [[ $platform = brew || $platform = desktop ]]; then
         echo "The Homebrew cask requires an Apple Silicon build." >&2
         exit 1
     fi
-elif [[ "$platform" != zip && "$platform" != windows-ubuntu ]]; then
-    : "${DEVELOPMENT_TEAM:?set DEVELOPMENT_TEAM to your Apple team ID}"
+elif [[ "$platform" != zip && $follows_mac = false ]]; then
+    # A runner passes DEVELOPMENT_TEAM. A Mac can take it from its Apple Development certificate.
+    DEVELOPMENT_TEAM=$("$tools_dir/apple-team.sh")
 fi
 # A laptop can sign and upload with an App Store Connect key instead of the Apple ID session in
 # Xcode, which Apple expires from time to time. See .envrc.example. An XC_AUTH passed in wins.
-if [ "$platform" != windows-ubuntu ] && [ -z "${XC_AUTH:-}" ] && [ -n "${ASC_KEY_PATH:-}" ]; then
+if [[ $follows_mac = false ]] && [ -z "${XC_AUTH:-}" ] && [ -n "${ASC_KEY_PATH:-}" ]; then
     : "${ASC_KEY_ID:?ASC_KEY_PATH is set but ASC_KEY_ID is not}"
     : "${ASC_ISSUER_ID:?ASC_KEY_PATH is set but ASC_ISSUER_ID is not}"
     XC_AUTH="-authenticationKeyPath $ASC_KEY_PATH -authenticationKeyID $ASC_KEY_ID -authenticationKeyIssuerID $ASC_ISSUER_ID"
@@ -72,11 +83,19 @@ Scripts/dependency_age.sh
 export XC_BUILD=${XC_BUILD:-$(( ($(date +%s) - 1750000000) / 60 ))}
 GITHUB_REPOSITORY=${GITHUB_REPOSITORY:-$(gh repo view "$(git remote get-url origin)" --json nameWithOwner -q .nameWithOwner)}
 export GITHUB_REPOSITORY
-if [[ $platform = windows-ubuntu || $platform = desktop ]]; then
+if [[ $follows_mac = true || $platform = desktop ]]; then
     # shellcheck source=Scripts/desktop-installers.sh
     source "$tools_dir/desktop-installers.sh"
 fi
-if [ "$platform" = windows-ubuntu ]; then
+with_android=false
+if [[ $platform = android || ( $platform = desktop && ${SKIP_ANDROID:-0} != 1 ) ]]; then
+    with_android=true
+    # shellcheck source=Scripts/android.sh
+    source "$tools_dir/android.sh"
+    # Before the Mac build, so a missing keystore fails in seconds, not after notarization.
+    android_env
+fi
+if [[ $follows_mac = true ]]; then
     version=$(homebrew_release_version)
     commit=$(mac_release_commit "$version")
     source_dir=$(mktemp -d)
@@ -86,10 +105,18 @@ if [ "$platform" = windows-ubuntu ]; then
     mkdir -p "$output_root"
     dir=$(mktemp -d "$output_root/MergeRight-$version.XXXXXX")
     cd "$source_dir"
-    build_desktop_installers "$version" "$dir"
-    echo "Windows and Ubuntu $version installers: $dir"
+    if [ "$platform" = android ]; then
+        build_android_apk "$version" "$dir"
+        echo "Android $version APK: $dir"
+        if [ "$RELEASE" = 1 ]; then
+            publish_android_apk "$XC_BUILD" "$version" "$dir" "$commit"
+        fi
+        exit 0
+    fi
+    build_desktop_installers "$version" "$dir" "$installers"
+    echo "$platform $version installers: $dir"
     if [ "$RELEASE" = 1 ]; then
-        publish_desktop_installers "$XC_BUILD" "$version" "$dir" "$commit"
+        publish_desktop_installers "$XC_BUILD" "$version" "$dir" "$commit" "$installers"
     fi
     exit 0
 fi
@@ -184,7 +211,8 @@ fi
 if [ "$platform" = desktop ]; then
     cp "${assets[0]}" "$desktop_dir/"
     build_desktop_installers "$mac_version" "$desktop_dir"
-    echo "All five desktop packages: $desktop_dir"
+    if [[ $with_android = true ]]; then build_android_apk "$mac_version" "$desktop_dir"; fi
+    echo "All five desktop packages and the Android APK: $desktop_dir"
 fi
 
 if [ "$platform" = macos ] || [ "$platform" = both ]; then
@@ -245,5 +273,8 @@ if [ "$RELEASE" = 1 ]; then
     fi
     if [ "$platform" = desktop ]; then
         publish_desktop_installers "$XC_BUILD" "$mac_version" "$desktop_dir" "$(git rev-parse HEAD)"
+        if [[ $with_android = true ]]; then
+            publish_android_apk "$XC_BUILD" "$mac_version" "$desktop_dir" "$(git rev-parse HEAD)"
+        fi
     fi
 fi

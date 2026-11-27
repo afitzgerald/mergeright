@@ -52,16 +52,26 @@ build_desktop_installer() (
     fi
 )
 
+# $3 picks the installers: windows, ubuntu, or both (the default).
 build_desktop_installers() {
-    local version=$1 out=$2 target
-    for target in x86_64-pc-windows-msvc aarch64-pc-windows-msvc x86_64-unknown-linux-gnu aarch64-unknown-linux-gnu; do
+    local version=$1 out=$2 kind=${3:-both} target targets=()
+    if [[ $kind != ubuntu ]]; then targets+=(x86_64-pc-windows-msvc aarch64-pc-windows-msvc); fi
+    if [[ $kind != windows ]]; then targets+=(x86_64-unknown-linux-gnu aarch64-unknown-linux-gnu); fi
+    for target in "${targets[@]}"; do
         build_desktop_installer "$target" "$version" "$out"
     done
 }
 
+# Windows and Ubuntu share the desktop-vX.Y.Z release. The first kind published creates it,
+# and the other uploads into it, so either can be published, or republished, on its own.
 publish_desktop_installers() {
-    local build=$1 version=$2 dir=$3 commit=$4
-    gh release create "desktop-v$version" --repo "$GITHUB_REPOSITORY" --target "$commit" \
-        --title "Windows and Ubuntu $version (build $build)" --generate-notes \
-        "$dir/MergeRight-${version}-"ubuntu-{amd64,arm64}.deb "$dir/MergeRight-${version}-"windows-{x64,arm64}-setup.exe
+    local build=$1 version=$2 dir=$3 commit=$4 kind=${5:-both} assets=()
+    if [[ $kind != ubuntu ]]; then assets+=("$dir/MergeRight-${version}-"windows-{x64,arm64}-setup.exe); fi
+    if [[ $kind != windows ]]; then assets+=("$dir/MergeRight-${version}-"ubuntu-{amd64,arm64}.deb); fi
+    if gh release view "desktop-v$version" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+        gh release upload "desktop-v$version" --repo "$GITHUB_REPOSITORY" --clobber "${assets[@]}"
+    else
+        gh release create "desktop-v$version" --repo "$GITHUB_REPOSITORY" --target "$commit" \
+            --title "Windows and Ubuntu $version (build $build)" --generate-notes "${assets[@]}"
+    fi
 }

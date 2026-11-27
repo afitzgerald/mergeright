@@ -67,9 +67,10 @@ Windows requires the WebView2 Runtime. The installer is unsigned, so Windows may
 
 ## Build and publish desktop releases
 
-On your Mac, run `./desktop` to build all five packages locally. Run `./desktop publish`
-to publish a new version, or `./desktop publish-installers` to publish Windows and Ubuntu
-for the current Homebrew version. See [one-time setup and release details](docs/releasing.md).
+On your Mac, run `./desktop` to build all five packages and the Android APK locally. Run
+`./desktop publish` to publish a new version, or `./desktop publish-windows`,
+`publish-ubuntu` or `publish-android` to publish one kind for the current Homebrew version.
+See [one-time setup and release details](docs/releasing.md).
 
 ## Build and run on macOS
 
@@ -219,7 +220,11 @@ xcodebuild -project src-tauri/gen/apple/mergeright.xcodeproj \
   -derivedDataPath src-tauri/gen/apple/build ARCHS=arm64 build
 ```
 
-For an iPhone, set your development team for the app and widget. Both targets need the `group.com.fitzgeraldweb.mergeright` App Group for the shared widget snapshot. The app uses the `mergeright://` scheme for widget links.
+To build the working tree and install it on a connected phone, run `Scripts/dev-install.sh ios`
+or `Scripts/dev-install.sh android`. The iPhone build signs with the team of the Apple
+Development certificate in your keychain, or `DEVELOPMENT_TEAM`.
+
+For an iPhone from Xcode, set your development team for the app and widget. Both targets need the `group.com.fitzgeraldweb.mergeright` App Group for the shared widget snapshot. The app uses the `mergeright://` scheme for widget links.
 
 ## Make it your own
 
