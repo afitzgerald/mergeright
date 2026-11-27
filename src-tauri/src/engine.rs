@@ -1317,7 +1317,10 @@ impl Engine {
                 "fileListWidth":state.stored.preferences.file_list_width,
                 "wrapLongLines":state.stored.preferences.wrap_long_lines,
                 "syntaxHighlightingEnabled":state.stored.preferences.syntax_highlighting_enabled,
-                "showWhitespaceChanges":state.stored.preferences.show_whitespace_changes
+                "showWhitespaceChanges":state.stored.preferences.show_whitespace_changes,
+                // The phone draws a PR's header at this zoom while its detail loads.
+                "conversationZoom":state.stored.preferences.conversation_zoom,
+                "ticketZoom":state.stored.preferences.ticket_zoom
             },
             "filters":triage::FILTERS.iter().map(|(id,name,term)| json!({"id":id,"name":name,"active":query.split_whitespace().any(|word| word == *term)})).collect::<Vec<_>>(),
             "tray":tray,

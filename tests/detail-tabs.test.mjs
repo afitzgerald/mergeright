@@ -41,6 +41,7 @@ function detailScreen(platform, firstDetailTab, focused = false, engineOverride,
   open.search = view.search;
   open.phoneRoute = view.phoneRoute;
   open.setViewerLogins = view.setViewerLogins;
+  open.setDiffPreferences = view.setDiffPreferences;
   open.click = async (detail, value) => {
     const control = { dataset: { detail, value } };
     handlers.get("click")({ target: { closest: () => control } });
@@ -234,6 +235,19 @@ test("iPhone expands quiet status after Files in review, check, and merge order"
   const expanded = await open.click("quiet");
   assert.match(expanded, /aria-expanded="true"[\s\S]*data-value="reviewers"[\s\S]*0\/2 developers[\s\S]*data-value="checks"[\s\S]*Merge<\/span><small>Needs an approving review/);
   assert.doesNotMatch(await open.click("quiet"), /Needs an approving review|2 developers/);
+});
+
+test("iPhone draws the loading header at the saved reading zoom, so it does not grow when the detail lands", () => {
+  const open = detailScreen("mobile", "ticket", false, async (action) =>
+    action === "detail" ? new Promise(() => {}) : null);
+  const scales = [];
+  const pane = { style: { setProperty: (name, value) => scales.push([name, value]) } };
+  open.query(selector => selector === ".review-content" ? { querySelector: () => pane, scrollTop: 0 } : null);
+  open.setDiffPreferences({ conversationZoom: 1.27 });
+  open("review", { title: "Current PR" });
+  assert.match(open.html(), /<div class="reading-content">[\s\S]*Current PR[\s\S]*Loading conversation/);
+  // 17pt body text at 1.27 snaps to the 21pt step.
+  assert.deepEqual(scales.at(-1), ["--reading-type-scale", 21 / 17]);
 });
 
 test("iPhone detail times out in place and ignores the superseded response after retry", async (t) => {

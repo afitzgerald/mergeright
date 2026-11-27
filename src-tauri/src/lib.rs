@@ -320,18 +320,13 @@ pub fn run() {
             open_settings_window,
             close_settings_window
         ]);
-    #[cfg(target_os = "ios")]
-    let builder = builder.invoke_handler(tauri::generate_handler![
-        mergeright,
-        platform::ios::ios_system_symbols
-    ]);
     #[cfg(all(desktop, not(target_os = "macos")))]
     let builder = builder.invoke_handler(tauri::generate_handler![
         mergeright,
         open_settings_window,
         close_settings_window
     ]);
-    #[cfg(not(any(desktop, target_os = "ios")))]
+    #[cfg(mobile)]
     let builder = builder.invoke_handler(tauri::generate_handler![mergeright]);
 
     const IDLE: u8 = 0;
