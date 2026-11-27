@@ -899,7 +899,7 @@ button.reviewer-chip:hover { color: var(--accent); }
 .detail .opening-event { display: flex; align-items: flex-start; gap: 10px; margin-bottom: 11px; }
 .detail .opening-event .review-avatar { width: 24px; height: 24px; flex-basis: 24px; }
 .detail .opening-event article { flex: 1; min-width: 0; border: 1px solid var(--review-rule); border-radius: 7px; background: color-mix(in srgb, var(--detail), #000 9%); }
-.detail .opening-event header { color: var(--muted); font-size: 12px; padding: 5px 8px; border-bottom: 1px solid var(--review-rule); }
+.detail .opening-event header { color: var(--muted); font-size: 12px; padding: 5px 8px; border-bottom: 1px solid var(--review-rule); overflow-wrap: anywhere; }
 .detail :is(.opening-event,.timeline-event) strong { color: var(--text); font-weight: 620; }
 .detail .timeline-event > strong { font-weight: 500; }
 .detail .opening-event .markdown { padding: 7px 8px; }
@@ -1912,14 +1912,17 @@ body:not(.mobile) .detail .diff-row:has(.diff-comment) .diff-number { cursor: po
 @keyframes detail-loading-appear { from { visibility: hidden; } to { visibility: visible; } }
 
 /* Unresolved threads section and thread card (Mac). */
-.desktop .detail .unresolved-threads { display: grid; gap: 8px; max-width: none; padding: 12px; border-radius: 8px;
+.desktop .detail :is(.unresolved-threads, .thread-group, .thread-card-body, .thread-card-comment) {
+  grid-template-columns: minmax(0, 1fr);
+}
+.desktop .detail .unresolved-threads { display: grid; gap: 8px; max-width: none; padding: 12px min(12px, 5%); border-radius: 8px;
   background: color-mix(in srgb, var(--pink) 6%, transparent); }
 .desktop .detail .unresolved-threads h3 { display: flex; align-items: center; gap: 6px; margin: 0; font-size: 13px; font-weight: 600; }
 .desktop .detail .unresolved-threads h3 .ui-icon { color: var(--pink); width: 16px; height: 15px; }
 .desktop .detail .thread-group { display: grid; gap: 6px; }
 .desktop .detail .thread-group-path { margin: 0; color: var(--muted); font: 12px/1.3 ui-monospace, "SF Mono", Menlo, monospace; overflow-wrap: anywhere; }
-.desktop .detail .thread-card { padding: 8px; border-radius: 6px; background: color-mix(in srgb, var(--muted) 7%, transparent); }
-.desktop .detail .thread-card > summary { display: flex; align-items: center; gap: 6px; min-width: 0; list-style: none; cursor: default; font-size: 10px; white-space: nowrap; }
+.desktop .detail .thread-card { padding: 8px min(8px, 5%); border-radius: 6px; background: color-mix(in srgb, var(--muted) 7%, transparent); }
+.desktop .detail .thread-card > summary { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; min-width: 0; list-style: none; cursor: default; font-size: 10px; overflow-wrap: anywhere; }
 .desktop .detail .thread-card > summary::-webkit-details-marker { display: none; }
 .desktop .detail .thread-card > summary > .ui-icon:first-child { width: 9px; height: 9px; color: var(--muted); transition: transform .12s; }
 .desktop .detail .thread-card[open] > summary > .ui-icon:first-child { transform: rotate(90deg); }
@@ -1929,19 +1932,20 @@ body:not(.mobile) .detail .diff-row:has(.diff-comment) .diff-number { cursor: po
 .desktop .detail .thread-card-status .ui-icon { width: 11px; height: 10px; }
 .desktop .detail .thread-card-outdated { font-weight: 600; }
 .desktop .detail .thread-card > summary small { color: var(--muted); font-size: 10px; }
-.desktop .detail .thread-card-preview { min-width: 0; overflow: hidden; text-overflow: ellipsis; color: color-mix(in srgb, var(--text) 30%, transparent); }
+.desktop .detail .thread-card-preview { flex: 1; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; color: color-mix(in srgb, var(--text) 30%, transparent); }
 .desktop .detail .thread-card[open] .thread-card-preview { display: none; }
 .desktop .detail .thread-card-body { display: grid; gap: 8px; padding-top: 6px; }
 .desktop .detail .thread-card-hunk { max-height: 160px; margin: 0; padding: 6px; overflow: auto; border-radius: 5px;
   background: color-mix(in srgb, var(--muted) 8%, transparent); font: 12px/1.35 ui-monospace, "SF Mono", Menlo, monospace; }
 .desktop .detail .thread-card-comment { display: grid; gap: 3px; }
-.desktop .detail .thread-card-comment header { display: flex; align-items: center; gap: 6px; font-size: 10px; }
-.desktop .detail .thread-card-comment header strong { font-weight: 500; }
+.desktop .detail .thread-card-comment header { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; font-size: 10px; }
+.desktop .detail .thread-card-comment header strong { overflow-wrap: anywhere; font-weight: 500; }
 .desktop .detail .thread-card-comment header small { color: var(--muted); font-size: 10px; }
 .desktop .detail .thread-card-comment .review-avatar { width: 16px; height: 16px; flex-basis: 16px; font-size: 7px; }
 .desktop .detail .thread-card-comment .markdown { font-size: 13px; }
 .desktop .detail .thread-card-comment .markdown > :first-child { margin-top: 0; }
 .desktop .detail .thread-card-comment .markdown > :last-child { margin-bottom: 0; }
-.desktop .detail .thread-card-reply { align-items: center; gap: 6px; margin: 0; }
+.desktop .detail .thread-card-reply { flex-wrap: wrap; align-items: center; gap: 6px; margin: 0; }
+.desktop .detail .thread-card-reply button { max-width: 100%; padding-inline: min(12px, 10%); white-space: normal; overflow-wrap: anywhere; }
 .desktop .detail .unresolved-threads { margin-bottom: 14px; }
-.desktop .detail .thread-card-reply textarea { background: color-mix(in srgb, var(--text) 7%, transparent); }
+.desktop .detail .thread-card-reply textarea { flex-basis: min(12ch, 100%); background: color-mix(in srgb, var(--text) 7%, transparent); }

@@ -314,7 +314,8 @@ The widget adds "as of HH:MM" once its snapshot is 30 minutes old.
 - **Conversation** - standing change requests are pinned first: the latest non-bot review per
   person, where it is `changes_requested`. Their own threads sit in the card. A request answered
   since (a commit landed after it, or all its threads resolved) says "Answered since - stands
-  until <reviewer> reviews again". Unresolved threads follow, then the timeline.
+  until <reviewer> reviews again". Unresolved threads follow, then the timeline. On desktop,
+  thread cards fit the pane. Comments wrap and long diff lines scroll within the diff snippet.
 - **Files** - a file the base branch also changed since the fork carries a "conflict is likely"
   mark (`baseChangedPaths`).
 - **Team progress** (`n/m team`) - drawn from `teamApproval`. Only the demo supplies it. The live
