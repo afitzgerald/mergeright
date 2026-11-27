@@ -4139,7 +4139,7 @@ mod tests {
         assert_eq!(fs::read(fixture.root.join("inbox.json")).unwrap(), original);
         let opened = fixture.engine.take_whats_new(Some(&first)).await.unwrap();
         assert_eq!(opened.as_array().unwrap().len(), 1);
-        assert_eq!(opened[0]["version"], "910");
+        assert_eq!(opened[0]["build"], "910");
         let reopened = Engine::new(None, &fixture.root, false);
         assert_eq!(
             reopened.take_whats_new(Some(&first)).await.unwrap(),
@@ -4151,7 +4151,7 @@ mod tests {
         );
         let opened = opened.unwrap();
         assert_eq!(
-            [opened[0]["version"].as_str(), opened[1]["version"].as_str()],
+            [opened[0]["build"].as_str(), opened[1]["build"].as_str()],
             [Some("1297"), Some("1100")]
         );
         assert_eq!(duplicate.unwrap(), json!([]));

@@ -27,7 +27,7 @@ installer names, versions, and publishing commands.
    and the apps' `CFBundleVersion`. What's New keys on that number, so the two must agree.
 4. **Writes the Apple release notes** (`Scripts/release_notes.sh`). GitHub generates notes for the new tag,
    grouped by `.github/release.yml`. The script adds the last nine releases' notes, each under
-   `# build-N`, newest first. A user who skips a few updates then sees all of them.
+   `# build-N 0.1.3`, newest first. Every build type ships the same version. A user who skips a few updates then sees all of them.
 5. **Builds the selected apps.**
    - Mac (`macos`): `cargo tauri build`, then sets `CFBundleVersion` and verifies the notes are
      in `Contents/Resources/WhatsNew.md`. It signs the app ad hoc with the sandbox entitlements
@@ -153,8 +153,9 @@ subprocess and has no open or save panel.
 Each pull request's title is its line in the notes, and its label picks the heading. Titles are
 final at merge. [CONTRIBUTING.md](../CONTRIBUTING.md) has the rules.
 
-The notes parser (`src-tauri/src/whats_new.rs`) accepts GitHub's generated format: `# build-N`
-for each release, `###` headings for the sections, and bullets. It removes the trailing
+The notes parser (`src-tauri/src/whats_new.rs`) accepts GitHub's generated format:
+`# build-N 0.1.3` for each release (shown as Version 0.1.3; older headings without a version show
+as Build N), `###` headings for the sections, and bullets. It removes the trailing
 `by @author in <url>` credit and shows no release that is newer than the running build.
 
 ## Checking a build
