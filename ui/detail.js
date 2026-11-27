@@ -2828,10 +2828,10 @@ ${escape(text)}</pre>` : "";
     }
   }
 
-  async function approve() {
+  async function approve(summary = drafts.get(selected)?.summary) {
     if (!canReview(source()) || !isOpen(source())) return;
     const id = selected;
-    const sent = { summary: drafts.get(id)?.summary, lines: [...queued] };
+    const sent = { summary, lines: [...queued] };
     const result = await write("review", { event:"APPROVE", body:sent.summary, comments:sent.lines, head:source().updatedSha });
     composer = undefined;
     if (!result?.approval) resetDraft(id);
@@ -3550,6 +3550,7 @@ ${escape(text)}</pre>` : "";
           break;
         }
         case "review":
+          if (fields.event === "APPROVE") return approve(fields.body);
           if (fields.event === "REQUEST_CHANGES" && !fields.body?.trim() && (!mobile || !queued.length)) {
             throw new Error(mobile ? "Add a summary or an inline comment to request changes." : "Add a summary to request changes.");
           }

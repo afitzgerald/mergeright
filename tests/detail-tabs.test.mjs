@@ -1022,7 +1022,7 @@ for (const platform of ["desktop", "mobile"]) {
     const writes = [];
     const path = "a.rs";
     const anchor = {path, side:"RIGHT", line:5, body:"Queued question"};
-    const pr = {id:"pr", author:"person", title:"Review", updatedSha:"head", baseRef:"main"};
+    const pr = {id:"pr", viewerCanReview:true, author:"person", title:"Review", updatedSha:"head", baseRef:"main"};
     const detail = {pr, preferences:{firstDetailTab:"files"},
       files:[{path, patch:"@@ -5 +5 @@\n-old\n+new"}], threads:[]};
     const open = detailScreen(platform, "files", false, async (action, payload) => {

@@ -188,6 +188,17 @@ pub struct PullRequest {
 }
 
 impl PullRequest {
+    pub(crate) fn finish_review(&mut self, approved: bool) {
+        self.clear_review_obligation();
+        self.viewer_review_state = if approved { "approved" } else { "changes_requested" }.into();
+    }
+
+    pub(crate) fn clear_review_obligation(&mut self) {
+        self.requested = false;
+        self.rerequested = false;
+        self.review_pending = false;
+    }
+
     pub(crate) fn same_file_revision(&self, other: &Self) -> bool {
         self.account_id == other.account_id
             && self.id == other.id

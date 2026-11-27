@@ -750,8 +750,12 @@ impl Engine {
                                 .get(&pr.id)
                                 .is_some_and(|mark| mark.suppresses(&pr.updated_sha, epoch))
                             {
-                                pr.requested = false;
-                                pr.rerequested = false;
+                                if let Some(old) = previous.get(pr.id.as_str()) {
+                                    if pr.review_pending && old.updated_sha == pr.updated_sha {
+                                        pr.viewer_review_state.clone_from(&old.viewer_review_state);
+                                    }
+                                }
+                                pr.clear_review_obligation();
                             }
                             if let Some(old) = previous.get(pr.id.as_str()) {
                                 if !old.same_checks(&pr)
@@ -2885,17 +2889,16 @@ impl Engine {
                 candidate.reviewed.insert(
                     pr.id.clone(),
                     ReviewMark::Recent {
-                        head: pr.updated_sha,
+                        head: pr.updated_sha.clone(),
                         until: now() + SEARCH_INDEX_GRACE,
                     },
                 );
                 if let Some(item) = candidate
                     .pull_requests
                     .iter_mut()
-                    .find(|item| item.id == pr.id)
+                    .find(|item| item.id == pr.id && item.updated_sha == pr.updated_sha)
                 {
-                    item.requested = false;
-                    item.rerequested = false;
+                    item.finish_review(event == "APPROVE");
                 }
             }
             let result = self.commit(&mut state, candidate);
@@ -6495,8 +6498,52 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn stale_pending_review_does_not_restore_an_approved_head_to_the_queue() {
+        let fixture = OfflineFixture::new();
+        let mut stale = fixture.pr.clone();
+        stale.review_pending = true;
+        stale.viewer_review_state = "pending".into();
+        {
+            let mut state = fixture.engine.0.state.lock().await;
+            state.stored.pull_requests[0].finish_review(true);
+            state.stored.reviewed.insert(stale.id.clone(), ReviewMark::Recent {
+                head: stale.updated_sha.clone(),
+                until: now() + SEARCH_INDEX_GRACE,
+            });
+        }
+        for new_head in [false, true] {
+            if new_head {
+                stale.updated_sha = "new-head".into();
+            }
+            let inbox = github::Inbox {
+                pull_requests: vec![stale.clone()],
+                avatar_url: None,
+                omissions: Default::default(),
+                page_failure: None,
+                rate_limit: None,
+            };
+            fixture.engine.finish_refresh(vec![(fixture.account.clone(), 0, Ok(inbox))])
+                .await.unwrap();
+            let pr = fixture.engine.pull_request(Some(&stale.id)).await.unwrap();
+            assert_eq!(pr.review_pending, new_head);
+            assert_eq!(pr.viewer_review_state, if new_head { "pending" } else { "approved" });
+        }
+    }
+
+    #[tokio::test]
     async fn approvals_wait_for_undo_and_merges_leave_the_inbox() {
         let engine = fixture();
+        {
+            let mut state = engine.0.state.lock().await;
+            let row = state
+                .stored
+                .pull_requests
+                .iter_mut()
+                .find(|pr| pr.id == "demo:107")
+                .unwrap();
+            row.review_pending = true;
+            row.viewer_review_state = "pending".into();
+        }
         let approve = json!({"id":"demo:107","kind":"review","event":"APPROVE"});
         assert_eq!(
             invoke(&engine, "write", approve.clone()).await["queued"],
@@ -6514,6 +6561,10 @@ mod tests {
         engine.flush().await;
         let approved = invoke(&engine, "snapshot", json!({})).await;
         assert!(!bucket_ids(&approved, "needsMyReview").contains(&"demo:107".into()));
+
+        let reviewed = engine.pull_request(Some("demo:107")).await.unwrap();
+        assert!(!reviewed.review_pending);
+        assert_eq!(reviewed.viewer_review_state, "approved");
 
         invoke(
             &engine,

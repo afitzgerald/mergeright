@@ -75,7 +75,7 @@ const phoneRoutes = new Map();
 let pendingPhoneRoute;
 let phonePush;
 let phoneMoveToast;
-const approvedHere = new Set();
+let approvedSelection;
 const marksKey = "mergeright.inbox.read";
 const readMarks = new Map(Object.entries(readLocalMarks()));
 const detailView = createDetail({
@@ -89,17 +89,8 @@ const detailView = createDetail({
     await selectPR(undefined);
   },
   onUpdate: refreshView,
-  onApprovalHeld: async (id) => {
-    // The neighbor an own write would open if this row left now.
-    const ids = visibleRows().map(row => row.id);
-    const next = pushedPRChange(id, ids, ids.filter(row => row !== id), { recentWrite: true, forwardOnly: true }).next;
-    approvedHere.add(id);
-    if (next && current?.selected === id) await selectPR(next, true);
-  },
-  onApprovalUndone: async (id) => {
-    approvedHere.delete(id);
-    if (current?.selected !== id) await selectPR(id, true);
-  },
+  onApprovalHeld: advanceAfterApproval,
+  onApprovalUndone: returnToApproval,
 });
 const settingsView = createSettings({
   dialog: $("settings-dialog"), engine, desktop, mac, onUpdate: refreshView,
@@ -177,6 +168,7 @@ async function refreshView() {
         queued = true;
         continue;
       }
+      if (linked || approvedSelection !== snapshot.selected) approvedSelection = undefined;
       current = snapshot;
       if (linked) {
         currentDeepLink = snapshot.openSerial;
@@ -185,7 +177,7 @@ async function refreshView() {
         if (snapshot.openPRScopeMismatch) ownerScope = "all";
         await engine("ackLink", { serial: snapshot.openSerial });
         queued = true;
-      } else if (snapshot.selected && snapshot.selectedBucket && desktop && !selectInFlight) {
+      } else if (snapshot.selected && snapshot.selectedBucket && desktop && !selectInFlight && !approvedSelection) {
         if (bucket !== snapshot.selectedBucket) changeInboxBucket(snapshot.selectedBucket);
       }
       if (!desktop) {
@@ -240,7 +232,7 @@ async function reconcileInboxSelection(snapshot) {
   const change = pushedPRChange(id, before, drawn(snapshot), {
     ranked: snapshot.selected === id,
     recentWrite,
-    forwardOnly: approvedHere.has(id),
+    forwardOnly: approvedSelection === id,
     announced: phonePush?.announced,
   });
   if (change?.action === "advance") {
@@ -630,6 +622,19 @@ function readLocalMarks() {
   catch { return {}; }
 }
 
+async function advanceAfterApproval(id) {
+  if (current?.selected !== id) return;
+  approvedSelection = id;
+  const ids = visibleRows().map(row => row.id);
+  const index = ids.indexOf(id);
+  if (index >= 0 && ids[index + 1]) await selectPR(ids[index + 1], true);
+}
+
+async function returnToApproval(id) {
+  if (approvedSelection === id) approvedSelection = undefined;
+  if (current?.selected !== id) await selectPR(id, true);
+}
+
 async function runRowAction(action, row) {
   switch (action) {
     case "browser": return engine("openBrowser", { id: row.id });
@@ -641,9 +646,16 @@ async function runRowAction(action, row) {
       try { localStorage.setItem(marksKey, JSON.stringify(Object.fromEntries(readMarks))); } catch { /* The mark remains available in this window. */ }
       renderRows();
       return;
-    case "approve":
-      await engine("write", { id: row.id, kind: "review", event: "APPROVE", head: row.updatedSha });
+    case "approve": {
+      const result = await engine("write", { id: row.id, kind: "review", event: "APPROVE", head: row.updatedSha });
+      if (result?.approval && current?.selected === row.id) {
+        await advanceAfterApproval(row.id);
+        void engine("awaitApproval", { approval: result.approval }).then(outcome => {
+          if (outcome === "cancelled") return returnToApproval(row.id);
+        }).catch(report);
+      }
       break;
+    }
     case "muteRepo":
     case "muteAuthor":
       await engine(action, { id: row.id });

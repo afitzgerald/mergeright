@@ -321,7 +321,7 @@ pub fn is_ready(pr: &PullRequest) -> bool {
 }
 
 fn obligation(pr: &PullRequest) -> bool {
-    pr.requested || pr.rerequested || pr.review_pending
+    open(pr) && (pr.requested || pr.rerequested || pr.review_pending)
 }
 
 pub fn normalized_repository_pattern(raw: &str) -> Option<String> {

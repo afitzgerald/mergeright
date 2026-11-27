@@ -1564,9 +1564,7 @@ pub fn write(
                 event,
                 "APPROVE" | "approve" | "REQUEST_CHANGES" | "requestChanges"
             ) {
-                pr.requested = false;
-                pr.rerequested = false;
-                pr.review_pending = false;
+                pr.finish_review(matches!(event, "APPROVE" | "approve"));
             }
         }
         "close" => pr.state = "closed".into(),
