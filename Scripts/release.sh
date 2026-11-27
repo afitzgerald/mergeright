@@ -14,8 +14,10 @@
 #        or, when that is unset, ad hoc. Notarization is not done here; see docs/signing.md.
 #        Not part of `both`.
 #
-# desktop builds the notarized Mac ZIP, four installers and the Android APK at one version.
-#        SKIP_ANDROID=1 leaves the APK out, so an Android setup problem cannot hold up the rest.
+# desktop builds the notarized Mac ZIP, four installers and the Android APK, and uploads the
+#        iPhone and Mac apps to TestFlight, all at one version and one build number.
+#        SKIP_ANDROID=1 or SKIP_TESTFLIGHT=1 leaves that part out. With RELEASE=0 the
+#        TestFlight builds are exported into a folder instead of uploaded.
 # windows-ubuntu builds four installers on a Mac and publishes them together.
 # windows, ubuntu and android each build and publish one kind, at the Homebrew version.
 # brew   publishes a Developer ID signed, notarized Apple Silicon app to the private tap.
@@ -41,6 +43,11 @@ case $platform in
     *) follows_mac=false; installers= ;;
 esac
 RELEASE=${RELEASE:-1}
+with_testflight=false
+if [[ $platform = both || $platform = macos || $platform = ios ]]; then with_testflight=true; fi
+if [[ $platform = desktop && ${SKIP_TESTFLIGHT:-0} != 1 ]]; then with_testflight=true; fi
+# A desktop dry run must not upload: it checks the TestFlight signing into a folder instead.
+if [[ $platform = desktop && $RELEASE != 1 ]]; then EXPORT_DESTINATION=${EXPORT_DESTINATION:-export}; fi
 EXPORT_DESTINATION=${EXPORT_DESTINATION:-upload}
 
 # A release names the commit it was built from, so a laptop must be building main itself,
@@ -62,6 +69,7 @@ if [[ $platform = brew || $platform = desktop ]]; then
         echo "The Homebrew cask requires an Apple Silicon build." >&2
         exit 1
     fi
+    if [[ $with_testflight = true ]]; then DEVELOPMENT_TEAM=$("$tools_dir/apple-team.sh"); fi
 elif [[ "$platform" != zip && $follows_mac = false ]]; then
     # A runner passes DEVELOPMENT_TEAM. A Mac can take it from its Apple Development certificate.
     DEVELOPMENT_TEAM=$("$tools_dir/apple-team.sh")
@@ -122,16 +130,18 @@ if [[ $follows_mac = true ]]; then
 fi
 dir=${RUNNER_TEMP:-$(mktemp -d)}
 # Every build type ships one version: the newest mac-v tag's, one patch up. Remote tags also
-# cover releases whose cask update still needs a retry.
-mac_version=$(git ls-remote --tags --refs origin 'refs/tags/mac-v*' | python3 -c '
+# cover releases whose cask update still needs a retry. The notes start after that newest tag.
+read -r mac_version previous_tag < <(git ls-remote --tags --refs origin 'refs/tags/mac-v*' | python3 -c '
 import json, re, sys
 versions = [tuple(map(int, json.load(open("src-tauri/tauri.conf.json"))["version"].split(".")))]
+tagged = []
 for line in sys.stdin:
     match = re.fullmatch(r"[0-9a-f]+\s+refs/tags/mac-v(\d+)\.(\d+)\.(\d+)", line.strip())
     if match:
-        versions.append(tuple(map(int, match.groups())))
-major, minor, patch = max(versions)
-print(f"{major}.{minor}.{patch + 1}")')
+        tagged.append(tuple(map(int, match.groups())))
+major, minor, patch = max(versions + tagged)
+previous = "mac-v%d.%d.%d" % max(tagged) if tagged else ""
+print(f"{major}.{minor}.{patch + 1} {previous}")')
 tag="build-$XC_BUILD"
 title="MergeRight $mac_version (build $XC_BUILD)"
 echo "Building $title"
@@ -148,7 +158,7 @@ fi
 if [ "$RELEASE" = 1 ]; then
     placeholder=$(cat WhatsNew.md)
     trap 'printf "%s\n" "$placeholder" > WhatsNew.md' EXIT
-    "$tools_dir/release_notes.sh" "$tag" "$dir" "$mac_version"
+    "$tools_dir/release_notes.sh" "$tag" "$dir" "$mac_version" "$previous_tag"
     cp "$dir/WhatsNew.md" WhatsNew.md
     cat WhatsNew.md
 fi
@@ -212,10 +222,10 @@ if [ "$platform" = desktop ]; then
     cp "${assets[0]}" "$desktop_dir/"
     build_desktop_installers "$mac_version" "$desktop_dir"
     if [[ $with_android = true ]]; then build_android_apk "$mac_version" "$desktop_dir"; fi
-    echo "All five desktop packages and the Android APK: $desktop_dir"
+    echo "All desktop packages and the Android APK: $desktop_dir"
 fi
 
-if [ "$platform" = macos ] || [ "$platform" = both ]; then
+if [[ $with_testflight = true && $platform != ios ]]; then
     app=$(mac_app)
     # The App Store build is sandboxed, so it is signed with the sandbox entitlements. The
     # signature here is ad hoc and only carries those entitlements into the archive. Export
@@ -248,7 +258,7 @@ if [ "$platform" = macos ] || [ "$platform" = both ]; then
     echo "Mac build $XC_BUILD: $EXPORT_DESTINATION done"
 fi
 
-if [ "$platform" = ios ] || [ "$platform" = both ]; then
+if [[ $with_testflight = true && $platform != macos ]]; then
     archive=$dir/mergeright.xcarchive
     options=$dir/ExportOptions-ios.plist
     export_options "$options"

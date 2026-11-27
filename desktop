@@ -7,8 +7,8 @@ usage() {
     cat <<'HELP'
 Usage: ./desktop [build | publish | publish-windows | publish-ubuntu | publish-android]
 
-  build            Build all five packages and the Android APK locally (default).
-  publish          Build and publish the next version for all desktops and Android.
+  build            Build all packages locally and export the TestFlight builds (default).
+  publish          Publish the next version: Mac, Windows, Ubuntu, Android and TestFlight.
   publish-windows  Publish the two Windows installers for the current Homebrew version.
   publish-ubuntu   Publish the two Ubuntu packages for the current Homebrew version.
   publish-android  Publish the Android APK for the current Homebrew version.

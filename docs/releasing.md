@@ -4,8 +4,8 @@ Run these commands from the repository root on your Mac:
 
 | Command | Result |
 | --- | --- |
-| `./desktop` | Build the next version from the working tree. Write the notarized Mac ZIP, four Windows and Ubuntu installers, and the Android APK together under `dist/`. |
-| `./desktop publish` | Build all six packages from a temporary checkout of `origin/main`, then publish the Mac release, update Homebrew, and publish the matching Windows and Ubuntu release and the Android release. |
+| `./desktop` | Build the next version from the working tree. Write the notarized Mac ZIP, four Windows and Ubuntu installers, and the Android APK together under `dist/`, and export the signed TestFlight builds there without uploading them. |
+| `./desktop publish` | Build all six packages from a temporary checkout of `origin/main`, then publish the Mac release, update Homebrew, and publish the matching Windows and Ubuntu release and the Android release, and upload the iPhone and Mac apps to TestFlight, all at one version and build number. |
 | `./desktop publish-windows` | Publish the two Windows installers for the version already live on Homebrew. |
 | `./desktop publish-ubuntu` | Publish the two Ubuntu packages for the version already live on Homebrew. |
 | `./desktop publish-android` | Publish the Android APK for the version already live on Homebrew. |
@@ -20,7 +20,12 @@ It uses the existing notarization profile and GitHub CLI login. It starts and st
 Colima when the Ubuntu packages need it. The signing and cross-build toolchain setup is below.
 
 The three private releases use `mac-vX.Y.Z`, `desktop-vX.Y.Z` and `android-vX.Y.Z`.
-TestFlight remains a separate command, `Scripts/release.sh both`.
+`./desktop publish` also uploads the iPhone and Mac apps to TestFlight, so every platform
+ships one version and one build number. `SKIP_TESTFLIGHT=1` or `SKIP_ANDROID=1` leaves that
+part out. `Scripts/release.sh both` still uploads TestFlight on its own, as the next version.
+
+Every release of a version carries the same notes: GitHub's generated notes since the previous
+version's `mac-v` tag. What's New shows them, then one section for each older version.
 
 ## What a release does
 
