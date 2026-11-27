@@ -13,9 +13,11 @@ pub struct Account {
 }
 
 #[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(default)]
 pub struct InboxOmissions {
-    pub primary: u64,
-    pub followed: u64,
+    pub review: u64,
+    pub authored: u64,
+    pub team_search_limited: bool,
 }
 
 /// Reads the account list the native app saved: a JSON array under its `accounts` defaults key.
