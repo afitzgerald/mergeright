@@ -47,7 +47,7 @@ function screen(moves = []) {
 }
 
 // Queues one line comment and a summary, then approves. Returns the screen with the hold pending.
-async function held(moves) {
+async function held(moves, composer = false) {
   const nativeFormData = globalThis.FormData;
   globalThis.FormData = class { constructor(form) { return new Map(Object.entries(form.fields)); } };
   const s = screen(moves);
@@ -55,7 +55,8 @@ async function held(moves) {
   await s.click("inlineForm", "RIGHT:5");
   await s.submit("line", { body: "Queued question", mode: "queue" });
   await s.type("Approval note");
-  await s.approve();
+  if (composer) await s.submit("review", { event: "APPROVE", body: "Approval note" });
+  else await s.approve();
   return { s, restore: () => { globalThis.FormData = nativeFormData; } };
 }
 
@@ -106,3 +107,15 @@ for (const [outcome, expected] of [["cancelled", [["held", "pr"], ["undone", "pr
     } finally { restore(); }
   });
 }
+
+test("approving from the composer preserves the draft through Undo", async () => {
+  const moves = [];
+  const { s, restore } = await held(moves, true);
+  try {
+    await s.settle("cancelled");
+    assert.deepEqual(moves, [["held", "pr"], ["undone", "pr"]]);
+    const html = await s.composer();
+    assert.match(html, /Queued question/);
+    assert.match(html, /Approval note/);
+  } finally { restore(); }
+});

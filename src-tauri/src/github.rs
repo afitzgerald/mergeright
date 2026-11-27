@@ -1407,7 +1407,7 @@ fn inbox_candidates<'a>(
     for (slice, requested, followed, team_only) in slices {
         for node in nodes(&slice["search"]) {
             let id = text(&node["id"]);
-            if !id.is_empty() && seen.insert(id) {
+            if node["state"] == "OPEN" && !id.is_empty() && seen.insert(id) {
                 candidates.push((node, requested, followed, team_only));
             }
         }
@@ -4263,6 +4263,16 @@ mod tests {
             }},
             "rateLimit": {"limit": 1000, "remaining": 800, "cost": 2, "resetAt": "2099-01-01T00:00:00Z"}
         })
+    }
+
+    #[test]
+    fn stale_search_hits_for_finished_pull_requests_leave_the_inbox() {
+        let mut page = inbox_page_fixture(1, 3, 3, None);
+        page["search"]["nodes"][0]["state"] = json!("MERGED");
+        page["search"]["nodes"][1]["state"] = json!("CLOSED");
+        let candidates = inbox_candidates([(&page, true, false, false)]);
+        assert_eq!(candidates.len(), 1);
+        assert_eq!(candidates[0].0["number"], 3);
     }
 
     #[tokio::test]
