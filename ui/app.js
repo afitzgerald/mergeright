@@ -1,4 +1,4 @@
-import { escape } from "./markup.js";
+import { escape, markdown } from "./markup.js";
 import { createDetail } from "./detail.js";
 import { createSettings } from "./settings.js";
 import { icon, stackBadge, tierIcon } from "./icons.js";
@@ -757,6 +757,14 @@ async function dispatch(action) {
     case "settings": return settingsView.open();
     case "onboarding": return settingsView.open(!desktop);
     case "acknowledgements": return settingsView.open(false, "acknowledgements");
+    case "keyboardShortcuts": {
+      const dialog = $("keyboard-shortcuts-dialog");
+      if (dialog.open) return;
+      const content = $("keyboard-shortcuts-list");
+      if (!content.hasChildNodes()) content.innerHTML = markdown(await engine("keyboardShortcuts"));
+      if (!dialog.open) dialog.showModal();
+      return;
+    }
     case "approve":
     case "requestChanges":
     case "merge":

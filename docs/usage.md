@@ -118,83 +118,8 @@ refreshes. You can also open the pull request on GitHub to check its status.
 
 ## Keyboard
 
-The `Pull Request`, `View` and `MergeRight` menus list the shortcuts that are menu items.
-Actions on the selected pull request need a selection, and they stay off until you select one.
-
-### Anywhere in the app
-
-| Key | Action |
-|---|---|
-| `⌘R` | Refresh every account now |
-| `⌘F` | Focus the search field. In the Files tab with a file open, it finds in the diff instead |
-| `⌘1`–`⌘5` | Needs my review / My pull requests / Watching / Following / Drafts |
-| `⌘↓` `⌘↑` | Next / previous pull request in the current bucket |
-| `↓` `↑` `Home` `End` | Move through the pull request list (no modifier keys; focus on the list or page) |
-| `⇧⌘D` | Switch between unified and split diff |
-| `⌃⌘S` | Shrink the sidebar to icons, or widen it again |
-| `⌥⌘S` | Focus mode: hide the sidebar and pull request list to read one pull request, or bring them back |
-| `⌘,` | Settings |
-| `⌘Q` | Quit |
-
-### On the selected pull request
-
-| Key | Action |
-|---|---|
-| `⇧⌘A` | Approve |
-| `⇧⌘R` | Request changes |
-| `⌥⌘↵` | Post a comment (in the comment box) |
-| `⇧⌘↵` | Merge. It opens the merge form. |
-| `⌘↵` | Open in browser |
-| `⇧⌘M` | Mute this repository |
-| `⇧⌘K` | Show the stack. When the stack tab is open, walk the stack |
-| `⌘+` `⌘−` `⌘0` | Zoom the conversation in / out / back to actual size |
-
-Approve, request changes and mute also have buttons and a context menu on each list row.
-The row menu approves and mutes without opening the pull request. The keyboard shortcuts act
-on the selected pull request.
-
-### Reading a diff
-
-| Key | Action |
-|---|---|
-| `⌘L` `⌘H` | Next / previous file |
-| `⇧⌘B` | Bookmark this file |
-| `⌘K` `⌘J` | Next / previous change, then the next / previous file; collapsed files are passed over |
-| `⌘+` `⌘−` `⌘0` | Larger / smaller / default code size (Files tab with a file open) |
-| `⇧⌘L` | Expand or collapse the open file |
-| `⇧⌘J` | Next unresolved comment thread. It wraps around |
-| `⌘F` | Find in the diff |
-| `⌘G` `⇧⌘G` | Next / previous match |
-| `↵` `⇧↵` | In the find field: next / previous match |
-| `⎋` | Close find |
-| `⇧⌘P` | Switch a Markdown file between source and rendered preview |
-
-### Inline comment box
-
-| Key | Action |
-|---|---|
-| `⌘↵` or `Ctrl+↵` | Add the comment to your review |
-| `⎋` | Cancel the comment |
-
-The "Add single comment" button posts at once and has no shortcut. A slip would notify the
-author. `↵` alone adds a new line.
-
-### Review composer
-
-The footer says `⌘↵ to submit`. The code binds no handler for it in this composer.
-`⌘↵` is also the menu shortcut for Open in Browser. Use the Comment, Request changes or
-Approve button to submit.
-
-### Shortcuts that look free but are taken
-
-- **Comment is `⌥⌘↵`, not `⌘↵`.** `⌘↵` is Open in Browser.
-- **Merge is `⇧⌘↵`, not `⇧⌘M`.** `⇧⌘M` is Mute repository.
-- **`⌘R` is Refresh.** Request changes is `⇧⌘R`.
-- **`⌘F` and `⌘G` change meaning** in the Files tab: they search the diff, not the list.
-- **`⌘H` is Previous File.** Hide MergeRight is `⇧⌘H`.
-
-Some actions are bound twice: in a menu and on the button that performs them. Both do the
-same thing.
+On macOS, open **Help → Keyboard Shortcuts** or press `⌘/` to see the
+[keyboard shortcut reference](keyboard.md). Actions on the selected pull request need a selection.
 
 ## Troubleshooting
 

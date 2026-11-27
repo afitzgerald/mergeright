@@ -1165,6 +1165,7 @@ impl Engine {
             "toastAction" => self.undo(payload["toast"].as_str()).await,
             "whatsNew" => Ok(json!(crate::whats_new::bundled())),
             "takeWhatsNew" => self.take_whats_new(crate::whats_new::bundle()).await,
+            "keyboardShortcuts" => Ok(json!(include_str!("../../docs/keyboard.md"))),
             "acknowledgements" => Ok(json!(concat!(
                 include_str!("../../LICENSE"),
                 "\n\n",

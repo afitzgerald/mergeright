@@ -263,6 +263,25 @@ body.focus-mode:not(.mobile) { --toolbar-offset: 0px; --list-edge: 0px; }
 .sync-error-dialog h2 { margin: 0; font-size: 17px; }
 .sync-error-dialog form { text-align: center; }
 .sync-error-dialog p { overflow-wrap: anywhere; }
+.keyboard-shortcuts-dialog {
+  width: min(600px, calc(100vw - 32px)); max-height: calc(100vh - 48px);
+  padding: 0; border: 1px solid var(--line); border-radius: 14px;
+  background: var(--surface); color: var(--text);
+}
+.keyboard-shortcuts-dialog[open] { display: flex; flex-direction: column; }
+.keyboard-shortcuts-dialog::backdrop { background: #0006; }
+.keyboard-shortcuts-dialog > form {
+  display: flex; align-items: center; justify-content: space-between; flex: none;
+  padding: 12px 20px; border-bottom: 1px solid var(--line); background: var(--panel);
+}
+.keyboard-shortcuts-dialog > form h2 { margin: 0; font-size: 17px; }
+.keyboard-shortcuts-list { overflow: auto; padding: 0 20px 20px; }
+.keyboard-shortcuts-list h2 { font-size: 14px; margin: 20px 0 6px; }
+.keyboard-shortcuts-list .md-table { padding: 0; background: none; }
+.keyboard-shortcuts-list .md-table table { width: 100%; }
+.keyboard-shortcuts-list :is(th, td) { padding: 5px 8px; text-align: left; border-bottom: 1px solid var(--line); }
+.keyboard-shortcuts-list td:first-child { width: 30%; }
+.keyboard-shortcuts-list td:first-child code { white-space: nowrap; }
 .filter-notice { display: flex; align-items: baseline; gap: 8px; padding: 8px 12px; background: var(--panel); }
 .filter-notice span:first-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .filter-notice span:nth-child(2) { color: var(--muted); flex: none; }
