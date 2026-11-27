@@ -192,6 +192,8 @@ export function observeAttachments(root, engine, currentPullRequest) {
     if (!source && cache.get(key) === pending) cache.delete(key);
     if (!source || scope !== id || !root.contains(figure)) return;
     const caption = figure.querySelector("figcaption");
+    // Hide the fallback link now; waiting for the load event let it flash over the image.
+    caption.hidden = true;
     const video = kind === "video";
     const media = document.createElement(video ? "video" : "img");
     const preview = video ? videoPlayer(media, mobile) : media;
