@@ -10,7 +10,7 @@ on:
         description: Build target (both sends iOS and Mac to TestFlight)
         type: choice
         default: both
-        options: [both, macos, ios, zip, brew, windows-ubuntu]
+        options: [both, macos, ios, zip, windows-ubuntu]
       release:
         description: Publish the private GitHub release (main only)
         type: boolean
@@ -62,10 +62,10 @@ jobs:
       # limit. One identity imported here is found and reused. A missing secret fails loudly,
       # because carrying on would quietly go back to minting. See docs/signing.md.
       - name: Import the signing certificate
-        if: inputs.platform == 'both' || inputs.platform == 'ios' || inputs.platform == 'brew'
+        if: inputs.platform == 'both' || inputs.platform == 'ios'
         env:
-          DEV_CERT_P12: ${{ secrets[inputs.platform == 'brew' && 'DEVELOPER_ID_P12' || 'DEV_CERT_P12'] }}
-          DEV_CERT_PASSWORD: ${{ secrets[inputs.platform == 'brew' && 'DEVELOPER_ID_PASSWORD' || 'DEV_CERT_PASSWORD'] }}
+          DEV_CERT_P12: ${{ secrets.DEV_CERT_P12 }}
+          DEV_CERT_PASSWORD: ${{ secrets.DEV_CERT_PASSWORD }}
         run: |
           set -euo pipefail
           # A pipe, a paste or raw base64 output can each carry a stray return, and either
@@ -104,8 +104,6 @@ jobs:
             -authenticationKeyPath ${{ runner.temp }}/asc.p8
             -authenticationKeyID ${{ secrets.ASC_KEY_ID }}
             -authenticationKeyIssuerID ${{ secrets.ASC_ISSUER_ID }}
-          MAC_SIGN_IDENTITY: ${{ inputs.platform == 'brew' && vars.MAC_SIGN_IDENTITY || '' }}
-          ASC_KEY_PATH: ${{ inputs.platform == 'brew' && format('{0}/asc.p8', runner.temp) || '' }}
           ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
           ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
           PLATFORM: ${{ inputs.platform }}
