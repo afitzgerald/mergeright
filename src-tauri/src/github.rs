@@ -2777,14 +2777,24 @@ pub async fn action(
         "reviewChanges" => {
             let reviewed = required(&payload, "reviewed")?;
             let head = required(&payload, "head")?;
-            if reviewed != pr.last_reviewed_sha || head != pr.updated_sha {
+            if reviewed != pr.last_reviewed_sha || head != pr.updated_sha || pr.base_ref.is_empty() {
                 return Err(REVISION_CHANGED.into());
             }
-            let range = format!("{reviewed}...{head}");
-            let mut url = github.endpoint(&["repos", owner, repo, "compare", &range])?;
-            url.query_pairs_mut().append_pair("per_page", "1");
-            let result = github.rest(Method::GET, url, None).await?;
-            reviewed_files(&result, reviewed)
+            let compare = |from: &str, to: &str| {
+                let url = github.endpoint(&["repos", owner, repo, "compare", &format!("{from}...{to}")]);
+                async {
+                    let mut url = url?;
+                    // This pages the commits, and the first page carries the full file list GitHub returns.
+                    url.query_pairs_mut().append_pair("per_page", "1");
+                    github.rest(Method::GET, url, None).await
+                }
+            };
+            let (since, before, now) = tokio::join!(
+                compare(reviewed, head),
+                compare(&pr.base_ref, reviewed),
+                compare(&pr.base_ref, head),
+            );
+            reviewed_files(&since?, &before?, &now?, reviewed)
         }
         "commitFiles" => {
             let sha = required(&payload, "sha")?;
@@ -2798,18 +2808,51 @@ pub async fn action(
     }
 }
 
-fn reviewed_files(result: &Value, reviewed: &str) -> Result<Value, String> {
-    if result["merge_base_commit"]["sha"].as_str() != Some(reviewed) {
-        return Err("The reviewed commit is no longer an ancestor of this revision.".into());
-    }
-    let files = result["files"]
-        .as_array()
-        .ok_or("GitHub did not return the comparison files.")?;
-    // GitHub caps this list at 300 and does not indicate whether it was truncated.
-    if files.len() >= 300 {
+// GitHub caps a comparison's file list at 300 and does not indicate whether it was truncated.
+fn compared_files(result: &Value) -> Option<&Vec<Value>> {
+    result["files"].as_array().filter(|files| files.len() < 300)
+}
+
+/// What the pull request itself does to a file, ignoring where the hunks sit, so that
+/// changes merged in from the base branch do not make it look different.
+fn own_change(file: &Value) -> (&Value, &Value, String) {
+    let change = match file["patch"].as_str() {
+        Some(patch) => patch
+            .lines()
+            .filter(|line| line.starts_with(['+', '-']))
+            .collect::<Vec<_>>()
+            .join("\n"),
+        // Binary and oversized files carry no patch, so fall back to the blob.
+        None => text(&file["sha"]).to_owned(),
+    };
+    (&file["status"], &file["previous_filename"], change)
+}
+
+/// The files whose pull request diff differs between the reviewed commit (`before`) and the
+/// current head (`now`). `since` is the direct comparison between those two commits, which
+/// also carries everything merged in from the base branch.
+fn reviewed_files(since: &Value, before: &Value, now: &Value, reviewed: &str) -> Result<Value, String> {
+    let (Some(before), Some(now)) = (compared_files(before), compared_files(now)) else {
         return Err("The comparison reached GitHub’s 300-file limit.".into());
-    }
-    Ok(json!(files.iter().map(file).collect::<Vec<_>>()))
+    };
+    let name = |file: &Value| text(&file["filename"]).to_owned();
+    let before: HashMap<String, &Value> = before.iter().map(|file| (name(file), file)).collect();
+    let mut changed: HashSet<String> = now
+        .iter()
+        .filter(|file| before.get(&name(file)).is_none_or(|old| own_change(old) != own_change(file)))
+        .map(name)
+        .collect();
+    let current: HashSet<String> = now.iter().map(name).collect();
+    changed.extend(before.keys().filter(|path| !current.contains(*path)).cloned());
+    let touched = |file: &&Value| {
+        changed.contains(text(&file["filename"])) || changed.contains(text(&file["previous_filename"]))
+    };
+    let direct = compared_files(since)
+        .filter(|_| since["merge_base_commit"]["sha"].as_str() == Some(reviewed));
+    // After a rebase, or a merge too large to compare, show each changed file's whole pull
+    // request diff. A file the author has since reverted entirely is absent from that diff.
+    let files = direct.unwrap_or(now);
+    Ok(json!(files.iter().filter(touched).map(file).collect::<Vec<_>>()))
 }
 
 pub async fn base_changed_paths(
@@ -4159,17 +4202,44 @@ mod tests {
     }
 
     #[test]
-    fn reviewed_comparison_requires_complete_files_and_the_exact_ancestor() {
-        let mut result = json!({"merge_base_commit":{"sha":"reviewed"}, "files":[]});
-        assert_eq!(reviewed_files(&result, "reviewed").unwrap(), json!([]));
-        assert!(reviewed_files(&result, "old-history").is_err());
-        result["files"] = json!([{"filename":"two.rs","patch":"a patch"}]);
-        assert_eq!(
-            reviewed_files(&result, "reviewed").unwrap()[0]["patch"],
-            "a patch"
-        );
-        result["files"] = json!(vec![Value::Null; 300]);
-        assert!(reviewed_files(&result, "reviewed").is_err());
+    fn reviewed_comparison_keeps_only_files_whose_pull_request_diff_changed() {
+        let file = |name: &str, patch: &str| json!({"filename":name, "status":"modified", "patch":patch});
+        let paths = |value: Value| -> Vec<String> {
+            value.as_array().unwrap().iter().map(|file| text(&file["path"]).to_owned()).collect()
+        };
+        // The author edited mine.rs, left steady.rs alone, and reverted gone.rs.
+        // A merge of the base branch moved steady.rs's hunk and brought in base.rs.
+        let before = json!({"files":[
+            file("mine.rs", "@@ -1 +1 @@\n-a\n+b"),
+            file("steady.rs", "@@ -1 +1 @@ fn old()\n-a\n+b"),
+            file("gone.rs", "@@ -1 +1 @@\n-a\n+b"),
+        ]});
+        let now = json!({"files":[
+            file("mine.rs", "@@ -1 +1 @@\n-a\n+c"),
+            file("steady.rs", "@@ -9 +9 @@ fn new()\n context\n-a\n+b"),
+            file("added.rs", "@@ -0,0 +1 @@\n+a"),
+        ]});
+        let mut since = json!({"merge_base_commit":{"sha":"reviewed"}, "files":[
+            file("mine.rs", "since"), file("steady.rs", "since"), file("gone.rs", "since"),
+            file("added.rs", "since"), file("base.rs", "since"),
+        ]});
+        let result = reviewed_files(&since, &before, &now, "reviewed").unwrap();
+        assert_eq!(result[0]["patch"], "since");
+        assert_eq!(paths(result), ["mine.rs", "gone.rs", "added.rs"]);
+
+        // After a rebase the direct comparison is useless, so the pull request diff stands in.
+        let rebased = reviewed_files(&since, &before, &now, "old-history").unwrap();
+        assert_eq!(rebased[0]["patch"], "@@ -1 +1 @@\n-a\n+c");
+        assert_eq!(paths(rebased), ["mine.rs", "added.rs"]);
+        since["files"] = json!(vec![Value::Null; 300]);
+        assert_eq!(paths(reviewed_files(&since, &before, &now, "reviewed").unwrap()), ["mine.rs", "added.rs"]);
+
+        // Binary files compare by blob.
+        let blob = |sha: &str| json!({"files":[{"filename":"logo.png", "status":"modified", "sha":sha}]});
+        assert_eq!(reviewed_files(&since, &blob("one"), &blob("one"), "reviewed").unwrap(), json!([]));
+        assert_eq!(paths(reviewed_files(&since, &blob("one"), &blob("two"), "reviewed").unwrap()), ["logo.png"]);
+
+        assert!(reviewed_files(&since, &before, &json!({"files":vec![Value::Null; 300]}), "reviewed").is_err());
     }
 
     #[test]
