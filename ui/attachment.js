@@ -28,7 +28,7 @@ function videoPlayer(video, mobile) {
   return player;
 }
 
-function enableImageZoom(stage, image) {
+function enableImageZoom(dialog, stage, image, mobile) {
   let scale = 1;
   let x = 0;
   let y = 0;
@@ -52,6 +52,10 @@ function enableImageZoom(stage, image) {
     draw();
   };
   const toggle = () => zoom(scale > 1 ? 1 : 2.5);
+  const [zoomOut, fit, zoomIn] = dialog.querySelectorAll(".media-zoom button");
+  zoomOut.addEventListener("click", () => zoom(scale / 1.25));
+  fit.addEventListener("click", () => zoom(1));
+  zoomIn.addEventListener("click", () => zoom(scale * 1.25));
   stage.addEventListener("dblclick", () => {
     if (!touchInput) toggle();
   });
@@ -65,6 +69,21 @@ function enableImageZoom(stage, image) {
       zoom(scale * Math.exp(-event.deltaY * (event.deltaMode === 1 ? 0.08 : 0.005)));
     }
   }, { passive: false });
+  if (!mobile) {
+    let gestureScale;
+    stage.addEventListener("gesturestart", event => {
+      event.preventDefault();
+      gestureScale = scale;
+    });
+    stage.addEventListener("gesturechange", event => {
+      event.preventDefault();
+      if (gestureScale !== undefined && Number.isFinite(event.scale)) zoom(gestureScale * event.scale);
+    });
+    stage.addEventListener("gestureend", event => {
+      event.preventDefault();
+      gestureScale = undefined;
+    });
+  }
   stage.addEventListener("pointerdown", event => {
     touchInput = event.pointerType === "touch";
     pointers.set(event.pointerId, { x: event.clientX, y: event.clientY, moved: pointers.size > 0 });
@@ -99,7 +118,8 @@ function enableImageZoom(stage, image) {
     } else lastTap = at;
   });
   stage.addEventListener("lostpointercapture", event => pointers.delete(event.pointerId));
-  stage.addEventListener("keydown", event => {
+  dialog.addEventListener("keydown", event => {
+    if (event.defaultPrevented || event.isComposing) return;
     switch (event.key) {
       case "+": case "=": zoom(scale * 1.25); break;
       case "-": zoom(scale / 1.25); break;
@@ -140,19 +160,24 @@ export function observeAttachments(root, engine, currentPullRequest) {
 
   function openViewer(figure, media, trigger) {
     if (viewer?.open) return;
+    const video = media.tagName === "VIDEO";
     const dialog = document.createElement("dialog");
     dialog.className = "media-viewer";
     dialog.setAttribute("aria-label", figure.dataset.mediaLabel);
     dialog.innerHTML = `<header><strong></strong><a data-external>Open in Browser</a>
       <form method="dialog"><button class="secondary media-viewer-done" autofocus>Done</button></form></header>
-      <div class="media-stage"></div>`;
+      <div class="media-stage"></div>
+      ${video ? "" : `<div class="media-zoom" role="group" aria-label="Image zoom">
+        <button type="button" class="secondary" aria-label="Zoom out" title="Zoom out">−</button>
+        <button type="button" class="secondary" title="Fit image to viewer">Fit</button>
+        <button type="button" class="secondary" aria-label="Zoom in" title="Zoom in">+</button>
+      </div>`}`;
     const [heading, link] = dialog.querySelectorAll("header > strong, header > a");
     heading.textContent = figure.dataset.mediaLabel;
     link.href = figure.dataset.mediaUrl;
     const stage = dialog.querySelector(".media-stage");
     const enlarged = media.cloneNode();
     enlarged.removeAttribute("loading");
-    const video = media.tagName === "VIDEO";
     if (video) {
       media.pause();
       const time = media.currentTime;
@@ -160,7 +185,7 @@ export function observeAttachments(root, engine, currentPullRequest) {
     } else {
       stage.tabIndex = 0;
       stage.setAttribute("aria-label", "Image zoom. Use plus and minus to zoom, zero to reset, and arrows to pan.");
-      enableImageZoom(stage, enlarged);
+      enableImageZoom(dialog, stage, enlarged, mobile);
     }
     stage.append(video ? videoPlayer(enlarged, mobile) : enlarged);
     dialog.addEventListener("close", () => {
