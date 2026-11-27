@@ -237,6 +237,13 @@ fn app_menu(app: &AppHandle, selection: &[MenuItem<Wry>; 6]) -> tauri::Result<Me
         None::<&str>,
     )?;
     let help = SubmenuBuilder::with_id(app, HELP_SUBMENU_ID, "Help")
+        .item(&shortcut(
+            app,
+            "keyboardShortcuts",
+            "Keyboard Shortcuts",
+            "Cmd+Slash",
+        )?)
+        .separator()
         .item(&whats_new)
         .text("acknowledgements", "Acknowledgements")
         .build()?;
@@ -521,7 +528,7 @@ pub fn on_menu_event(app: &AppHandle, event: MenuEvent) {
         | "previousChange" | "nextChange" | "foldFile" | "bookmarkFile" | "previousFile"
         | "nextFile" | "approve" | "requestChanges" | "merge" | "openBrowser" | "stack"
         | "muteRepo" | "next" | "previous" | "compactSidebar" | "focusMode" | "diffLayout"
-        | "whatsNew" | "acknowledgements" => {
+        | "whatsNew" | "acknowledgements" | "keyboardShortcuts" => {
             raise_window(app);
             let _ = app.emit(COMMAND_EVENT, command);
         }
