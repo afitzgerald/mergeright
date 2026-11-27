@@ -1,4 +1,5 @@
 use std::{
+    borrow::Cow,
     collections::{HashMap, HashSet},
     sync::{LazyLock, Mutex},
     time::{Duration, Instant},
@@ -1340,6 +1341,8 @@ async fn load_inbox_rows(
         .await?;
     let mut result = Vec::with_capacity(candidates.len());
     for (node, requested, followed, team_only) in candidates {
+        let complete = github.complete_review_timing(node).await?;
+        let node = complete.as_ref();
         let matched_rule = rules.get(&branch_key(node)).and_then(Option::as_ref);
         let mut pr = map_pull_request(
             node,
@@ -1390,6 +1393,138 @@ fn has_more_nodes(connection: &Value, loaded: usize) -> bool {
     connection["totalCount"]
         .as_u64()
         .is_some_and(|total| total > loaded as u64)
+}
+
+impl GitHub<'_> {
+    async fn complete_review_timing<'a>(
+        &self,
+        pr: &'a Value,
+    ) -> Result<Cow<'a, Value>, ProviderFailure> {
+        let mut complete = Cow::Borrowed(pr);
+        let mut requests = &pr["reviewRequests"];
+        let mut response;
+        let mut visited = HashSet::new();
+        while requests["pageInfo"]["hasNextPage"] == true {
+            let cursor = review_page_cursor(requests, "endCursor", &mut visited)?;
+            response = self
+                .graphql_request(
+                    query!("reviewRequestsPage"),
+                    json!({"id":pr["id"], "cursor":cursor}),
+                )
+                .await?;
+            requests = &response["node"]["reviewRequests"];
+            let more = requests["nodes"]
+                .as_array()
+                .filter(|_| requests["pageInfo"]["hasNextPage"].is_boolean())
+                .ok_or_else(|| "GitHub returned an incomplete reviewer page.".to_owned())?;
+            complete.to_mut()["reviewRequests"]["nodes"]
+                .as_array_mut()
+                .ok_or_else(|| "GitHub did not return the current reviewers.".to_owned())?
+                .extend_from_slice(more);
+        }
+
+        let mut timing = &pr["reviewTiming"];
+        if timing["pageInfo"]["hasPreviousPage"] != true {
+            return Ok(complete);
+        }
+        let mut missing: HashSet<String> = nodes(&complete["reviewRequests"])
+            .iter()
+            .filter_map(|r| r["requestedReviewer"]["id"].as_str().map(str::to_owned))
+            .collect();
+        let mut older = Vec::new();
+        visited.clear();
+        while !missing.is_empty() {
+            // Pages arrive newest first. A ready event sets the same lower bound for every clock.
+            for event in nodes(timing).iter().rev() {
+                let ready = event["__typename"] == "ReadyForReviewEvent";
+                let needed = missing.remove(text(&event["requestedReviewer"]["id"]));
+                if (ready || needed) && !visited.is_empty() {
+                    older.push(event.clone());
+                }
+                if ready {
+                    missing.clear();
+                    break;
+                }
+            }
+            if missing.is_empty() || timing["pageInfo"]["hasPreviousPage"] != true {
+                break;
+            }
+            let cursor = review_page_cursor(timing, "startCursor", &mut visited)?;
+            response = self
+                .graphql_request(
+                    query!("reviewTimingPage"),
+                    json!({"id":pr["id"], "cursor":cursor}),
+                )
+                .await?;
+            timing = &response["node"]["reviewTiming"];
+            if !timing["nodes"].is_array() || !timing["pageInfo"]["hasPreviousPage"].is_boolean() {
+                return Err("GitHub returned an incomplete review timeline."
+                    .to_owned()
+                    .into());
+            }
+        }
+        if !older.is_empty() {
+            older.reverse();
+            older.extend_from_slice(nodes(&pr["reviewTiming"]));
+            complete.to_mut()["reviewTiming"]["nodes"] = Value::Array(older);
+        }
+        Ok(complete)
+    }
+}
+
+fn review_page_cursor<'a>(
+    page: &'a Value,
+    field: &str,
+    visited: &mut HashSet<String>,
+) -> Result<&'a str, ProviderFailure> {
+    page["pageInfo"][field]
+        .as_str()
+        .filter(|cursor| !cursor.is_empty() && visited.insert((*cursor).to_owned()))
+        .ok_or_else(|| "GitHub did not advance the review page.".to_owned().into())
+}
+
+// A re-request restarts that reviewer's clock. For several outstanding requests,
+// the oldest current request is the one that has waited longest.
+fn review_request_time(
+    node: &Value,
+    viewer: &str,
+    direct: bool,
+    via_team: bool,
+    teams: &HashMap<u64, HashSet<String>>,
+) -> i64 {
+    let events = nodes(&node["reviewTiming"]);
+    let ready = events
+        .iter()
+        .rev()
+        .find(|event| event["__typename"] == "ReadyForReviewEvent")
+        .map_or(0, |event| time(&event["createdAt"]));
+    let oldest = nodes(&node["reviewRequests"])
+        .iter()
+        .filter_map(|request| {
+            let reviewer = &request["requestedReviewer"];
+            if direct && !text(&reviewer["login"]).eq_ignore_ascii_case(viewer) {
+                return None;
+            }
+            if !direct
+                && via_team
+                && !reviewer["databaseId"]
+                    .as_u64()
+                    .is_some_and(|id| teams.contains_key(&id))
+            {
+                return None;
+            }
+            let id = reviewer["id"].as_str()?;
+            let date = events
+                .iter()
+                .rev()
+                .find(|event| event["requestedReviewer"]["id"].as_str() == Some(id))
+                .map_or_else(|| time(&node["createdAt"]), |event| time(&event["createdAt"]));
+            Some(date)
+        })
+        .min();
+    oldest
+        .unwrap_or_else(|| time(&node["createdAt"]))
+        .max(ready)
 }
 
 fn map_pull_request(
@@ -1547,7 +1682,13 @@ fn map_pull_request(
         updated,
         last_activity_at: Some(last_activity_at),
         created: time(&node["createdAt"]),
-        review_requested_at: time(&node["createdAt"]),
+        review_requested_at: review_request_time(
+            node,
+            viewer,
+            directly_requested,
+            via_request || owed_by_team,
+            team_members,
+        ),
         reviewer_count: count(&node["reviewRequests"]["totalCount"]),
         review_count: count(&node["reviews"]["totalCount"]),
         review_pending: current_viewer_state == Some("PENDING"),
@@ -1589,7 +1730,19 @@ fn map_pull_request(
         mergeable: node["mergeable"] == "MERGEABLE",
         state: text(&node["state"]).to_ascii_lowercase(),
         can_update: flag(&node["viewerCanUpdate"]),
-        last_reviewed_sha: text(&review["commit"]["oid"]).to_owned(),
+        last_reviewed_sha: if review["state"] == "PENDING" {
+            reviews
+                .iter()
+                .rev()
+                .find(|review| {
+                    review["state"] != "PENDING"
+                        && text(&review["author"]["login"]).eq_ignore_ascii_case(viewer)
+                })
+                .map_or("", |review| text(&review["commit"]["oid"]))
+        } else {
+            text(&review["commit"]["oid"])
+        }
+        .to_owned(),
         stale_reviewers,
         viewer_can_bypass: rules.and_then(|rules| rules.viewer_can_bypass),
         approvals_required: rules.map(|rules| rules.approvals > 0 || !rules.teams.is_empty()),
@@ -1670,7 +1823,7 @@ fn repository(pr: &PullRequest) -> Result<(&str, &str), String> {
 
 fn actor(node: &Value) -> Value {
     json!({ "id": node["id"], "login": node["login"].as_str().or_else(|| node["slug"].as_str()),
-        "name": node["name"], "avatarUrl": node["avatarUrl"].as_str().or_else(|| node["avatar_url"].as_str()),
+        "name": node["name"].as_str().or_else(|| node["teamName"].as_str()), "avatarUrl": node["avatarUrl"].as_str().or_else(|| node["avatar_url"].as_str()),
         "isTeam": node["slug"].is_string() })
 }
 
@@ -2566,6 +2719,18 @@ pub async fn action(
             use base64::Engine;
             Ok(json!({ "text": std::str::from_utf8(&bytes).ok(), "base64": base64::engine::general_purpose::STANDARD.encode(&bytes), "contentType": content_type }))
         }
+        "reviewChanges" => {
+            let reviewed = required(&payload, "reviewed")?;
+            let head = required(&payload, "head")?;
+            if reviewed != pr.last_reviewed_sha || head != pr.updated_sha {
+                return Err(REVISION_CHANGED.into());
+            }
+            let range = format!("{reviewed}...{head}");
+            let mut url = github.endpoint(&["repos", owner, repo, "compare", &range])?;
+            url.query_pairs_mut().append_pair("per_page", "1");
+            let result = github.rest(Method::GET, url, None).await?;
+            reviewed_files(&result, reviewed)
+        }
         "commitFiles" => {
             let sha = required(&payload, "sha")?;
             let commit = github.get(&["repos", owner, repo, "commits", sha]).await?;
@@ -2576,6 +2741,20 @@ pub async fn action(
         }
         _ => Err(format!("Unsupported GitHub action: {name}")),
     }
+}
+
+fn reviewed_files(result: &Value, reviewed: &str) -> Result<Value, String> {
+    if result["merge_base_commit"]["sha"].as_str() != Some(reviewed) {
+        return Err("The reviewed commit is no longer an ancestor of this revision.".into());
+    }
+    let files = result["files"]
+        .as_array()
+        .ok_or("GitHub did not return the comparison files.")?;
+    // GitHub caps this list at 300 and does not indicate whether it was truncated.
+    if files.len() >= 300 {
+        return Err("The comparison reached GitHub’s 300-file limit.".into());
+    }
+    Ok(json!(files.iter().map(file).collect::<Vec<_>>()))
 }
 
 pub async fn base_changed_paths(
@@ -3805,6 +3984,87 @@ mod tests {
                 .as_str(),
             "https://api.github.com/graphql"
         );
+    }
+
+    #[test]
+    fn review_clock_tracks_the_latest_request_for_each_current_reviewer() {
+        let mut node = json!({
+            "createdAt":"2025-01-01T00:00:00Z",
+            "reviewRequests":{"nodes":[
+                {"requestedReviewer":{"id":"a","login":"viewer"}},
+                {"requestedReviewer":{"id":"b","databaseId":7}}]},
+            "reviewTiming":{"nodes":[
+                {"requestedReviewer":{"id":"a"},"createdAt":"2025-01-02T00:00:00Z"},
+                {"requestedReviewer":{"id":"a"},"createdAt":"2025-01-08T00:00:00Z"},
+                {"requestedReviewer":{"id":"b"},"createdAt":"2025-01-09T00:00:00Z"}]}
+        });
+        let teams = HashMap::from([(7, HashSet::new())]);
+        let clock =
+            |node: &Value, direct, team| review_request_time(node, "viewer", direct, team, &teams);
+        let events = nodes(&node["reviewTiming"]);
+        assert_eq!(clock(&node, true, false), time(&events[1]["createdAt"]));
+        assert_eq!(clock(&node, false, true), time(&events[2]["createdAt"]));
+        assert_eq!(clock(&node, false, false), time(&events[1]["createdAt"]));
+        node["reviewTiming"]["nodes"] = json!([{
+            "__typename":"ReadyForReviewEvent","createdAt":"2025-01-10T00:00:00Z"
+        }]);
+        assert_eq!(
+            clock(&node, true, false),
+            time(&node["reviewTiming"]["nodes"][0]["createdAt"])
+        );
+        node["reviewTiming"] = Value::Null;
+        assert_eq!(clock(&node, true, false), time(&node["createdAt"]));
+    }
+
+    #[tokio::test]
+    #[ignore = "binds a local HTTP fixture server"]
+    async fn outstanding_review_clock_spans_reviewer_and_timeline_pages() {
+        let page = |connection: Value| (200, "", json!({"data":{"node":connection}}).to_string());
+        let (github, server) = replay(vec![
+            page(json!({"reviewRequests":{
+                "pageInfo":{"hasNextPage":false},
+                "nodes":[{"requestedReviewer":{"id":"a","login":"first"}}]
+            }})),
+            page(json!({"reviewTiming":{
+                "pageInfo":{"hasPreviousPage":true,"startCursor":"older"},
+                "nodes":[{"requestedReviewer":{"id":"b"},"createdAt":"2025-01-03T00:00:00Z"}]
+            }})),
+            page(json!({"reviewTiming":{
+                "pageInfo":{"hasPreviousPage":true,"startCursor":"unneeded"},
+                "nodes":[{"requestedReviewer":{"id":"a"},"createdAt":"2025-01-02T00:00:00Z"}]
+            }})),
+        ]);
+        let pr = json!({"id":"pr", "createdAt":"2025-01-01T00:00:00Z",
+            "reviewRequests":{"pageInfo":{"hasNextPage":true,"endCursor":"more-reviewers"},
+                "nodes":[{"requestedReviewer":{"id":"b","login":"second"}}]},
+            "reviewTiming":{"pageInfo":{"hasPreviousPage":true,"startCursor":"previous"},
+                "nodes":[{"requestedReviewer":{"id":"b"},"createdAt":"2025-01-09T00:00:00Z"}]}
+        });
+        let complete = github.complete_review_timing(&pr).await.unwrap();
+        let clock =
+            |viewer, direct| review_request_time(&complete, viewer, direct, false, &HashMap::new());
+        assert_eq!(clock("owner", false), time(&json!("2025-01-02T00:00:00Z")));
+        assert_eq!(clock("second", true), time(&json!("2025-01-09T00:00:00Z")));
+        let calls = server.join().unwrap();
+        let cursors: Vec<_> = calls
+            .iter()
+            .map(|(_, body)| text(&body["variables"]["cursor"]))
+            .collect();
+        assert_eq!(cursors, ["more-reviewers", "previous", "older"]);
+    }
+
+    #[test]
+    fn reviewed_comparison_requires_complete_files_and_the_exact_ancestor() {
+        let mut result = json!({"merge_base_commit":{"sha":"reviewed"}, "files":[]});
+        assert_eq!(reviewed_files(&result, "reviewed").unwrap(), json!([]));
+        assert!(reviewed_files(&result, "old-history").is_err());
+        result["files"] = json!([{"filename":"two.rs","patch":"a patch"}]);
+        assert_eq!(
+            reviewed_files(&result, "reviewed").unwrap()[0]["patch"],
+            "a patch"
+        );
+        result["files"] = json!(vec![Value::Null; 300]);
+        assert!(reviewed_files(&result, "reviewed").is_err());
     }
 
     #[test]

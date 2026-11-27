@@ -1,0 +1,17 @@
+query ReviewRequestsPage($id: ID!, $cursor: String!) {
+  node(id: $id) {
+    ... on PullRequest {
+      reviewRequests(first: 100, after: $cursor) {
+        pageInfo { hasNextPage endCursor }
+        totalCount
+        nodes {
+          requestedReviewer {
+            __typename
+            ... on User { id login avatarUrl name }
+            ... on Team { id databaseId slug }
+          }
+        }
+      }
+    }
+  }
+}

@@ -97,6 +97,14 @@ terms on one field exclude every listed value.
 The sidebar also has an organization scope menu. Use it to show one organization, or to hide
 one.
 
+## Re-reviewing a pull request
+
+A re-review opens Files at **Changes since my last review** when the head has changed.
+The comparison shows the net changes from your reviewed commit to the current head.
+Choose **Show full diff** to see the entire PR or add an inline comment. The commit picker
+lets you return to the comparison. If GitHub cannot provide a complete comparison, such
+as after a force-push that replaced the reviewed history, MergeRight explains why and opens the full diff.
+
 ## Merging pull requests
 
 Merging a native GitHub stack opens a confirmation with every open pull request from the base

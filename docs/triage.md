@@ -181,8 +181,13 @@ The first rule that matches wins. Tier index is the position in `TIERS`.
 approved or requested changes). Otherwise it means *anyone's* decisive review: no approval or
 change request on record, and the decision is not `approved` or `changes_requested`.
 
-**Ages.** Review age counts from `review_requested_at`. In live data that is the pull request's
-creation time, not the request time. Overdue age counts from the last activity: the latest of
+**Ages.** Review age counts from `review_requested_at`. GitHub's latest request for you starts your clock. For team
+requests, the oldest outstanding request to one of your teams starts it. For the author's PR,
+the oldest outstanding request starts it. Returning a draft to ready starts a new clock.
+MergeRight starts with the last 50 request and ready events. If an outstanding reviewer is missing,
+it reads older pages until it finds the request, reaches a ready event, or exhausts the history.
+If it finds no applicable request, it
+uses the last ready event or, if neither is available, PR creation. Overdue age counts from the last activity: the latest of
 `updatedAt`, the head commit date and the newest review. Both comparisons are strict (`>`).
 Tier 3 counts its own age from the push or from your review.
 

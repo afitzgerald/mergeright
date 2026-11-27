@@ -1567,3 +1567,168 @@ test("merge failures stay visible on both platforms and leave retry available", 
     assert.match(markup, /data-detail="mergeForm"/);
   }
 });
+
+for (const platform of ["desktop", "mobile"]) {
+  test(platform + " reopens a re-review on its two changed files and restores all twenty", async () => {
+    const files = Array.from({length:20}, (_, i) => ({path:`part-${i}.js`, patch:"@@ -1 +1 @@\n-old\n+new"}));
+    const requests = [];
+    const open = detailScreen(platform, "conversation", false, async (action, payload) => {
+      if (action === "write") {
+        requests.push(payload);
+        return files.slice(-2);
+      }
+      if (action === "detail") return {
+        pr:{id:"p", updatedSha:"new", lastReviewedSha:"old", rerequested:true},
+        files, preferences:{firstDetailTab:"conversation"},
+      };
+    });
+    const comparison = await open("p");
+    assert.deepEqual(requests, [{id:"p", kind:"reviewChanges", reviewed:"old", head:"new"}]);
+    assert.match(comparison, /data-detail="fullDiff"/);
+    assert.match(comparison, /part-18\.js/);
+    assert.match(comparison, /part-19\.js/);
+    assert.doesNotMatch(comparison, /part-0\.js/);
+    const full = await open.click("fullDiff");
+    assert.match(full, /part-0\.js/);
+    assert.doesNotMatch(full, /data-detail="fullDiff"/);
+    assert.equal(requests.length, 1);
+  });
+}
+
+test("an unavailable comparison opens the full diff and explains the fallback", async () => {
+  const open = detailScreen("desktop", "conversation", false, async action => {
+    if (action === "write") throw new Error("Reviewed commit is unavailable");
+    if (action === "detail") return {
+      pr:{id:"p", updatedSha:"new", lastReviewedSha:"old", rerequested:true},
+      files:[{path:"full.js"}], preferences:{firstDetailTab:"conversation"},
+    };
+  });
+  const html = await open("p");
+  assert.match(html, /Showing the full diff/);
+  assert.match(html, /full\.js/);
+  assert.doesNotMatch(html, /data-detail="fullDiff"/);
+});
+
+test("a late review comparison cannot replace a different PR", async () => {
+  let finish;
+  let started;
+  const waiting = new Promise(resolve => { started = resolve; });
+  const open = detailScreen("desktop", "files", false, async (action, {id}) => {
+    if (action === "write") {
+      started();
+      return new Promise(resolve => { finish = resolve; });
+    }
+    if (action === "detail") return {
+      pr:{id, updatedSha:"new", lastReviewedSha:id === "first" ? "old" : "new", rerequested:true},
+      files:[{path:`${id}.js`}], preferences:{firstDetailTab:"files"},
+    };
+  });
+  const first = open("first");
+  await waiting;
+  await open("second");
+  finish([{path:"stale.js"}]);
+  await first;
+  assert.match(open.html(), /second\.js/);
+  assert.doesNotMatch(open.html(), /stale\.js|data-detail="fullDiff"/);
+});
+
+test("editing a cached diff cancels the automatic comparison without losing the draft", async () => {
+  for (const editingBeforeDetail of [true, false]) {
+    const detail = {
+      pr:{id:"p", updatedSha:"new", lastReviewedSha:"old", rerequested:true},
+      files:[{path:"a.js", patch:"@@ -1 +1 @@\n-old\n+new"}],
+      preferences:{firstDetailTab:"files"},
+    };
+    const live = Promise.withResolvers();
+    const comparison = Promise.withResolvers();
+    let comparisons = 0;
+    const open = detailScreen("desktop", "files", false, async action => {
+      if (action === "cachedDetail") return detail;
+      if (action === "detail") return live.promise;
+      if (action === "write") { comparisons++; return comparison.promise; }
+    });
+    const opening = open("p");
+    await new Promise(resolve => setImmediate(resolve));
+    if (!editingBeforeDetail) {
+      live.resolve(detail);
+      await new Promise(resolve => setImmediate(resolve));
+    }
+    await open.click("inlineForm", "RIGHT:1");
+    await open.dispatch("input", {target:{
+      matches: selector => selector === "[data-write=line] textarea",
+      value:"Keep this draft", form:{querySelectorAll: () => []},
+    }});
+    live.resolve(detail);
+    comparison.resolve([]);
+    const html = await opening;
+    assert.match(html, /Keep this draft<\/textarea>/);
+    assert.doesNotMatch(html, /data-detail="fullDiff"/);
+    assert.equal(comparisons, editingBeforeDetail ? 0 : 1);
+  }
+});
+
+test("iPhone follows new heads in the active review comparison and respects Show full diff", async () => {
+  let head = "one";
+  const row = () => ({updatedSha:head, baseRef:"main"});
+  const requests = [];
+  const file = path => ({path, patch:"@@ -1 +1 @@\n-old\n+new"});
+  const open = detailScreen("mobile", "conversation", false, async (action, payload) => {
+    if (action === "detail") return {
+      pr:{id:"p", ...row(), rerequested:true, lastReviewedSha:"reviewed"},
+      files:["edited.js","other.js"].map(file),
+    };
+    if (action === "write") {
+      requests.push(payload.head);
+      if (payload.head === "rewritten") throw new Error("Comparison unavailable");
+      return [file("edited.js")];
+    }
+  });
+  await open("p", row());
+  await open.click("file", "edited.js");
+  head = "two";
+  assert.match(await open("p", row()), /data-detail="fullDiff"/);
+  assert.equal(open.phoneRoute().path, "edited.js");
+  assert.equal(open.phoneRoute().commit, "reviewed...two");
+  await open.click("fullDiff");
+  head = "three";
+  await open("p", row());
+  assert.equal(open.phoneRoute().commit, undefined);
+  assert.deepEqual(requests, ["one","two"]);
+  await open.click("backFiles");
+  await open.dispatch("change", {target:{dataset:{detailInput:"commit"}, value:"reviewed...three"}});
+  head = "rewritten";
+  assert.match(await open("p", row()), /Showing the full diff/);
+  assert.equal(open.phoneRoute().commit, undefined);
+  assert.deepEqual(requests, ["one","two","three","rewritten"]);
+});
+
+test("a second iPhone push keeps the original comparison while the first push loads", async () => {
+  let head = "one";
+  const pending = Promise.withResolvers();
+  const started = Promise.withResolvers();
+  const row = () => ({updatedSha:head, baseRef:"main"});
+  const file = path => ({path, patch:"@@ -1 +1 @@\n-a\n+b"});
+  const open = detailScreen("mobile", "files", false, async (action, {head:requestedHead}) => {
+    if (action === "cachedDetail" || action === "detail") return {
+      pr:{id:"p", ...row(), rerequested:true, lastReviewedSha:"old"}, files:[file("full.js")],
+    };
+    if (action === "write" && requestedHead === "two") {
+      started.resolve();
+      return pending.promise;
+    }
+    if (action === "write") return [file(requestedHead + ".js")];
+  });
+  await open("p", row());
+  head = "two";
+  const firstPush = open("p", row());
+  await started.promise;
+  assert.match(open.html(), /Loading changes since your last review/);
+  assert.doesNotMatch(open.html(), /full\.js/);
+  head = "three";
+  await open("p", row());
+  pending.resolve([file("two.js")]);
+  await firstPush;
+  assert.equal(open.phoneRoute().commit, "old...three");
+  assert.match(open.html(), /three\.js/);
+  assert.doesNotMatch(open.html(), /two\.js|full\.js/);
+});

@@ -2637,6 +2637,7 @@ impl Engine {
                 | "searchReviewers"
                 | "searchUsers"
                 | "basePaths"
+                | "reviewChanges"
                 | "commitFiles"
         );
         let can_move_inbox_selection = matches!(
