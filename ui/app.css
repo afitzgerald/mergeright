@@ -296,7 +296,7 @@ body.focus-mode:not(.mobile) { --toolbar-offset: 0px; --list-edge: 0px; }
 .row-top, .row-meta, .row-labels { display: flex; align-items: center; min-width: 0; gap: 5px; }
 .row-top { align-items: start; gap: 6px; }
 .row-top .inbox-avatar { margin-top: 1px; }
-.row-title { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; font-size: 13px; font-weight: 420; line-height: 16px; min-width: 0; flex: 1; text-wrap: pretty; }
+.row-title { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3; overflow: hidden; font-size: 13px; font-weight: 420; line-height: 16px; min-width: 0; flex: 1; text-wrap: pretty; }
 .draft .row-title { color: var(--muted); }
 .row-number, .row-meta { color: var(--muted); font-size: 11px; line-height: 12px; }
 .row-number { flex: none; margin-left: 4px; padding-top: 3px; font-variant-numeric: tabular-nums; }
