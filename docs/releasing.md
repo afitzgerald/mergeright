@@ -117,7 +117,7 @@ Run the release from your Mac. Install the Tauri CLI and the Windows cross-build
 toolchain once:
 
 ```sh
-brew install llvm lld cmake makensis
+brew install llvm lld cmake makensis osslsigncode
 cargo install tauri-cli --version '^2' --locked
 cargo install cargo-xwin --version '=0.24.1' --locked
 rustup target add x86_64-pc-windows-msvc aarch64-pc-windows-msvc
@@ -132,13 +132,32 @@ RELEASE=0 Scripts/release.sh windows-ubuntu   # Build and inspect without publis
 Scripts/release.sh windows-ubuntu             # Build and publish from clean origin/main
 ```
 
-The command cross-builds the unsigned Windows installers and builds and checks each
+The command cross-builds and signs the Windows installers and builds and checks each
 Debian package inside Ubuntu 24.04. All four installers use the version in the published Homebrew cask and build
 from its `mac-vX.Y.Z` commit. Publish the Mac release first. The separate
 `desktop-vX.Y.Z` release then points to the same commit. Rebuilding before the
 next Mac release keeps the same version. The command
 prints the output directory under `dist/`. Publishing uses your local GitHub CLI login
 and starts only after all four builds succeed.
+
+### Windows test signing
+
+Local releases look for the test identity and Tauri signing config in
+`~/.local/share/mergeright/windows-test-signing/`. Keep `key.pem`, `cert.pem`,
+`sign`, and `tauri.json` together outside the checkout. The signing config
+must point to the local signing helper. Windows builds fail if signing is
+unavailable.
+
+On GitHub, set the `WINDOWS_TEST_SIGNING` Actions secret to a JSON object
+with `pfx` (the base64-encoded, password-protected PKCS#12 containing the
+same certificate and private key) and `password`. The Windows runners use
+it to sign and verify both the installer and the installed executable.
+
+The Windows release assets include `MergeRight-Windows-Test.cer`. On each Windows test
+machine, open the certificate and select **Install Certificate**, then
+**Current User**. Choose **Place all certificates in the following store**
+and select **Trusted Root Certification Authorities**. The test identity
+is self-signed and trust must be configured on each test machine.
 
 **Manual GitHub fallback.** Select **Actions → Release → Run workflow → windows-ubuntu**
 to use native Windows and Ubuntu runners. Each runner installs its package and checks the

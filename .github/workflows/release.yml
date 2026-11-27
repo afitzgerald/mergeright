@@ -191,6 +191,32 @@ jobs:
           sudo apt-get install -y build-essential cmake file pkg-config libwebkit2gtk-4.1-dev \
             libxdo-dev libssl-dev libayatana-appindicator3-dev librsvg2-dev libsecret-1-dev
 
+      - name: Set up Windows test signing
+        if: runner.os == 'Windows'
+        shell: pwsh
+        env:
+          WINDOWS_SIGNING: ${{ secrets.WINDOWS_TEST_SIGNING }}
+        run: |
+          if (-not $env:WINDOWS_SIGNING) { throw 'Set the WINDOWS_TEST_SIGNING secret. See docs/releasing.md.' }
+          $signing = ConvertFrom-Json -InputObject $env:WINDOWS_SIGNING
+          $pfx = Join-Path $env:RUNNER_TEMP 'windows-test-signing.pfx'
+          try {
+            [IO.File]::WriteAllBytes($pfx, [Convert]::FromBase64String($signing.pfx))
+            $password = ConvertTo-SecureString $signing.password -AsPlainText -Force
+            $certificate = Import-PfxCertificate -FilePath $pfx -Password $password -CertStoreLocation Cert:\CurrentUser\My
+          } finally {
+            Remove-Item -LiteralPath $pfx -ErrorAction SilentlyContinue
+          }
+          $null = New-Item -ItemType Directory -Force dist
+          $publicCert = Export-Certificate -Cert $certificate -FilePath dist/MergeRight-Windows-Test.cer
+          $null = Import-Certificate -FilePath $publicCert.FullName -CertStoreLocation Cert:\LocalMachine\Root
+          $config = @{bundle = @{windows = @{signCommand = @{
+            cmd = 'pwsh.exe'
+            args = @('-NoProfile', '-NonInteractive', '-File', (Resolve-Path Scripts/sign-windows.ps1).Path, '%1')
+          }}}} | ConvertTo-Json -Compress -Depth 8
+          "MERGERIGHT_WINDOWS_SIGN_THUMBPRINT=$($certificate.Thumbprint)" >> $env:GITHUB_ENV
+          "MERGERIGHT_WINDOWS_SIGN_CONFIG=$config" >> $env:GITHUB_ENV
+
       - name: Build installer
         shell: bash
         run: |
@@ -214,9 +240,17 @@ jobs:
         shell: pwsh
         run: |
           $installer = Get-Item "dist/$env:ASSET"
+          function Assert-TestSignature($file) {
+            $signature = Get-AuthenticodeSignature -LiteralPath $file.FullName
+            if ($signature.Status -ne 'Valid' -or $signature.SignerCertificate.Thumbprint -ne $env:MERGERIGHT_WINDOWS_SIGN_THUMBPRINT) {
+              throw "Invalid test signature for $($file.Name): $($signature.StatusMessage)"
+            }
+          }
+          Assert-TestSignature $installer
           $result = Start-Process -FilePath $installer.FullName -ArgumentList '/S' -Wait -PassThru
           if ($result.ExitCode -ne 0) { throw "Installer exited with $($result.ExitCode)" }
           $app = Get-Item "$env:LOCALAPPDATA/MergeRight/mergeright.exe"
+          Assert-TestSignature $app
           if ($app.VersionInfo.ProductVersion -ne $env:PACKAGE_VERSION) {
             throw "Installed version $($app.VersionInfo.ProductVersion) differs from $env:PACKAGE_VERSION"
           }
@@ -227,6 +261,13 @@ jobs:
           path: dist/${{ env.ASSET }}
           if-no-files-found: error
           overwrite: true
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: matrix.target == 'x86_64-pc-windows-msvc'
+        with:
+          name: MergeRight-Windows-Test-certificate
+          path: dist/MergeRight-Windows-Test.cer
+          if-no-files-found: error
 
   desktop-publish:
     needs: [desktop-version, desktop-build]
