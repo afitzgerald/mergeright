@@ -64,3 +64,6 @@ desktop-webdriver = ["dep:tauri-plugin-wdio-webdriver"]
 
 [dev-dependencies]
 tokio = { version = "1", features = ["test-util"] }
+
+[profile.dev.package."*"]
+debug = "line-tables-only"
