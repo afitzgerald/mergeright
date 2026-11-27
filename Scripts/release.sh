@@ -3,7 +3,7 @@
 # What's New, and the GitHub release `build-<N>` cut once the builds are done.
 # .github/workflows/release.yml runs this, and so does a laptop.
 #
-#   Scripts/release.sh [both|macos|ios|zip|brew|desktop|windows-ubuntu|windows|ubuntu|android]
+#   Scripts/release.sh [both|macos|ios|zip|desktop|windows-ubuntu|windows|ubuntu|android]
 #
 # both   ios and macos, under one build number. This is the normal release.
 # ios    archives and uploads the iPhone app to TestFlight.
@@ -20,7 +20,6 @@
 #        TestFlight builds are exported into a folder instead of uploaded.
 # windows-ubuntu builds four installers on a Mac and publishes them together.
 # windows, ubuntu and android each build and publish one kind, at the Homebrew version.
-# brew   publishes a Developer ID signed, notarized Apple Silicon app to the private tap.
 #
 # ios, macos and both need DEVELOPMENT_TEAM (your Apple team ID). On a Mac it defaults to the
 # team of the Apple Development certificate in the login keychain. XC_AUTH carries an App Store
@@ -34,7 +33,7 @@ output_root="$tools_dir/../dist"
 cd "${2:-$tools_dir/..}"
 
 platform=${1:-both}
-case $platform in both|macos|ios|zip|brew|desktop|windows-ubuntu|windows|ubuntu|android) ;; *) echo "usage: $0 [both|macos|ios|zip|brew|desktop|windows-ubuntu|windows|ubuntu|android]" >&2; exit 2 ;; esac
+case $platform in both|macos|ios|zip|desktop|windows-ubuntu|windows|ubuntu|android) ;; *) echo "usage: $0 [both|macos|ios|zip|desktop|windows-ubuntu|windows|ubuntu|android]" >&2; exit 2 ;; esac
 # Builds that follow the Homebrew version from its mac-vX.Y.Z commit, and the installers each builds.
 case $platform in
     windows-ubuntu) follows_mac=true; installers=both ;;
@@ -63,7 +62,7 @@ if [[ -z ${GITHUB_ACTIONS:-} && $RELEASE = 1 ]]; then
         exit 1
     fi
 fi
-if [[ $platform = brew || $platform = desktop ]]; then
+if [[ $platform = desktop ]]; then
     : "${MAC_SIGN_IDENTITY:?set MAC_SIGN_IDENTITY to your Developer ID Application identity}"
     if [ "$(uname -m)" != arm64 ]; then
         echo "The Homebrew cask requires an Apple Silicon build." >&2
@@ -145,7 +144,7 @@ print(f"{major}.{minor}.{patch + 1} {previous}")')
 tag="build-$XC_BUILD"
 title="MergeRight $mac_version (build $XC_BUILD)"
 echo "Building $title"
-if [[ $platform = brew || $platform = desktop ]]; then
+if [[ $platform = desktop ]]; then
     tag="mac-v$mac_version"
     if [ "$platform" = desktop ]; then
         mkdir -p "$output_root"
@@ -187,7 +186,7 @@ mac_app() {
 
 assets=()
 
-if [[ $platform = zip || $platform = brew || $platform = desktop ]]; then
+if [[ $platform = zip || $platform = desktop ]]; then
     app=$(mac_app)
     identity=${MAC_SIGN_IDENTITY:--}
     if [ "$identity" = - ]; then
@@ -198,7 +197,7 @@ if [[ $platform = zip || $platform = brew || $platform = desktop ]]; then
     fi
     codesign --verify --deep --strict "$app"
     ditto -c -k --keepParent "$app" "$dir/MergeRight-$XC_BUILD.zip"
-    if [[ $platform = brew || $platform = desktop ]]; then
+    if [[ $platform = desktop ]]; then
         codesign --verify --strict -R='anchor apple generic and certificate leaf[field.1.2.840.113635.100.6.1.13] exists' "$app"
         executable=$(/usr/libexec/PlistBuddy -c "Print :CFBundleExecutable" "$app/Contents/Info.plist")
         lipo -verify_arch arm64 "$app/Contents/MacOS/$executable"
@@ -278,7 +277,7 @@ fi
 if [ "$RELEASE" = 1 ]; then
     gh release create "$tag" --repo "$GITHUB_REPOSITORY" --target "$(git rev-parse HEAD)" \
         --title "$title" --notes-file "$dir/notes.md" ${assets[@]+"${assets[@]}"}
-    if [[ $platform = brew || $platform = desktop ]]; then
+    if [[ $platform = desktop ]]; then
         "$tools_dir/publish-cask.sh" "$mac_version"
     fi
     if [ "$platform" = desktop ]; then

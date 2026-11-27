@@ -29,7 +29,7 @@ version's `mac-v` tag. What's New shows them, then one section for each older ve
 
 ## What a release does
 
-`Scripts/release.sh [both|macos|ios|zip|brew|windows-ubuntu|windows|ubuntu|android]` runs from the repository root. The manual Release workflow uses the same
+`Scripts/release.sh [both|macos|ios|zip|desktop|windows-ubuntu|windows|ubuntu|android]` runs from the repository root. The manual Release workflow uses the same
 installer names, versions, and publishing commands.
 
 1. **Checks the tree.** On a laptop it must be a clean `origin/main`.
@@ -92,22 +92,13 @@ set, and ad hoc otherwise. The script does not notarize it. See [signing.md](sig
 
 ## Publish to the private Homebrew tap
 
-On your Mac, set `MAC_SIGN_IDENTITY`, configure the `mergeright-notary` keychain profile
-as described in [signing.md](signing.md), and run `Scripts/release.sh brew` on a clean
-`origin/main`. Set `RELEASE=0` to exercise signing and notarization without publishing.
+`./desktop publish` publishes the Homebrew build with the rest. It needs `MAC_SIGN_IDENTITY`
+(the wrapper finds the only Developer ID Application identity in your keychain) and the
+`mergeright-notary` keychain profile described in [signing.md](signing.md).
 
-For the optional manual Actions build, select **brew** on `main` and leave **release**
-checked. Use an Apple Silicon runner with the macOS 27 SDK and these repository settings:
-
-| Setting | Value |
-| --- | --- |
-| Variable `MAC_SIGN_IDENTITY` | Full Developer ID Application identity from `security find-identity -v -p codesigning` |
-| Secrets `DEVELOPER_ID_P12`, `DEVELOPER_ID_PASSWORD` | Base64-encoded Developer ID Application certificate and private key exported as PKCS#12, and its password |
-| Secrets `ASC_KEY_P8`, `ASC_KEY_ID`, `ASC_ISSUER_ID` | Base64-encoded App Store Connect team API key and its key and issuer IDs for notarization |
-
-Each Homebrew release increments the patch component of the higher of the configured app
-version and the highest published `mac-vX.Y.Z` tag. The app, ZIP, cask, and GitHub release
-use that version. The numeric build number still identifies the bundled What's New notes.
+Each release increments the patch component of the higher of the configured app version and
+the highest published `mac-vX.Y.Z` tag. Every package, the cask, and the GitHub releases use
+that version. The numeric build number still identifies the bundled What's New notes.
 
 The script staples and validates the app before creating the final ZIP. It publishes that
 ZIP to the private GitHub release, then writes `Casks/mergeright.rb` on `main` using the
@@ -117,8 +108,8 @@ to update that file on `main`.
 
 If the release succeeded but the cask write failed, run `Scripts/publish-cask.sh X.Y.Z` from
 this checkout with an authorized GitHub CLI login. Use the version from tag `mac-vX.Y.Z`. The
-command can be retried. TestFlight and direct-download releases leave the cask at its last
-Homebrew build.
+command can be retried. TestFlight-only and direct-download releases leave the cask at its last
+build.
 
 ## Publish the Windows and Ubuntu installers
 
