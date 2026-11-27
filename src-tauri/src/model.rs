@@ -12,6 +12,23 @@ pub struct Account {
     pub enabled: bool,
 }
 
+#[derive(Clone, Copy, Debug, Deserialize, Serialize)]
+pub struct SavedFilter<T = String> {
+    pub id: T,
+    pub name: T,
+    pub query: T,
+}
+
+impl SavedFilter {
+    pub fn as_ref(&self) -> SavedFilter<&str> {
+        SavedFilter {
+            id: &self.id,
+            name: &self.name,
+            query: &self.query,
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(default)]
 pub struct InboxOmissions {

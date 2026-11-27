@@ -63,10 +63,15 @@ bring the native ones back.
 
 ## Search
 
-The search field takes plain words or a small query syntax. The sidebar has four saved
-filters. Each one is a stored query term. Click one to add its term to the field, and click
-again to remove it. So filters stack, and you can see and edit what they did. You cannot
-create your own saved filters.
+The search field takes plain words or a small query syntax. Select a saved filter to add
+its terms to the search field, and select it again to remove them. Filters stack, and
+their terms are visible and editable in the search field. Filters with overlapping terms
+share those terms in the search field.
+
+To save a search for reuse, open **Manage filters** in the desktop sidebar or tap the
+bookmark button beside search on mobile. Choose **New filter**, name it, and check the
+query (it starts with your current search). Custom filters are saved on the device. Use
+**Edit** in the same list to update or delete a custom filter.
 
 | Saved filter | Term |
 |---|---|
@@ -82,6 +87,8 @@ create your own saved filters.
 | `repo:acme/*` | repository. `*` is allowed only as the last part, after `owner/`. `repo:name` also matches the repository name alone |
 | `org:acme` | repository owner |
 | `author:priya` | author login |
+| `base:main` or `target:main` | target (base) branch, exact name |
+| `base:release/*` | target branches starting with `release/`; a trailing `*` matches the rest |
 | `label:bug` | a label, exact name |
 | `is:draft` `is:approved` `is:failing` `is:blocked` `is:mine` `is:stale` `is:conflicted` | state |
 | `-is:draft` | any term negated with `-` |

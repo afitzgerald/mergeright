@@ -1,4 +1,4 @@
-use crate::model::{Account, Mergeability, Preferences, PullRequest};
+use crate::model::{Account, Mergeability, Preferences, PullRequest, SavedFilter};
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, HashMap, HashSet};
 
@@ -21,11 +21,27 @@ pub const TIERS: [&str; 10] = [
     "Awaiting review",
     "Everything else",
 ];
-pub const FILTERS: [(&str, &str, &str); 4] = [
-    ("builtin.failing", "Failing CI", "is:failing"),
-    ("builtin.ready", "Approved & ready", "is:approved"),
-    ("builtin.stale", "Stale > 3 days", "is:stale"),
-    ("builtin.blocked", "Blocked on me", "is:blocked"),
+pub const BUILTIN_FILTERS: [SavedFilter<&str>; 4] = [
+    SavedFilter {
+        id: "builtin.failing",
+        name: "Failing CI",
+        query: "is:failing",
+    },
+    SavedFilter {
+        id: "builtin.ready",
+        name: "Approved & ready",
+        query: "is:approved",
+    },
+    SavedFilter {
+        id: "builtin.stale",
+        name: "Stale > 3 days",
+        query: "is:stale",
+    },
+    SavedFilter {
+        id: "builtin.blocked",
+        name: "Blocked on me",
+        query: "is:blocked",
+    },
 ];
 
 #[derive(Clone)]
@@ -903,25 +919,56 @@ fn hours(seconds: i64) -> String {
     format!("{hours}")
 }
 
-fn tokens(query: &str) -> Vec<String> {
+fn tokens(query: &str) -> Vec<&str> {
     let mut words = Vec::new();
-    let mut word = String::new();
+    let mut start = 0;
     let mut quoted = false;
-    for character in query.chars() {
+    for (index, character) in query.char_indices() {
         if character == '"' {
             quoted = !quoted;
         } else if character.is_whitespace() && !quoted {
-            if !word.is_empty() {
-                words.push(std::mem::take(&mut word));
+            if start != index {
+                words.push(&query[start..index]);
             }
-        } else {
-            word.push(character);
+            start = index + character.len_utf8();
         }
     }
-    if !word.is_empty() {
-        words.push(word);
+    if start != query.len() {
+        words.push(&query[start..]);
     }
     words
+}
+
+#[derive(PartialEq)]
+struct QueryTerm {
+    field: String,
+    value: String,
+    negated: bool,
+}
+
+impl QueryTerm {
+    fn parse(token: &str) -> Option<Self> {
+        let word = token.replace('"', "").to_lowercase();
+        let negated = word.starts_with('-') && word.len() > 1;
+        let word = if negated { &word[1..] } else { &word };
+        let (field, value) = word
+            .split_once(':')
+            .filter(|(field, _)| !field.is_empty())
+            .unwrap_or(("", word));
+        (!value.is_empty()).then(|| Self {
+            field: if field == "target" { "base" } else { field }.into(),
+            value: value.into(),
+            negated,
+        })
+    }
+}
+
+fn terms(query: &str) -> impl Iterator<Item = QueryTerm> + '_ {
+    tokens(query).into_iter().filter_map(QueryTerm::parse)
+}
+
+fn quotes_balanced(query: &str) -> bool {
+    query.bytes().filter(|byte| *byte == b'"').count() % 2 == 0
 }
 
 pub struct Query {
@@ -937,18 +984,12 @@ struct QueryGroup {
 impl Query {
     pub fn new(query: &str) -> Self {
         let mut groups: Vec<QueryGroup> = Vec::new();
-        for word in tokens(query) {
-            let negated = word.starts_with('-') && word.len() > 1;
-            let word = if negated { &word[1..] } else { &word };
-            let (field, value) = word
-                .split_once(':')
-                .filter(|(field, _)| !field.is_empty())
-                .unwrap_or(("", word));
-            if value.is_empty() {
-                continue;
-            }
-            let field = field.to_lowercase();
-            let value = value.to_lowercase();
+        for QueryTerm {
+            field,
+            value,
+            negated,
+        } in terms(query)
+        {
             if !field.is_empty() && field != "is" {
                 if let Some(group) = groups
                     .iter_mut()
@@ -967,6 +1008,16 @@ impl Query {
         Self { groups }
     }
 
+    pub fn contains_filter(&self, filter: &str) -> bool {
+        terms(filter).all(|term| {
+            self.groups.iter().any(|group| {
+                group.field == term.field
+                    && group.negated == term.negated
+                    && group.values.contains(&term.value)
+            })
+        })
+    }
+
     pub fn admits(&self, row: &Rank<'_>, now: i64) -> bool {
         let pr = row.pr;
         let matches = |field: &str, value: &str| match field {
@@ -980,6 +1031,13 @@ impl Query {
             }
             "org" => pr.owner.to_lowercase() == value,
             "author" => pr.author.to_lowercase() == value,
+            "base" => {
+                let branch = pr.base_ref.to_lowercase();
+                match value.strip_suffix('*').filter(|prefix| !prefix.is_empty()) {
+                    Some(prefix) => branch.starts_with(prefix),
+                    None => branch == value,
+                }
+            }
             "label" => pr
                 .labels
                 .iter()
@@ -1046,17 +1104,41 @@ pub fn owner_options<'a>(rows: &[Rank<'a>], scope: &'a str) -> Vec<&'a str> {
     owners.into_values().collect()
 }
 
-pub fn toggle_filter(query: &str, id: &str) -> String {
-    let Some((_, _, term)) = FILTERS.iter().find(|(key, _, _)| *key == id) else {
-        return query.to_owned();
-    };
-    let mut words = query.split_whitespace().collect::<Vec<_>>();
-    if words.contains(term) {
-        words.retain(|word| word != term);
-    } else {
-        words.push(term);
+pub fn validate_filter_query(query: &str) -> Result<(), String> {
+    if !quotes_balanced(query) {
+        return Err("Close the quoted phrase before saving.".into());
     }
-    words.join(" ")
+    if terms(query).next().is_none() {
+        return Err("Enter a search query.".into());
+    }
+    Ok(())
+}
+
+pub fn toggle_filter(query: &str, filter: &str) -> String {
+    let filter_terms: Vec<_> = terms(filter).collect();
+    let mut words = tokens(query);
+    if Query::new(query).contains_filter(filter) {
+        words
+            .retain(|word| QueryTerm::parse(word).is_none_or(|term| !filter_terms.contains(&term)));
+        return words.join(" ");
+    }
+    let mut existing: Vec<_> = terms(query).collect();
+    let mut next = if quotes_balanced(query) {
+        query.trim_end().to_owned()
+    } else {
+        // Live search accepts an unfinished phrase. End it before appending new terms.
+        format!("{query}\"")
+    };
+    for word in tokens(filter) {
+        if let Some(term) = QueryTerm::parse(word).filter(|term| !existing.contains(term)) {
+            if !next.is_empty() {
+                next.push(' ');
+            }
+            next.push_str(word);
+            existing.push(term);
+        }
+    }
+    next
 }
 
 pub fn sections<'a>(rows: impl Iterator<Item = &'a Rank<'a>>) -> Value {
@@ -1601,6 +1683,8 @@ mod tests {
                 owner: "Acme".into(),
                 repo: "Acme/Widgets".into(),
                 author: "Ada".into(),
+                base_ref: "release/2026".into(),
+                head_ref: "feature/login".into(),
                 labels: vec![Label {
                     name: "Néeds review".into(),
                     ..Label::default()
@@ -1627,6 +1711,8 @@ mod tests {
         for token in [
             "REPO:widgets",
             "repo:ACME/* org:acme",
+            "base:RELEASE/2026",
+            "base:main target:release/* -base:release/2025",
             r#"AuThOr:aDa label:"néeds review""#,
             r#""fix login"#,
             r#"path\key"#,
@@ -1640,6 +1726,9 @@ mod tests {
         }
         for token in [
             "repo:ac*/wid*",
+            "base:feature/login",
+            "base:release",
+            "-target:release/*",
             "author:@Ada",
             "author:a*",
             "label:néeds*",
@@ -1671,10 +1760,10 @@ mod tests {
             row("c", "Other", "Fix login"),
         ];
         let rows = rank(&prs, &Preferences::default(), &[], now());
-        let query = toggle_filter(r#""Fix login""#, "builtin.blocked");
-        let two_filters = toggle_filter(&query, "builtin.ready");
-        assert_eq!(toggle_filter(&two_filters, "builtin.ready"), query);
-        assert_eq!(toggle_filter(&query, "builtin.blocked"), r#""Fix login""#);
+        let query = toggle_filter(r#""Fix login""#, "is:blocked");
+        let two_filters = toggle_filter(&query, "is:approved");
+        assert_eq!(toggle_filter(&two_filters, "is:approved"), query);
+        assert_eq!(toggle_filter(&query, "is:blocked"), r#""Fix login""#);
         let query = Query::new(&query);
         let visible_ids = |scope| {
             rows.iter()
@@ -1691,6 +1780,24 @@ mod tests {
         assert_eq!(visible_ids("hide:acme"), ["c"]);
         assert_eq!(owner_options(&rows, "only:ACME"), ["ACME", "Other"]);
         assert_eq!(owner_options(&rows, "hide:Gone"), ["Acme", "Gone", "Other"]);
+    }
+
+    #[test]
+    fn toggling_a_saved_query_preserves_quoted_phrases_and_reuses_existing_terms() {
+        let filter = r#"base:main label:"needs review" is:failing"#;
+        let query = r#"TARGET:main "mentions  is:failing""#;
+        let added = toggle_filter(query, filter);
+        assert_eq!(
+            added,
+            r#"TARGET:main "mentions  is:failing" label:"needs review" is:failing"#
+        );
+        assert!(!Query::new(query).contains_filter(filter));
+        assert!(Query::new(&added).contains_filter(filter));
+        assert_eq!(toggle_filter(&added, filter), r#""mentions  is:failing""#);
+        assert_eq!(
+            toggle_filter(r#""unfinished phrase"#, "base:main"),
+            r#""unfinished phrase" base:main"#
+        );
     }
 
     #[test]

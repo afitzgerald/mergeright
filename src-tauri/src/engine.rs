@@ -1,4 +1,4 @@
-use crate::model::{now, Account, Label, MergeOutcome, Preferences, PullRequest};
+use crate::model::{now, Account, Label, MergeOutcome, Preferences, PullRequest, SavedFilter};
 use crate::{
     attachment, demo, file_preview, github, linear, platform, rebuilt_patch,
     storage::{self, MergeAttempt, ReviewMark, Storage, Stored},
@@ -23,6 +23,20 @@ const HOLD: Duration = Duration::from_secs(5);
 const SEARCH_INDEX_GRACE: i64 = 120;
 const COMMIT_FILES_CAP: usize = 40;
 const CHECK_WATCH_INTERVAL: Duration = Duration::from_secs(15);
+
+fn saved_filters(stored: &Stored) -> impl Iterator<Item = SavedFilter<&str>> + '_ {
+    triage::BUILTIN_FILTERS
+        .into_iter()
+        .chain(stored.saved_filters.iter().map(SavedFilter::as_ref))
+}
+
+fn filter_index(stored: &Stored, id: &str) -> Result<usize, String> {
+    stored
+        .saved_filters
+        .iter()
+        .position(|filter| filter.id == id)
+        .ok_or_else(|| "That filter is not a custom saved filter.".into())
+}
 
 #[derive(Clone)]
 pub struct Engine(Arc<Core>);
@@ -995,10 +1009,25 @@ impl Engine {
                 state.open_pr = None;
                 Ok(json!(true))
             }
-            "toggleFilter" => Ok(json!(triage::toggle_filter(
-                payload["query"].as_str().unwrap_or_default(),
-                field(&payload, "id")?
-            ))),
+            "toggleFilter" => {
+                let id = field(&payload, "id")?;
+                let query = payload["query"].as_str().unwrap_or_default();
+                let state = self.0.state.lock().await;
+                let next = saved_filters(&state.stored)
+                    .find(|filter| filter.id == id)
+                    .map(|filter| triage::toggle_filter(query, filter.query));
+                Ok(json!(next.as_deref().unwrap_or(query)))
+            }
+            "saveFilter" => self.save_filter(&payload).await,
+            "deleteFilter" => {
+                let id = field(&payload, "id")?;
+                let mut state = self.0.state.lock().await;
+                let mut candidate = state.stored.clone();
+                let index = filter_index(&candidate, id)?;
+                candidate.saved_filters.remove(index);
+                self.commit(&mut state, candidate)?;
+                Ok(json!(true))
+            }
             "copyText" => {
                 let app = self.0.app.as_ref().ok_or("Clipboard is unavailable.")?;
                 platform::copy_text(app, field(&payload, "text")?)?;
@@ -1340,7 +1369,11 @@ impl Engine {
                 "conversationZoom":state.stored.preferences.conversation_zoom,
                 "ticketZoom":state.stored.preferences.ticket_zoom
             },
-            "filters":triage::FILTERS.iter().map(|(id,name,term)| json!({"id":id,"name":name,"active":query.split_whitespace().any(|word| word == *term)})).collect::<Vec<_>>(),
+            "filters":saved_filters(&state.stored).map(|filter| json!({
+                "id":filter.id,"name":filter.name,"query":filter.query,
+                "editable":!filter.id.starts_with("builtin."),
+                "active":query_match.contains_filter(filter.query)
+            })).collect::<Vec<_>>(),
             "tray":tray,
             "toast":state.toast.as_ref().filter(|toast| toast.expires > tokio::time::Instant::now()).map(|toast|
                 json!({"id":toast.id,"text":toast.text,"action":toast.undo.as_ref().map(|_| "Undo")})),
@@ -1349,6 +1382,31 @@ impl Engine {
             state.select(next_selection);
         }
         result
+    }
+
+    async fn save_filter(&self, payload: &Value) -> Result<Value, String> {
+        let name = field(payload, "name")?.trim();
+        let query = field(payload, "query")?.trim();
+        if name.is_empty() {
+            return Err("Enter a filter name.".into());
+        }
+        triage::validate_filter_query(query)?;
+        let mut state = self.0.state.lock().await;
+        let mut candidate = state.stored.clone();
+        let id = payload["id"].as_str();
+        let filter = SavedFilter {
+            id: id.map_or_else(|| uuid::Uuid::new_v4().to_string(), str::to_owned),
+            name: name.into(),
+            query: query.into(),
+        };
+        if let Some(id) = id {
+            let index = filter_index(&candidate, id)?;
+            candidate.saved_filters[index] = filter;
+        } else {
+            candidate.saved_filters.push(filter);
+        }
+        self.commit(&mut state, candidate)?;
+        Ok(json!(true))
     }
 
     async fn settings(&self) -> Value {
@@ -5627,6 +5685,58 @@ mod tests {
             );
             assert_eq!(snapshot["syncedAt"], updated["syncedAt"]);
         }
+    }
+
+    #[tokio::test]
+    async fn custom_filters_survive_relaunch_and_can_be_applied_edited_and_deleted() {
+        let fixture = OfflineFixture::new();
+        let engine = &fixture.engine;
+        let before = invoke(engine, "snapshot", json!({})).await;
+        let builtins = before["filters"].as_array().unwrap();
+        assert_eq!(builtins.len(), triage::BUILTIN_FILTERS.len());
+        assert!(builtins.iter().all(|filter| filter["editable"] == false));
+
+        for query in ["base:", "\"unfinished"] {
+            assert!(engine
+                .dispatch("saveFilter", json!({"name":"Main","query":query}))
+                .await
+                .is_err());
+        }
+        invoke(
+            engine,
+            "saveFilter",
+            json!({"name":"Main branch","query":"base:main -is:draft"}),
+        )
+        .await;
+        let reopened = Engine::new(None, &fixture.root, false);
+        let snapshot = invoke(&reopened, "snapshot", json!({})).await;
+        let filter = snapshot["filters"].as_array().unwrap().last().unwrap();
+        let id = &filter["id"];
+        assert_eq!(filter["name"], "Main branch");
+        assert_eq!(filter["editable"], true);
+        let query = invoke(&reopened, "toggleFilter", json!({"id":id})).await;
+        assert_eq!(query, "base:main -is:draft");
+        let snapshot = invoke(&reopened, "snapshot", json!({"query":query,"phone":true})).await;
+        assert_eq!(
+            snapshot["filters"].as_array().unwrap().last().unwrap()["active"],
+            true
+        );
+
+        invoke(
+            &reopened,
+            "saveFilter",
+            json!({"id":id,"name":"Release branches","query":"base:release/*"}),
+        )
+        .await;
+        let stored = reopened.0.storage.load().unwrap();
+        assert_eq!(stored.saved_filters[0].id, id.as_str().unwrap());
+        assert_eq!(stored.saved_filters[0].query, "base:release/*");
+        invoke(&reopened, "deleteFilter", json!({"id":id})).await;
+        assert!(reopened.0.storage.load().unwrap().saved_filters.is_empty());
+        assert_eq!(
+            invoke(&reopened, "snapshot", json!({})).await["filters"],
+            before["filters"]
+        );
     }
 
     #[tokio::test]

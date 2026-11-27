@@ -24,8 +24,10 @@
     <div class="toolbar-center">
       <label class="search toolbar-search" data-tauri-drag-region="false">
         <span id="search-icon" aria-hidden="true"></span>
-        <input type="search" id="search" placeholder="Search pull requests" aria-label="Search pull requests" autocomplete="off" spellcheck="false">
+        <input type="search" id="search" placeholder="Search PRs — try base:main" aria-label="Search pull requests" autocomplete="off" spellcheck="false">
       </label>
+      <button type="button" id="phone-saved-filters" class="phone-saved-filters" data-action="savedFilters"
+        title="Saved filters" aria-label="Saved filters" aria-haspopup="dialog" disabled></button>
       <details class="org-picker" id="scope-control" data-tauri-drag-region="false">
         <summary><span id="scope-icon" aria-hidden="true"></span><span id="scope-title">All orgs</span></summary>
         <div class="org-options">
@@ -53,6 +55,8 @@
       <section class="sidebar-group" aria-label="Saved filters">
         <h2>Filters</h2>
         <div id="filters"></div>
+        <button type="button" id="manage-filters" class="nav-button" data-action="savedFilters"
+          title="Manage filters" aria-haspopup="dialog" disabled></button>
       </section>
       <section class="sidebar-group" id="accounts-group" hidden>
         <h2>Accounts</h2>
@@ -97,6 +101,33 @@
       <button type="submit" class="secondary" autofocus>Done</button>
     </form>
     <div id="keyboard-shortcuts-list" class="keyboard-shortcuts-list markdown" tabindex="0" role="region" aria-label="macOS shortcut list"></div>
+  </dialog>
+  <dialog id="saved-filters-dialog" class="saved-filters-dialog" aria-labelledby="saved-filters-title">
+    <header>
+      <h2 id="saved-filters-title">Saved filters</h2>
+      <button type="button" class="secondary" data-saved-filter="done" autofocus>Done</button>
+    </header>
+    <section id="saved-filters-list-view" aria-label="Filter list">
+      <p>Apply a filter to add its terms to your search. Select it again to remove them.</p>
+      <ul id="saved-filters-list"></ul>
+      <button type="button" class="primary" data-saved-filter="add">New filter</button>
+    </section>
+    <form id="saved-filter-editor" hidden>
+      <fieldset>
+        <label for="saved-filter-name">Name</label>
+        <input id="saved-filter-name" type="text" placeholder="Release branches" autocomplete="off" required>
+        <label for="saved-filter-query">Search query</label>
+        <input id="saved-filter-query" type="text" placeholder="base:release/*" aria-describedby="saved-filter-help"
+          autocomplete="off" autocapitalize="off" spellcheck="false" required>
+        <p id="saved-filter-help">Try <code>base:main</code> for one target branch or <code>base:release/*</code> for a prefix.</p>
+        <p id="saved-filter-error" role="alert" hidden></p>
+        <footer>
+          <button type="button" class="secondary" data-saved-filter="delete" hidden>Delete filter</button>
+          <button type="button" class="secondary" data-saved-filter="cancel">Cancel</button>
+          <button type="submit" class="primary">Save filter</button>
+        </footer>
+      </fieldset>
+    </form>
   </dialog>
   <dialog id="settings-dialog" aria-labelledby="settings-title">
     <header class="settings-header">
