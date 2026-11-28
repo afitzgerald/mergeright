@@ -92,6 +92,8 @@ pub struct Label {
 pub enum Mergeability {
     Behind,
     Blocked,
+    Clear,
+    Computing,
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]

@@ -7,7 +7,7 @@ query InboxSlice($query: String!, $after: String, $first: Int!) {
     nodes {
       ... on PullRequest {
         id number title url isDraft state createdAt updatedAt viewerCanUpdate body
-        additions deletions changedFiles mergeable reviewDecision
+        additions deletions changedFiles mergeable mergeStateStatus reviewDecision
         # membership
         headRefName baseRefName headRefOid
         repository { nameWithOwner isPrivate owner { login } name }

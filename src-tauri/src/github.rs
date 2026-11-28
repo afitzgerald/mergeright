@@ -15,7 +15,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use url::Url;
 
-use crate::model::{Account, InboxOmissions, Label, PullRequest};
+use crate::model::{Account, InboxOmissions, Label, Mergeability, PullRequest};
 
 macro_rules! query {
     ($name:literal) => {
@@ -924,6 +924,30 @@ struct Rules {
     viewer_can_bypass: Option<bool>,
 }
 
+impl Rules {
+    fn approvals_required(&self) -> bool {
+        self.approvals > 0 || !self.teams.is_empty()
+    }
+}
+
+fn bypass_permission(rule: &Value) -> Option<bool> {
+    match rule["current_user_can_bypass"].as_str() {
+        Some("always" | "pull_requests_only" | "exempt") => Some(true),
+        Some("never") => Some(false),
+        _ => None,
+    }
+}
+
+fn mergeability(node: &Value) -> Option<Mergeability> {
+    match node["mergeStateStatus"].as_str() {
+        Some("BEHIND") => Some(Mergeability::Behind),
+        Some("BLOCKED") => Some(Mergeability::Blocked),
+        Some("CLEAN" | "UNSTABLE" | "HAS_HOOKS") => Some(Mergeability::Clear),
+        Some("UNKNOWN") => Some(Mergeability::Computing),
+        _ => None,
+    }
+}
+
 type RuleKey = (String, String, String, String);
 type CachedRules = HashMap<RuleKey, (Instant, Option<Rules>)>;
 static RULES: LazyLock<Mutex<CachedRules>> = LazyLock::new(|| Mutex::new(HashMap::new()));
@@ -1096,10 +1120,9 @@ impl GitHub<'_> {
         else {
             return Ok(None);
         };
-        let allowed = matches!(
-            rule["current_user_can_bypass"].as_str(),
-            Some("always" | "pull_requests_only" | "exempt")
-        );
+        let Some(allowed) = bypass_permission(&rule) else {
+            return Ok(None);
+        };
         if let Ok(mut cache) = BYPASS.lock() {
             let now = Instant::now();
             cache.retain(|_, (expires, _)| *expires > now);
@@ -1174,7 +1197,7 @@ impl GitHub<'_> {
                 }
                 rules
             });
-        let mut retry = false;
+        let retry;
         if let Some(rules) = &mut rules {
             let ids: std::collections::BTreeSet<_> = value
                 .as_ref()
@@ -1191,13 +1214,16 @@ impl GitHub<'_> {
                 .collect();
             rules.viewer_can_bypass = Some(!ids.is_empty());
             for id in ids {
-                let allowed = self.ruleset_bypass(account, owner, repo, id).await?;
-                if allowed != Some(true) {
-                    rules.viewer_can_bypass = allowed;
-                    retry = allowed.is_none();
-                    break;
+                match self.ruleset_bypass(account, owner, repo, id).await? {
+                    Some(true) => {}
+                    Some(false) => {
+                        rules.viewer_can_bypass = Some(false);
+                        break;
+                    }
+                    None => rules.viewer_can_bypass = None,
                 }
             }
+            retry = rules.viewer_can_bypass.is_none();
         } else {
             retry = true;
             rules = previous.and_then(|(_, rules)| rules);
@@ -1800,7 +1826,8 @@ fn map_pull_request(
         .to_owned(),
         stale_reviewers,
         viewer_can_bypass: rules.and_then(|rules| rules.viewer_can_bypass),
-        approvals_required: rules.map(|rules| rules.approvals > 0 || !rules.teams.is_empty()),
+        mergeability: mergeability(node),
+        approvals_required: rules.map(Rules::approvals_required),
         requires_resolving_threads: rules.map(|rules| rules.resolve_threads),
         comment_count: count(&node["comments"]["totalCount"]),
         labels: nodes(&node["labels"])
@@ -2294,7 +2321,7 @@ impl GitHub<'_> {
     async fn merge_preflight(
         &self,
         pr: &PullRequest,
-        host: &str,
+        account: &Account,
     ) -> Result<(PullRequest, Vec<&'static str>), String> {
         let (owner, name) = repository(pr)?;
         let data = self
@@ -2316,13 +2343,14 @@ impl GitHub<'_> {
         fresh.draft = flag(&item["isDraft"]);
         fresh.conflicted = item["mergeable"] == "CONFLICTING";
         fresh.mergeable = item["mergeable"] == "MERGEABLE";
+        fresh.mergeability = mergeability(item);
         fresh.review_decision = text(&item["reviewDecision"]).to_ascii_lowercase();
         if fresh.state != "open" || fresh.draft || fresh.conflicted {
             return Ok((fresh, methods));
         }
         let commit = &nodes(&item["commits"]).last().unwrap_or(&Value::Null)["commit"];
         verify_revision(&commit["oid"], &item["baseRefName"], pr)?;
-        fresh.checks = collect_checks(&commit["statusCheckRollup"], host)
+        fresh.checks = collect_checks(&commit["statusCheckRollup"], &account.host)
             .rollup
             .into();
         let threads = &item["reviewThreads"];
@@ -2330,23 +2358,32 @@ impl GitHub<'_> {
             .iter()
             .filter(|thread| thread["isResolved"] == false)
             .count() as u32;
-        if fresh.requires_resolving_threads == Some(true)
+        if matches!(
+            fresh.mergeability,
+            Some(Mergeability::Blocked | Mergeability::Behind)
+        ) {
+            let branch = pr
+                .native_stack
+                .as_ref()
+                .map_or(pr.base_ref.as_str(), |stack| &stack.base_ref);
+            let rules = self
+                .branch_rules(account, owner, name, branch)
+                .await
+                .map_err(|error| error.message)?;
+            fresh.viewer_can_bypass = rules.as_ref().and_then(|rules| rules.viewer_can_bypass);
+            if let Some(rules) = rules {
+                fresh.approvals_required = Some(rules.approvals_required());
+                fresh.requires_resolving_threads = Some(rules.resolve_threads);
+            }
+        }
+        if fresh.mergeability != Some(Mergeability::Clear)
+            && fresh.requires_resolving_threads == Some(true)
             && has_more_nodes(threads, nodes(threads).len())
         {
             return Err("GitHub did not return all review threads. Check the remaining threads before merging.".into());
         }
         Ok((fresh, methods))
     }
-}
-
-pub async fn recheck_mergeability(
-    account: &Account,
-    token: &str,
-    pr: &mut PullRequest,
-) -> Result<(), String> {
-    let github = GitHub::new(&account.host, token)?;
-    *pr = github.merge_preflight(pr, &account.host).await?.0;
-    Ok(())
 }
 
 fn required<'a>(payload: &'a Value, key: &str) -> Result<&'a str, String> {

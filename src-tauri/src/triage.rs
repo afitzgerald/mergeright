@@ -287,8 +287,21 @@ fn requires_bypass(pr: &PullRequest, blockers: &[Blocker]) -> bool {
             .all(|blocker| !blocker.is_final() && *blocker != Blocker::Computing)
 }
 
+fn merge_action_blockers(pr: &PullRequest) -> Vec<Blocker> {
+    let mut blockers = merge_blockers(pr);
+    if blockers.first().is_some_and(|blocker| blocker.is_final()) {
+        return blockers;
+    }
+    match pr.mergeability {
+        Some(Mergeability::Clear) if pr.mergeable => blockers.clear(),
+        Some(Mergeability::Computing) => return vec![Blocker::Computing],
+        _ => {}
+    }
+    blockers
+}
+
 pub(crate) fn merge_status(pr: &PullRequest) -> Value {
-    let blockers = merge_blockers(pr);
+    let blockers = merge_action_blockers(pr);
     json!({
         "reasons": blockers.iter().map(|blocker| blocker.reason(pr)).collect::<Vec<_>>(),
         "final": blockers.first().is_some_and(|blocker| blocker.is_final()),
@@ -308,7 +321,7 @@ pub(crate) fn merge_status(pr: &PullRequest) -> Value {
 }
 
 pub(crate) fn check_merge(pr: &PullRequest, confirmed: &Value) -> Result<(), String> {
-    let blockers = merge_blockers(pr);
+    let blockers = merge_action_blockers(pr);
     if let Some(&blocker) = blockers.first() {
         if blocker.is_final() || blocker == Blocker::Computing {
             return Err(blocker.reason(pr));
@@ -327,10 +340,6 @@ pub(crate) fn check_merge(pr: &PullRequest, confirmed: &Value) -> Result<(), Str
         }
     }
     Ok(())
-}
-
-pub(crate) fn is_computing(pr: &PullRequest) -> bool {
-    merge_blockers(pr).first() == Some(&Blocker::Computing)
 }
 
 pub fn is_ready(pr: &PullRequest) -> bool {
@@ -1726,8 +1735,27 @@ mod tests {
             0
         );
         pending.checks = "success".into();
-        assert!(is_computing(&pending));
+        assert_eq!(merge_status(&pending)["computing"], true);
         assert!(check_merge(&pending, &Value::Null).is_err());
+    }
+
+    #[test]
+    fn a_failing_optional_check_does_not_require_a_bypass() {
+        let mut pr = PullRequest {
+            state: "open".into(),
+            mergeable: true,
+            mergeability: Some(Mergeability::Clear),
+            checks: "failure".into(),
+            viewer_can_bypass: Some(true),
+            ..PullRequest::default()
+        };
+        assert_eq!(merge_status(&pr)["requiresBypass"], false);
+        assert!(check_merge(&pr, &Value::Null).is_ok());
+        assert!(!is_ready(&pr));
+
+        pr.mergeability = Some(Mergeability::Computing);
+        assert_eq!(merge_status(&pr)["requiresBypass"], false);
+        assert!(check_merge(&pr, &Value::Null).is_err());
     }
 
     #[test]

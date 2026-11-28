@@ -1181,22 +1181,15 @@ impl Engine {
             "mergePreview" => {
                 let pr = self.pull_request(payload["id"].as_str()).await?;
                 if self.0.demo {
-                    return Ok(json!({"stack":null, "queue":false}));
+                    return Ok(json!({"stack":null, "queue":false, "mergeStatus":triage::merge_status(&pr)}));
                 }
                 let (account, token) = self.credentials(&pr).await?;
-                github::merge_preview(&account, &token, &pr).await
-            }
-            "checkMergeability" => {
-                let mut pr = self.pull_request(payload["id"].as_str()).await?;
-                if !self.0.demo && triage::is_computing(&pr) {
-                    let (account, token) = self.credentials(&pr).await?;
-                    github::recheck_mergeability(&account, &token, &mut pr).await?;
-                    let current = self.pull_request(Some(&pr.id)).await?;
-                    if !current.same_file_revision(&pr) {
-                        return Err(github::REVISION_CHANGED.into());
-                    }
+                let preview = github::merge_preview(&account, &token, &pr).await?;
+                let current = self.pull_request(Some(&pr.id)).await?;
+                if !current.same_file_revision(&pr) {
+                    return Err(github::REVISION_CHANGED.into());
                 }
-                Ok(triage::merge_status(&pr))
+                Ok(preview)
             }
             "searchUsers" => {
                 let pr = self.pull_request(payload["id"].as_str()).await?;
@@ -2732,7 +2725,7 @@ impl Engine {
             if let Some(outcome) = current.merge_request.as_ref().filter(|r| r.active()) {
                 return Ok(json!(outcome));
             }
-            if self.0.demo || !triage::is_computing(&current) {
+            if self.0.demo {
                 triage::check_merge(&current, &payload["bypassReasons"])?;
             }
             current
