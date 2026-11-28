@@ -468,6 +468,7 @@
   background: var(--settings-bg);
 }
 #settings-dialog.settings-ios .settings-header h2 { font-size: 34px; line-height: 1.2; font-weight: 700; letter-spacing: -.63px; }
+.settings-ios.settings-onboarding #settings-title[tabindex="-1"] { outline: none; }
 #settings-dialog.settings-ios.settings-main .settings-header {
   position: absolute; inset: 0 0 auto;
   min-height: calc(var(--settings-top-inset) + var(--phone-navigation-control-size) + 10px);
