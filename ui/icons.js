@@ -1,4 +1,5 @@
 const shapes = {
+  grip: '<path stroke-width="3" stroke-linecap="round" d="M9 5h.01M15 5h.01M9 12h.01M15 12h.01M9 19h.01M15 19h.01"/>',
   people: '<circle cx="8" cy="7" r="3"/><circle cx="16" cy="7" r="3"/><path d="M2 19v-1a6 6 0 0 1 10-4.5M12.4 19H2m20 0v-1a6 6 0 0 0-12 0v1Z"/>',
   numberList: '<path d="M8 5h13M8 12h13M8 19h13M3.5 3.5V7M2 3.5h1.5M2 11a1.3 1.3 0 1 1 2 1l-2 1.7h3M2 17.5h2.7L3.3 19a1.2 1.2 0 1 1-1 2"/>',
   plusMinus: '<path d="M7 6h10m-5-5v10M7 18h10"/>',

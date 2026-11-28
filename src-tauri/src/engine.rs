@@ -24,10 +24,21 @@ const SEARCH_INDEX_GRACE: i64 = 120;
 const COMMIT_FILES_CAP: usize = 40;
 const CHECK_WATCH_INTERVAL: Duration = Duration::from_secs(15);
 
-fn saved_filters(stored: &Stored) -> impl Iterator<Item = SavedFilter<&str>> + '_ {
-    triage::BUILTIN_FILTERS
+fn saved_filters(stored: &Stored) -> Vec<SavedFilter<&str>> {
+    let mut filters: Vec<_> = triage::BUILTIN_FILTERS
         .into_iter()
         .chain(stored.saved_filters.iter().map(SavedFilter::as_ref))
+        .collect();
+    if !stored.filter_order.is_empty() {
+        let positions: HashMap<_, _> = stored
+            .filter_order
+            .iter()
+            .enumerate()
+            .map(|(index, id)| (id.as_str(), index))
+            .collect();
+        filters.sort_by_key(|filter| positions.get(filter.id).copied().unwrap_or(usize::MAX));
+    }
+    filters
 }
 
 fn filter_index(stored: &Stored, id: &str) -> Result<usize, String> {
@@ -1014,17 +1025,20 @@ impl Engine {
                 let query = payload["query"].as_str().unwrap_or_default();
                 let state = self.0.state.lock().await;
                 let next = saved_filters(&state.stored)
+                    .into_iter()
                     .find(|filter| filter.id == id)
                     .map(|filter| triage::toggle_filter(query, filter.query));
                 Ok(json!(next.as_deref().unwrap_or(query)))
             }
             "saveFilter" => self.save_filter(&payload).await,
+            "moveFilter" => self.move_filter(&payload).await,
             "deleteFilter" => {
                 let id = field(&payload, "id")?;
                 let mut state = self.0.state.lock().await;
                 let mut candidate = state.stored.clone();
                 let index = filter_index(&candidate, id)?;
                 candidate.saved_filters.remove(index);
+                candidate.filter_order.retain(|ordered_id| ordered_id != id);
                 self.commit(&mut state, candidate)?;
                 Ok(json!(true))
             }
@@ -1369,7 +1383,7 @@ impl Engine {
                 "conversationZoom":state.stored.preferences.conversation_zoom,
                 "ticketZoom":state.stored.preferences.ticket_zoom
             },
-            "filters":saved_filters(&state.stored).map(|filter| json!({
+            "filters":saved_filters(&state.stored).into_iter().map(|filter| json!({
                 "id":filter.id,"name":filter.name,"query":filter.query,
                 "editable":!filter.id.starts_with("builtin."),
                 "active":query_match.contains_filter(filter.query)
@@ -1405,6 +1419,33 @@ impl Engine {
         } else {
             candidate.saved_filters.push(filter);
         }
+        self.commit(&mut state, candidate)?;
+        Ok(json!(true))
+    }
+
+    async fn move_filter(&self, payload: &Value) -> Result<Value, String> {
+        let id = field(payload, "id")?;
+        let target_id = field(payload, "targetId")?;
+        let mut state = self.0.state.lock().await;
+        let mut order: Vec<_> = saved_filters(&state.stored)
+            .into_iter()
+            .map(|filter| filter.id.to_owned())
+            .collect();
+        let index = order
+            .iter()
+            .position(|filter_id| filter_id == id)
+            .ok_or("That saved filter no longer exists.")?;
+        let destination = order
+            .iter()
+            .position(|filter_id| filter_id == target_id)
+            .ok_or("The destination filter no longer exists.")?;
+        if index == destination {
+            return Ok(json!(false));
+        }
+        let moved = order.remove(index);
+        order.insert(destination, moved);
+        let mut candidate = state.stored.clone();
+        candidate.filter_order = order;
         self.commit(&mut state, candidate)?;
         Ok(json!(true))
     }
@@ -5737,6 +5778,79 @@ mod tests {
             invoke(&reopened, "snapshot", json!({})).await["filters"],
             before["filters"]
         );
+    }
+
+    #[tokio::test]
+    async fn filter_order_persists_with_builtin_and_custom_filters_interleaved() {
+        async fn filter_ids(engine: &Engine) -> Vec<String> {
+            invoke(engine, "snapshot", json!({})).await["filters"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|filter| filter["id"].as_str().unwrap().to_owned())
+                .collect()
+        }
+
+        let fixture = OfflineFixture::new();
+        let engine = &fixture.engine;
+        let mut expected = filter_ids(engine).await;
+        invoke(
+            engine,
+            "saveFilter",
+            json!({"name":"Main branch","query":"base:main"}),
+        )
+        .await;
+        let stored = engine.0.storage.load().unwrap();
+        assert!(stored.filter_order.is_empty());
+        let custom = &stored.saved_filters[0].id;
+        expected.push(custom.clone());
+        assert_eq!(filter_ids(engine).await, expected);
+
+        let first = expected[0].clone();
+        assert_eq!(
+            invoke(engine, "moveFilter", json!({"id":first,"targetId":first})).await,
+            false
+        );
+        assert!(engine
+            .dispatch("moveFilter", json!({"id":first,"targetId":"missing"}))
+            .await
+            .is_err());
+        invoke(
+            engine,
+            "moveFilter",
+            json!({"id":custom,"targetId":expected[1]}),
+        )
+        .await;
+        expected.pop();
+        expected.insert(1, custom.clone());
+        invoke(
+            engine,
+            "moveFilter",
+            json!({"id":first,"targetId":expected[3]}),
+        )
+        .await;
+        expected.remove(0);
+        expected.insert(3, first);
+
+        let reopened = Engine::new(None, &fixture.root, false);
+        assert_eq!(filter_ids(&reopened).await, expected);
+        assert_eq!(
+            invoke(&reopened, "toggleFilter", json!({"id":custom})).await,
+            "base:main"
+        );
+        invoke(&reopened, "deleteFilter", json!({"id":custom})).await;
+        expected.retain(|id| id != custom);
+        assert_eq!(reopened.0.storage.load().unwrap().filter_order, expected);
+        assert_eq!(filter_ids(&reopened).await, expected);
+        invoke(
+            &reopened,
+            "saveFilter",
+            json!({"name":"Release branches","query":"base:release/*"}),
+        )
+        .await;
+        let stored = reopened.0.storage.load().unwrap();
+        expected.push(stored.saved_filters[0].id.clone());
+        assert_eq!(filter_ids(&reopened).await, expected);
     }
 
     #[tokio::test]
