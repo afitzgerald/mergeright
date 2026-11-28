@@ -819,6 +819,7 @@ export function createDetail({ element, engine, onClose, onUpdate, onSelect, row
   }
 
   function rankBadge(pr) {
+    if (pr.tier === 0 && pr.mergeStatus?.showInVerdict) return "";
     const text = tierNames[pr.tier] ?? (pr.mine ? "Mine" : "Pull request");
     const neutral = [3, 6, 8].includes(pr.tier) && pr.bucket !== "needsMyReview";
     return `<span class="review-rank" data-tier="${escape(pr.tier)}" data-neutral="${neutral}">${tierIcon(pr.tier, tierIcons[pr.tier])}${escape(text)}</span>`;
@@ -3094,11 +3095,11 @@ ${escape(text)}</pre>` : "";
         }
         const preferences = (await engine("settings"))?.preferences;
         if (selected !== id || source().updatedSha !== pr.updatedSha || source().baseRef !== pr.baseRef) return;
-        if (source().mergeStatus?.computing) {
-          const result = await engine("checkMergeability", {id});
-          if (selected !== id || source().updatedSha !== pr.updatedSha || source().baseRef !== pr.baseRef) return;
-          if (source().mergeStatus?.computing) data.pr = { ...data.pr, mergeStatus: result };
-        }
+        const revision = { head: pr.updatedSha, base: pr.baseRef };
+        const preview = await engine("mergePreview", {id});
+        if (selected !== id || source().updatedSha !== revision.head || source().baseRef !== revision.base) return;
+        if (finalMergeBlock(source())) { showMessage(finalMergeBlock(source())); return; }
+        if (preview?.mergeStatus) data.pr = { ...data.pr, mergeStatus: preview.mergeStatus };
         const current = source();
         if (finalMergeBlock(current) || current.mergeStatus?.computing) {
           message = mergeBlock(current);
@@ -3115,10 +3116,6 @@ ${escape(text)}</pre>` : "";
         const preferred = preferences?.defaultMergeMethod;
         const method = value || (methods.includes(preferred) ? preferred : methods[0]);
         const bypassReasons = current.mergeStatus?.requiresBypass ? current.mergeStatus.reasons : undefined;
-        const revision = { head: current.updatedSha, base: current.baseRef };
-        const preview = await engine("mergePreview", {id});
-        if (selected !== id || source().updatedSha !== revision.head || source().baseRef !== revision.base) return;
-        if (finalMergeBlock(source())) { showMessage(finalMergeBlock(source())); return; }
         if (!preview?.queue && method === "queue") { showMessage("Merge queue settings changed. Reload the pull request."); return; }
         if (preview?.stack) revision.stack = preview.stack;
         if (preview?.queue) revision.queue = true;

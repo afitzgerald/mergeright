@@ -2,7 +2,7 @@ query MergePreflight($owner: String!, $name: String!, $number: Int!) {
   repository(owner: $owner, name: $name) {
     mergeCommitAllowed squashMergeAllowed rebaseMergeAllowed
     pullRequest(number: $number) {
-      state isDraft headRefOid baseRefName mergeable reviewDecision
+      state isDraft headRefOid baseRefName mergeable mergeStateStatus reviewDecision
       reviewThreads(first: 100) {
         totalCount
         nodes { isResolved }

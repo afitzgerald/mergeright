@@ -131,8 +131,10 @@ Rules 10 and 11 apply only when rules 2 to 9 found nothing. Rule 10 needs
   "ready means approved".
 - **Unresolved threads** blocks only when the ruleset requires resolving them
   (`requires_resolving_threads == Some(true)`).
-- **Not implemented in the live app:** rules 9 and 10. Nothing in `github.rs` sets
-  `Mergeability::Behind` or `Mergeability::Blocked`. Only the demo sets `Blocked`.
+- GitHub's detailed merge state supplies `Behind` and `Blocked`. For the merge action, `CLEAN`,
+  `UNSTABLE` and `HAS_HOOKS` distinguish a mergeable PR from one that needs a bypass, even if
+  it has a failing optional check. `UNKNOWN` waits for GitHub to finish computing. Triage still
+  surfaces failing checks.
 
 "Final" means nothing the viewer presses gets it through. The Merge button is disabled only for a
 final blocker. `merge_status` returns `reasons` (all of them), `final`, `computing`,
@@ -143,11 +145,13 @@ final blocker. `merge_status` returns `reasons` (all of them), `final`, `computi
 (`always`, `pull_requests_only` or `exempt`). Rulesets that hold only `deletion`, `creation` or
 `non_fast_forward` rules are skipped. Only rulesets are read, not classic branch protection.
 
-- Rules are fetched for your own pull requests and for others' non-draft pull requests that are
-  not from the followed slice. Others' drafts and followed pull requests get none.
+- The inbox fetches rules for your own pull requests and for others' non-draft pull requests that
+  are not from the followed slice. Merge preview and submission recheck GitHub's merge state
+  and look up the target branch's rules when GitHub reports a blocked or behind PR.
 - Rules are cached for 1 hour, teams for 1 hour, per-ruleset bypass answers for 1 hour. A failed
   or rate-limited fetch is retried after 5 minutes.
-- A 403 or 404 on the rules endpoint reads as "no rules".
+- A 403 or 404 on the branch rules endpoint reads as "no rules". A missing bypass answer on a
+  ruleset stays unknown; an explicit `never` is a denial.
 - **It fails closed.** `requires_bypass` is true when `viewer_can_bypass != Some(false)` and every
   blocker is non-final and not `Computing`. Unknown counts as "can bypass", so a merge asks first.
 - With `requiresBypass`, the UI offers no plain Merge. The merge menu says "Merge, bypassing
