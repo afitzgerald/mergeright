@@ -24,11 +24,6 @@ export function filesNamedByChecks(files, reports) {
     .map(file => file.path) : []);
 }
 
-export function filesConflictingWithBase(files, paths) {
-  const changed = new Set(paths);
-  return new Set(files.filter(file => changed.has(file.path) || changed.has(file.previousPath)).map(file => file.path));
-}
-
 export function filterFileList(files, memory, {bookmarks, unresolved, failing}) {
   const query = memory.filter.trim().toLowerCase();
   return files.filter(file => {
@@ -40,39 +35,4 @@ export function filterFileList(files, memory, {bookmarks, unresolved, failing}) 
       default: return true;
     }
   });
-}
-
-// Input already follows the directory-first order used by the diff page and the shortcuts.
-export function fileTreeRows(files, memory) {
-  if (memory.flat) return files.map(file => ({file, depth: 0}));
-  const directory = name => ({name, folders: new Map(), files: []});
-  const root = directory("");
-  for (const file of files) {
-    let node = root;
-    const components = file.path.split("/");
-    for (const part of components.slice(0, -1)) {
-      if (!node.folders.has(part)) node.folders.set(part, directory(part));
-      node = node.folders.get(part);
-    }
-    node.files.push(file);
-  }
-  const rows = [];
-  function walk(node, prefix, depth) {
-    let name = node.name;
-    if (name) {
-      while (node.files.length === 0 && node.folders.size === 1) {
-        node = node.folders.values().next().value;
-        name += "/" + node.name;
-      }
-      prefix += (prefix ? "/" : "") + name;
-      const collapsed = memory.collapsed.has(prefix);
-      rows.push({directory: prefix, name, depth, collapsed});
-      if (collapsed) return;
-      depth++;
-    }
-    for (const child of node.folders.values()) walk(child, prefix, depth);
-    for (const file of node.files) rows.push({file, depth});
-  }
-  walk(root, "", 0);
-  return rows;
 }

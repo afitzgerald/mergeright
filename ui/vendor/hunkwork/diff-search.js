@@ -20,16 +20,17 @@ export function patchRange(text) {
 }
 
 export function sourceLines(text) {
-  const lines = text.split(/\r\n|[\r\n]/);
+  const lines = text.split(text.includes("\n") ? /\r?\n/ : "\r");
   if (lines.at(-1) === "") lines.pop();
   return lines;
 }
 
-export function patchLines(patch, hideWhitespace = false) {
+export function patchLines(patch, hideWhitespace = false, maxLines = Infinity) {
   if (typeof patch !== "string" || !patch) return [];
   let left;
   let right;
   const source = sourceLines(patch);
+  if (source.length > maxLines) source.length = maxLines;
   const lines = source.map((text, id) => {
     const range = patchRange(text);
     if (range) {
@@ -75,10 +76,40 @@ export function patchLines(patch, hideWhitespace = false) {
       if (strip(removed[i].text) === strip(added[i].text)) hidden.add(i);
     }
     hasChanges ||= hidden.size < Math.max(removed.length, added.length);
-    output.push(...removed.filter((_, i) => !hidden.has(i)), ...added.filter((_, i) => !hidden.has(i)));
+    for (const changes of [removed, added]) {
+      changes.forEach((line, index) => {
+        if (!hidden.has(index)) output.push(line);
+      });
+    }
   }
   if (hunkStart !== undefined && !hasChanges) output.length = hunkStart;
   return output;
+}
+
+function literalPattern(query) {
+  return new RegExp(query.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), "giu");
+}
+
+// Unlike the DOM controller, this works in a worker or as a cancellable background task.
+export async function findMatches(files, query, {hideWhitespace = false, signal} = {}) {
+  signal?.throwIfAborted();
+  if (!query) return [];
+  const literal = literalPattern(query);
+  const matches = [];
+  let scanned = 0;
+  for (const file of files) {
+    for (const line of patchLines(file.patch, hideWhitespace)) {
+      if (++scanned % 1024 === 0) {
+        await new Promise(resolve => setTimeout(resolve, 0));
+        signal?.throwIfAborted();
+      }
+      if (line.type === "range") continue;
+      for (const hit of line.text.matchAll(literal)) {
+        matches.push({path: file.path, row: line.id, from: hit.index, to: hit.index + hit[0].length, index: matches.length});
+      }
+    }
+  }
+  return matches;
 }
 
 export function createDiffSearch() {
@@ -95,21 +126,22 @@ export function createDiffSearch() {
     active = undefined;
   }
 
-  function update(files, hideWhitespace) {
+  function update(files, hideWhitespace, maxLines = Infinity) {
     const unchanged = cached?.query === query && cached.hideWhitespace === hideWhitespace &&
+      cached.maxLines === maxLines &&
       files.length === cached.files.length && files.every((file, index) =>
         file.path === cached.files[index].path && file.patch === cached.files[index].patch);
     if (unchanged) return;
-    cached = { query, hideWhitespace, files };
+    cached = { query, hideWhitespace, maxLines, files };
     const previous = active;
     active = undefined;
     matches = [];
     matchesByFile = new Map();
     if (!query) return;
-    const literal = new RegExp(query.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), "giu");
+    const literal = literalPattern(query);
     for (const file of files) {
       const rows = new Map();
-      for (const line of patchLines(file.patch, hideWhitespace)) {
+      for (const line of patchLines(file.patch, hideWhitespace, maxLines)) {
         if (line.type === "range") continue;
         for (const hit of line.text.matchAll(literal)) {
           const match = { path: file.path, row: line.id, from: hit.index, to: hit.index + hit[0].length, index: matches.length };

@@ -1,3 +1,5 @@
+@import url("./vendor/hunkwork/patch.css");
+
 .sr-only { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 .detail.has-selection { display: block; overflow: auto; overscroll-behavior: contain; background: var(--surface); }
 .review-header { padding: 18px 21px 15px; border-bottom: 1px solid var(--line); }
@@ -69,33 +71,9 @@
 :is(.binary-diff, .diff-placeholder) { padding: 24px 16px; text-align: center; }
 :is(.binary-diff, .diff-placeholder) :is(h4, p) { margin: 0 0 8px; }
 .file-heading { display: flex; align-items: baseline; gap: 7px; }
-.patch {
-  --diff-addition-color: var(--good);
-  --diff-deletion-color: var(--danger);
-  --diff-addition-background: color-mix(in srgb, var(--diff-addition-color) var(--diff-row-tint, 11%), var(--surface));
-  --diff-deletion-background: color-mix(in srgb, var(--diff-deletion-color) var(--diff-row-tint, 12%), var(--surface));
-  margin: 8px 0; overflow-x: auto; border: 1px solid var(--line); border-radius: 6px;
-  font: var(--diff-font-size, 11px)/1.45 ui-monospace, SFMono-Regular, monospace;
-}
-.diff-row { display: grid; grid-template-columns: 3.3ch 3.3ch minmax(0, 1fr) 25px; min-width: max-content; }
-.patch.wrap .diff-row { min-width: 0; }
-.diff-row.added { background: var(--diff-addition-background); }
-.diff-row.removed { background: var(--diff-deletion-background); }
-.added .diff-emphasis { background-color: color-mix(in srgb, var(--diff-addition-color) 30%, transparent); }
-.removed .diff-emphasis { background-color: color-mix(in srgb, var(--diff-deletion-color) 30%, transparent); }
-.diff-range { color: var(--muted); padding: 4px 7px; background: var(--sidebar); white-space: pre-wrap; }
-.diff-note { color: var(--muted); padding-inline: 7px; font-style: italic; }
 .diff-row.current-change, .diff-note.current-change { box-shadow: inset 3px 0 var(--accent); }
-.split-row > .diff-note + .diff-note { border-inline-start: 1px solid var(--line); }
-.diff-number { padding-inline-end: 3px; text-align: right; color: var(--muted); user-select: none; }
-.diff-code { padding-inline: 4px; white-space: pre; }
-.patch.wrap .diff-code { white-space: pre-wrap; overflow-wrap: anywhere; }
 .diff-comment { min-height: 20px; border: 0; color: var(--accent); background: transparent; }
 .diff-comment:hover { background: var(--accent-fill); }
-.split-row { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
-.split .diff-row { grid-template-columns: 3.3ch minmax(0, 1fr) 25px; overflow: hidden; min-width: 0; }
-.split .diff-row + .diff-row { border-inline-start: 1px solid var(--line); }
-.split:not(.wrap) .diff-code { overflow-x: auto; }
 .patch .thread { margin: 4px; }
 .inline-composer { padding: 8px; margin: 8px 0; border: 1px solid var(--line); border-radius: 7px; }
 #settings-dialog { max-width: min(690px, calc(100vw - 28px)); width: 690px; max-height: min(780px, calc(100dvh - 38px)); padding: 0; border: 1px solid var(--line); border-radius: 12px; color: var(--text); background: var(--surface); box-shadow: 0 16px 50px #0005; }
@@ -168,22 +146,6 @@
 .phone-failures .check-log { max-height: none; margin: 0; padding: 8px; border-radius: 6px; background: color-mix(in srgb, var(--muted) 10%, transparent); font: 12px/1.2 ui-monospace, monospace; }
 .markdown li.task { list-style: none; }
 .markdown li.task input { margin-inline: -17px 5px; accent-color: var(--accent); pointer-events: none; }
-.syntax-keyword { color: #ff2d55; }
-.syntax-type { color: #00c3d0; }
-.syntax-string { color: #ff383c; }
-.syntax-number { color: #6155f5; }
-.syntax-comment { color: #34c759; }
-.syntax-attribute { color: #cb30e0; }
-.syntax-function { color: #0088ff; }
-@media (prefers-color-scheme: dark) {
-  .syntax-keyword { color: #ff375f; }
-  .syntax-type { color: #00d2e0; }
-  .syntax-string { color: #ff4245; }
-  .syntax-number { color: #6d7cff; }
-  .syntax-comment { color: #30d158; }
-  .syntax-attribute { color: #db34f2; }
-  .syntax-function { color: #0091ff; }
-}
 .budget { display: grid; gap: 3px; margin-top: 5px; color: var(--muted); }
 .budget meter { width: min(150px, 100%); }
 
@@ -475,8 +437,6 @@ button.reviewer-chip:hover { color: var(--accent); }
 .desktop .diff-find input:focus-visible { outline: none; }
 .desktop .diff-find .review-control { color: var(--muted); }
 .desktop .diff-find .review-control .ui-icon { width: 14px; height: 14px; }
-.diff-match { color: inherit; background: color-mix(in srgb, #e7bb35 40%, transparent); }
-.diff-match.current-match { color: #171109; background: #efad36; }
 .mobile .diff-find { margin: 11px 16px 8px; padding: 4px 12px 4px 16px; border: 0; border-radius: 26px; background: var(--review-panel); }
 .mobile .diff-find > .ui-icon { width: calc(22px * var(--phone-type-scale, 1)); height: auto; }
 .mobile .diff-find input { font-size: calc(17px * var(--phone-type-scale, 1)); min-width: 24px; text-overflow: ellipsis; }

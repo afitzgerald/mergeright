@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { createFileIndicators } from "../ui/file-indicators.js";
-import { filesConflictingWithBase } from "../ui/file-tree.js";
+import { filesConflictingWithBase } from "../ui/vendor/hunkwork/index.js";
 
 const pr = {id: "one", updatedSha: "head", baseRef: "main", conflicted: true};
 const failed = {id: "job", name: "tests", state: "failure", completedAt: "first"};

@@ -1,8 +1,31 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { alignedFile, emphasizeCode, inlineRanges } from "../ui/diff-alignment.js";
-import { escape, highlight, highlightFile, patchHighlighter } from "../ui/markup.js";
-import { rowsPerChunk } from "../ui/diff-stream.js";
+import {
+  alignedFile, emphasizeCode, escape, highlight, highlightFile, inlineRanges,
+  patchHighlighter, renderPatch, rowsPerChunk,
+} from "../ui/vendor/hunkwork/index.js";
+
+test("rendered patches escape code and preserve review hooks in both layouts", () => {
+  const file = { path: "fixture.txt", patch: "@@ -2,0 +3 @@ <title>\n+<tag>" };
+  for (const split of [false, true]) {
+    const html = renderPatch(file, {
+      split,
+      rowClass: line => line?.right === 3 ? " comment-selected" : "",
+      renderAccessory: line => line?.right === 3 ? "<button>Comment</button>" : "",
+      renderAttachment: (...locations) => {
+        const [[old], [next, side]] = locations;
+        assert.equal(old?.right, split ? undefined : 3);
+        assert.equal(next.right, 3);
+        assert.equal(side, "RIGHT");
+        return "<aside>Thread</aside>";
+      },
+    });
+    assert.match(html, /&lt;title&gt;/);
+    assert.match(html, /data-diff-line="1">&lt;tag&gt;<\/span><button>Comment<\/button>/);
+    assert.match(html, /class="diff-row added comment-selected"/);
+    assert.match(html, /<aside>Thread<\/aside>/);
+  }
+});
 
 test("split rows align whole change blocks and preserve original source coordinates", () => {
   const file = { patch: [

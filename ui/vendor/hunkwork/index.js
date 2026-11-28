@@ -1,0 +1,12 @@
+export { alignedFile, emphasizeCode, inlineRanges } from "./diff-alignment.js";
+export { commentAnchor, lineAnchor, nextAnchor, threadAnchors } from "./anchors.js";
+export { isImagePath, observePreviewImages, renderComparison } from "./comparison.js";
+export { changeGroups, walkChange } from "./diff-change-walk.js";
+export { contextSections, createDiffContext, diffContextPlan, edgeStep, expandDiffContext, revealLabel } from "./diff-context.js";
+export { createDiffSearch, fileOrder, findMatches, patchLines, patchRange, sourceLines } from "./diff-search.js";
+export { createDiffStream, headerKey, itemAt, offsetsFor, rowsPerChunk, visibleItems } from "./diff-stream.js";
+export { filesConflictingWithBase, fileTreeRows } from "./file-tree.js";
+export { stepFile } from "./file-step.js";
+export { escape } from "./html.js";
+export { contextColumns, maxRenderedLines, patchColumns, patchRows, patchState, renderPatch } from "./patch-view.js";
+export { highlight, highlightFile, patchHighlighter } from "./syntax-highlight.js";

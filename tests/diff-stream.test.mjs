@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { createDiffStream, headerKey, itemAt, offsetsFor, rowsPerChunk, visibleItems } from "../ui/diff-stream.js";
+import { createDiffStream, headerKey, itemAt, offsetsFor, rowsPerChunk, visibleItems } from "../ui/vendor/hunkwork/index.js";
 
 test("measured heights replace estimates without putting the last header beyond scrolling reach", () => {
   const items = [

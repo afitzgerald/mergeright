@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { createFilePreview, filePreviewKind, renderFilePreview, observePreviewImages } from "../ui/file-preview.js";
+import { createFilePreview, filePreviewKind, renderFilePreview } from "../ui/file-preview.js";
+import { observePreviewImages } from "../ui/vendor/hunkwork/index.js";
 
 const pr = { id: "selected", updatedSha: "old-head", baseRef: "main", headRef: "feature/example" };
 const image = { path: "docs/sessions.PNG", status: "added" };

@@ -1,6 +1,6 @@
 use crate::model::PullRequest;
+use hunkwork::{unified_patch_with_options, PatchOptions};
 use serde_json::Value;
-use similar::TextDiff;
 use std::time::Duration;
 
 pub const FILE_CONTENTS_LIMIT: usize = 8 * 1024 * 1024;
@@ -54,16 +54,15 @@ pub fn file_revisions<'a>(pr: &'a PullRequest, file: &'a Value) -> Option<FileRe
 pub fn unified_patch(before: Option<&[u8]>, after: Option<&[u8]>) -> Option<String> {
     let before = text(before.unwrap_or_default())?;
     let after = text(after.unwrap_or_default())?;
-    if before == after {
-        return None;
-    }
-    let old_lines = lines(before);
-    let new_lines = lines(after);
-    let diff = TextDiff::configure()
-        .timeout(Duration::from_millis(500))
-        .diff_slices(&old_lines, &new_lines);
-    let patch = diff.unified_diff().context_radius(3).to_string();
-    (!patch.is_empty()).then_some(patch)
+    unified_patch_with_options(
+        before,
+        after,
+        PatchOptions {
+            timeout: Some(Duration::from_millis(500)),
+            ignore_final_newline: true,
+            ..PatchOptions::default()
+        },
+    )
 }
 
 pub(crate) fn text(bytes: &[u8]) -> Option<&str> {
@@ -71,15 +70,6 @@ pub(crate) fn text(bytes: &[u8]) -> Option<&str> {
         return None;
     }
     std::str::from_utf8(bytes).ok()
-}
-
-fn lines(text: &str) -> Vec<&str> {
-    let without_final_newline = text.strip_suffix('\n').unwrap_or(text);
-    if without_final_newline.is_empty() {
-        vec![]
-    } else {
-        without_final_newline.split('\n').collect()
-    }
 }
 
 #[cfg(test)]

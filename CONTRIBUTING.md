@@ -14,6 +14,50 @@ code signing and TestFlight.
 Put new logic that can fail without anyone noticing under a test: ranking rules, diff parsing,
 response mapping, caches. Trivial code needs none.
 
+## Hunkwork
+
+MergeRight vendors Hunkwork
+[`v0.1.0`](https://github.com/afitzgerald/hunkwork/releases/tag/v0.1.0).
+The Rust files come from tag commit `5f3a70374bcaece07bc39bb314469ea620ef214e`.
+The web files come from the release tarball, with SHA-256
+`55ea7ef6ad5c871d2d2f043e8cc7db1a836cfb0c7fa669fbd77034bdb7eef131`.
+Normal builds use these copies directly.
+
+To update, run this from the MergeRight root with the desired release tag:
+
+```sh
+tag=v0.1.0
+asset="afitzgerald-hunkwork-web-${tag#v}.tgz"
+scratch=$(mktemp -d)
+git clone --depth 1 --branch "$tag" https://github.com/afitzgerald/hunkwork.git "$scratch/hunkwork" &&
+  gh release download "$tag" --repo afitzgerald/hunkwork --pattern "$asset" --dir "$scratch" &&
+  tar -xzf "$scratch/$asset" -C "$scratch"
+```
+
+Verify the checkout revision and tarball checksum against the release before
+copying the files:
+
+```sh
+git -C "$scratch/hunkwork" rev-parse HEAD
+shasum -a 256 "$scratch/$asset"
+rsync -a --delete --exclude=LICENSE "$scratch/package/src/" ui/vendor/hunkwork/ &&
+  cp "$scratch/package/LICENSE" ui/vendor/hunkwork/LICENSE
+rsync -a --delete --exclude=target --exclude=Cargo.lock --exclude=.gitignore --exclude=tests \
+  "$scratch/hunkwork/rust/" src-tauri/vendor/hunkwork/
+```
+
+Update the exact dependency version in `src-tauri/Cargo.toml` and the release
+details above. Then run:
+
+```sh
+cargo test --manifest-path src-tauri/Cargo.toml
+node --test 'tests/*.test.mjs'
+```
+
+Keep provider fetching and review state in MergeRight. GitHub already returns
+per-file patches; raw Git output can use `hunkwork::parse_git_diff` to produce the
+same file-change shape.
+
 ## Ranking rules live in `docs/triage.md`
 
 Change that document in the same commit as any change to buckets, tiers, ordering, the merge

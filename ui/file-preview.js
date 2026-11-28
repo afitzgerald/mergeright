@@ -1,10 +1,7 @@
 import { escape, markdown } from "./markup.js";
+import { isImagePath, renderComparison } from "./vendor/hunkwork/index.js";
 
-const imageExtensions = new Set("png jpg jpeg gif webp ico bmp tiff tif heic avif".split(" "));
 const markdownExtensions = new Set(["md", "markdown", "mdx"]);
-const imageMimes = new Set("png jpeg gif webp vnd.microsoft.icon bmp tiff heic avif".split(" ")
-  .map(type => `image/${type}`));
-const maxImageBase64 = Math.ceil(8 * 1024 * 1024 / 3) * 4;
 const idle = Object.freeze({ status: "idle" });
 
 export function filePreviewKind(file, commit) {
@@ -12,7 +9,7 @@ export function filePreviewKind(file, commit) {
   const filename = file.path.split("/").at(-1);
   const extension = /\.([^.]+)$/.exec(filename)?.[1].toLowerCase();
   if (markdownExtensions.has(extension)) return "markdown";
-  if (!file.patch && imageExtensions.has(extension)) return "image";
+  if (!file.patch && isImagePath(file.path)) return "image";
   return null;
 }
 
@@ -108,40 +105,6 @@ export function createFilePreview({ engine, onChange }) {
   return { select, setVisible, retry, clear, state };
 }
 
-const sizeFormat = new Intl.NumberFormat(undefined, { maximumFractionDigits: 1 });
-
-function fileSize(bytes) {
-  if (bytes >= 1_000_000) return `${sizeFormat.format(bytes / 1_000_000)} MB`;
-  if (bytes >= 1_000) return `${sizeFormat.format(bytes / 1_000)} KB`;
-  return `${sizeFormat.format(bytes)} bytes`;
-}
-
-function imageMarkup(side, path, title) {
-  if (!imageMimes.has(side.mime) || typeof side.base64 !== "string" ||
-      !side.base64.length || side.base64.length > maxImageBase64 ||
-      side.base64.length % 4 || !/^[A-Za-z0-9+/]+={0,2}$/.test(side.base64)) return "";
-  const size = Number.isSafeInteger(side.bytes) && side.bytes > 0 ? fileSize(side.bytes) : "";
-  return `<figure class="file-preview-image">
-    <img data-file-preview-image src="data:${side.mime};base64,${side.base64}" alt="${escape(title + " preview of " + path)}">
-    <figcaption data-file-preview-size="${escape(size)}">${escape(size)}</figcaption>
-  </figure><p class="file-preview-empty" data-file-preview-error hidden>Couldn’t load</p>`;
-}
-
-export function observePreviewImages(element) {
-  element.addEventListener("load", ({ target }) => {
-    if (!target.matches?.("[data-file-preview-image]")) return;
-    const caption = target.nextElementSibling;
-    const size = caption.dataset.filePreviewSize;
-    const dimensions = target.naturalWidth && target.naturalHeight ? `${target.naturalWidth} × ${target.naturalHeight}` : "";
-    caption.textContent = [dimensions, size].filter(Boolean).join(" · ");
-  }, true);
-  element.addEventListener("error", ({ target }) => {
-    if (!target.matches?.("[data-file-preview-image]")) return;
-    target.parentElement.hidden = true;
-    target.parentElement.nextElementSibling.hidden = false;
-  }, true);
-}
-
 export function renderFilePreview(pr, file, kind, result) {
   if (result.status === "idle" || result.status === "loading") {
     return '<p class="file-preview-empty" role="status">Loading preview…</p>';
@@ -152,23 +115,13 @@ export function renderFilePreview(pr, file, kind, result) {
   }
 
   const preview = result.preview;
-  const bases = [pr.baseRef, pr.headRef ?? pr.updatedSha];
-  const panels = ["before", "after"].map((key, index) => {
-    const title = index === 0 ? "Before" : "After";
-    const ref = bases[index];
+  const [before, after] = ["before", "after"].map((key, index) => {
+    const ref = index === 0 ? pr.baseRef : pr.headRef ?? pr.updatedSha;
     const side = preview?.kind === kind ? preview[key] : undefined;
-    const content = side?.status === "ready"
-      ? (kind === "image" ? imageMarkup(side, file.path, title) : markdown(side.text))
-      : "";
     const missing = index === 0 && file.status === "added" ? `Not in ${ref}`
       : index === 1 && ["removed", "deleted"].includes(file.status) ? "Deleted in this change"
       : "Couldn’t load";
-    return `<section class="file-preview-pane ${key}">
-      <header><span class="file-preview-dot" aria-hidden="true"></span><strong>${title}</strong>
-        <span class="file-preview-ref" title="${escape(ref)}">${escape(ref)}</span></header>
-      ${content ? (kind === "image" ? content : `<div class="file-preview-markdown">${content}</div>`)
-        : `<p class="file-preview-empty">${escape(missing)}</p>`}
-    </section>`;
+    return {...side, ref, missing};
   });
-  return `<div class="file-preview-viewport ${kind}-preview"><div class="file-preview-panes" aria-label="${kind === "image" ? "Image preview" : "Rendered Markdown preview"}">${panels.join("")}</div></div>`;
+  return renderComparison({path: file.path, kind, before, after, renderMarkdown: markdown});
 }
