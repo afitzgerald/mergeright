@@ -68,6 +68,11 @@ its terms to the search field, and select it again to remove them. Filters stack
 their terms are visible and editable in the search field. Filters with overlapping terms
 share those terms in the search field.
 
+Open **Search syntax** beside the search field, in the saved-filter editor, or under an
+empty search result. Select an example to add it to your query. As you type, the search and
+saved-filter fields suggest qualifiers, states, and values from the loaded inbox. Use the
+arrow keys and Enter to choose a suggestion, or select it directly.
+
 To save a search for reuse, open **Manage filters** in the desktop sidebar or tap the
 bookmark button beside search on mobile. Choose **New filter**, name it, and check the
 query (it starts with your current search). Custom filters are saved on the device. Use
@@ -82,14 +87,18 @@ query (it starts with your current search). Custom filters are saved on the devi
 
 | Term | Matches |
 |---|---|
-| `login` | a bare word, as a substring: title, repo, author, `#number` or a label |
+| `login` | a substring in the title, repository, author login or display name, PR number, or a label |
 | `"two words"` | a quoted phrase, spaces kept |
+| `#42`, `example/widgets#42`, or a pasted GitHub PR URL | an exact PR number, optionally with a repository or host |
 | `repo:acme/*` | repository. `*` is allowed only as the last part, after `owner/`. `repo:name` also matches the repository name alone |
 | `org:acme` | repository owner |
-| `author:priya` | author login |
+| `author:priya` or `author:@priya` | author login |
 | `base:main` or `target:main` | target (base) branch, exact name |
 | `base:release/*` | target branches starting with `release/`; a trailing `*` matches the rest |
+| `head:feature/login` or `head:feature/*` | exact source branch name or a source branch prefix |
 | `label:bug` | a label, exact name |
+| `body:"checkout timeout"` | text in the PR description |
+| `APP-42` or `ticket:APP-42` | exact ticket key in the title, source branch, description, or known Linear link |
 | `is:draft` `is:approved` `is:failing` `is:blocked` `is:mine` `is:stale` `is:conflicted` | state |
 | `-is:draft` | any term negated with `-` |
 
@@ -97,9 +106,9 @@ query (it starts with your current search). Custom filters are saved on the devi
 activity for more than 3 days. An unknown `is:` value matches nothing. Matching ignores case.
 
 Repeated terms on the same field combine with OR: `label:bug label:p1` matches either.
-Different fields combine with AND. Bare words and `is:` terms always combine with AND:
-`fix login` needs both words, and `is:failing is:stale` needs both states. Repeated negated
-terms on one field exclude every listed value.
+Different fields, bare words, and `is:` terms all combine with AND. For example,
+`label:bug label:p1 base:release/* -is:draft` matches either label on a release target
+branch and excludes drafts. Repeated negated terms on one field exclude every listed value.
 
 The sidebar also has an organization scope menu. Use it to show one organization, or to hide
 one.

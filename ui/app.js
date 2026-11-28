@@ -9,6 +9,7 @@ import { accountBudget } from "./account-budget.js";
 import { installMacTitlebar } from "./mac-titlebar.js";
 import { prLabelChip } from "./pr-labels.js";
 import { createSavedFilters, savedFilterIcon } from "./saved-filters.js";
+import { createInboxSearch } from "./inbox-search.js";
 
 const mac = /Macintosh/.test(navigator.userAgent) && navigator.maxTouchPoints < 2;
 const desktop = mac || !/iPhone|iPad|iPod|Macintosh|Android/.test(navigator.userAgent);
@@ -97,6 +98,11 @@ const settingsView = createSettings({
 const savedFilters = createSavedFilters({
   dialog: $("saved-filters-dialog"), engine, search, onChange: refreshView, onToggle: toggleFilter,
 });
+const inboxSearch = createInboxSearch({
+  search, editor: $("saved-filter-query"), dialog: $("search-syntax-dialog"),
+  reference: $("search-syntax-fields"), lists: [$("search-suggestions"), $("saved-filter-suggestions")],
+  getValues: () => current?.searchValues ?? {},
+});
 const rowActions = createInboxActions({
   rows, menu: $("row-menu"), mobile: !desktop, findRow,
   hasQueuedDraft: (id) => detailView.hasQueuedDraft?.(id) ?? true,
@@ -105,6 +111,7 @@ const rowActions = createInboxActions({
 
 $("refresh").innerHTML = icon("refresh");
 $("search-icon").innerHTML = icon("search");
+$("search-syntax").innerHTML = icon("question");
 $("scope-icon").innerHTML = icon("scope");
 $("desktop-settings").innerHTML = `<span class="glyph">${icon("gear")}</span><span class="nav-label">Settings</span>`;
 $("compact-toggle").innerHTML = icon("sidebar");
@@ -118,7 +125,7 @@ if (searchClear) {
   searchClear.setAttribute("aria-label", "Clear search");
   searchClear.innerHTML = icon("close", "", "xmark");
   searchClear.hidden = true;
-  search.parentElement.after(searchClear);
+  $("search-syntax").before(searchClear);
 }
 
 function setHTML(id, html) {
@@ -288,6 +295,7 @@ function renderPhoneTabs() {
 }
 
 function render() {
+  inboxSearch.refresh();
   const group = current.buckets.find((item) => item.id === bucket);
   $("title").textContent = group?.title ?? "Pull requests";
   const compact = desktop && current.compactSidebar;
@@ -421,6 +429,7 @@ function renderRows() {
     following: ["Nothing new in the repositories you follow.", "Add a repository or owner/* under Following in Settings."],
   };
   const [title, description] = limit ? ["No results loaded.", ""] : emptyTitles[bucket] ?? emptyTitles.needsMyReview;
+  const searchHelp = '<button type="button" class="secondary search-help-link" data-action="searchSyntax" aria-haspopup="dialog">Search syntax</button>';
   let empty;
   let searchEmpty = false;
   if (current.storageError) {
@@ -433,14 +442,14 @@ function renderRows() {
     empty = '<h2>Loading</h2>';
   } else if (!desktop && search.value) {
     searchEmpty = true;
-    empty = `${icon("search")}<h2>No Results for “${escape(search.value)}”</h2><p>Check the spelling or try a new search.</p>`;
+    empty = `${icon("search")}<h2>No Results for “${escape(search.value)}”</h2><p>Check the spelling or try a new search.</p>${searchHelp}`;
   } else if (!desktop && ownerScope !== "all") {
     empty = `${icon("scope")}<h2>Nothing in this organization scope</h2><p>Choose All organizations to see everything.</p>`;
   } else if (search.value || ownerScope !== "all") {
     // The bucket's own empty state, with the subtitle naming the filter.
     const reason = search.value.trim() ? `No pull request in this bucket matches “${escape(search.value)}”.`
       : "Nothing here in the selected organization scope.";
-    empty = `${icon(icons[bucket])}<h2>${title}</h2><p>${reason}</p>`;
+    empty = `${icon(icons[bucket])}<h2>${title}</h2><p>${reason}</p>${search.value.trim() ? searchHelp : ""}`;
   } else {
     empty = `${icon(icons[bucket])}<h2>${title}</h2>${description ? `<p>${description}</p>` : ""}`;
   }
@@ -819,6 +828,7 @@ async function dispatch(action) {
     case "clearSearch":
       clearTimeout(searchTimer);
       search.value = "";
+      inboxSearch.closeSuggestions();
       if (searchClear) searchClear.hidden = true;
       await refreshView();
       return;
@@ -872,6 +882,7 @@ function toggleFilter(id) {
       next = await engine("toggleFilter", { id, query });
     } while (query !== search.value);
     search.value = next;
+    inboxSearch.closeSuggestions();
     refreshView();
   }).catch(report);
 }
@@ -899,6 +910,7 @@ document.addEventListener("click", (event) => {
   else if (layout) changeLayout(layout).catch(report);
   else if (target) selectBucket(target).catch(report);
   else if (filter) toggleFilter(filter);
+  else if (action === "searchSyntax") inboxSearch.open(button.hasAttribute("data-search-editor"));
   else if (action) dispatch(action).catch(report);
 });
 

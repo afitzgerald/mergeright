@@ -1,11 +1,11 @@
 {"rows": [
-  {"id": "dark-red", "number": 11, "title": "Fix dark-mode tokens", "owner": "example", "repo": "example/web", "author": "Ada", "checks": "failure", "labels": [{"name": "color tokens", "color": "ff0000"}]},
+  {"id": "dark-red", "number": 11, "title": "Fix dark-mode tokens", "owner": "example", "repo": "example/web", "author": "Ada", "authorDisplayName": "Ada Example", "headRef": "feature/APP-42-tokens", "baseRef": "release/next", "body": "Improve contrast around the Checkout Timeout state. See LONGPROJECT-15.", "checks": "failure", "labels": [{"name": "color tokens", "color": "ff0000"}]},
   {"id": "dark-green", "number": 12, "title": "Update dark-mode tokens", "owner": "example", "repo": "example/web", "author": "Dana", "checks": "success", "labels": [{"name": "color tokens", "color": "ff0000"}]},
   {"id": "dark-draft", "number": 13, "title": "Draft dark-mode tokens", "owner": "example", "repo": "example/web", "author": "Ada", "checks": "failure", "draft": true, "labels": [{"name": "color tokens", "color": "ff0000"}]},
-  {"id": "layout-red", "number": 14, "title": "Fix grid layout", "owner": "example", "repo": "example/web", "author": "Dana", "checks": "failure", "labels": [{"name": "skip review", "color": "aaaaaa"}]},
-  {"id": "foreign-red", "number": 15, "title": "Fix dark-mode tokens", "owner": "outside", "repo": "outside/tools", "author": "Ada", "checks": "failure"},
-  {"id": "contrast-red", "number": 16, "title": "Improve accent contrast", "owner": "example", "repo": "example/web", "author": "Casey", "checks": "failure", "labels": [{"name": "color tokens", "color": "ff0000"}]},
-  {"id": "dark-prefix", "number": 17, "title": "Dark theme copy", "owner": "example", "repo": "example/web", "author": "Ada", "checks": "success"}
+  {"id": "layout-red", "number": 14, "title": "Fix grid layout APP-420", "owner": "example", "repo": "example/web", "author": "Dana", "checks": "failure", "labels": [{"name": "skip review", "color": "aaaaaa"}]},
+  {"id": "foreign-red", "number": 16, "url": "https://git.example.test/outside/tools/pull/16", "title": "Fix dark-mode tokens", "owner": "outside", "repo": "outside/tools", "author": "Ada", "headRef": "outside-only", "checks": "failure"},
+  {"id": "contrast-red", "number": 16, "url": "https://github.com/example/web/pull/16", "title": "Improve accent contrast", "owner": "example", "repo": "example/web", "author": "Casey", "checks": "failure", "labels": [{"name": "color tokens", "color": "ff0000"}]},
+  {"id": "dark-prefix", "number": 160, "url": "https://github.com/example/web/pull/160", "title": "Dark theme copy", "owner": "example", "repo": "example/web", "author": "Ada", "checks": "success"}
 ], "queries": [
   {"ids": ["contrast-red", "dark-draft", "dark-green", "dark-prefix", "dark-red", "foreign-red", "layout-red"], "query": ""},
   {"ids": ["dark-draft", "dark-green", "dark-red", "foreign-red"], "query": "dark-mode tokens"},
@@ -18,5 +18,19 @@
   {"ids": ["layout-red"], "query": "Org:Example repo:web typo:layout"},
   {"ids": [], "query": "dark-mode author:missing"},
   {"ids": ["dark-draft", "dark-green", "dark-red", "foreign-red"], "query": "dark-mode unrelated:tokens"},
-  {"ids": ["contrast-red"], "query": "org:example #16"}
+  {"ids": ["contrast-red"], "query": "org:example #16"},
+  {"ids": ["contrast-red", "foreign-red"], "query": "#16"},
+  {"ids": ["contrast-red"], "query": "EXAMPLE/web#16"},
+  {"ids": ["contrast-red"], "query": "https://github.com/EXAMPLE/Web/pull/16/files?diff=split#discussion_r1"},
+  {"ids": ["foreign-red"], "query": "https://git.example.test/outside/tools/pull/16"},
+  {"ids": [], "query": "https://github.com/outside/tools/pull/16"},
+  {"ids": ["dark-red"], "query": "head:FEATURE/app-42-tokens"},
+  {"ids": ["dark-red"], "query": "head:feature/* base:release/* -head:feature/other"},
+  {"ids": ["dark-red"], "query": "body:\"checkout timeout\""},
+  {"ids": [], "query": "\"checkout timeout\""},
+  {"ids": ["dark-red"], "query": "\"Ada Example\" author:@ADA"},
+  {"ids": ["dark-red"], "query": "app-42 ticket:longproject-15"},
+  {"ids": ["layout-red"], "query": "ticket:APP-420"},
+  {"ids": ["contrast-red"], "query": "ticket:LINK-77"},
+  {"ids": ["contrast-red", "dark-red"], "query": "ticket:LINK-77 ticket:APP-42"}
 ]}

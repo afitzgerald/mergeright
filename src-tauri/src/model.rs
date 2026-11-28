@@ -207,6 +207,21 @@ pub struct PullRequest {
 }
 
 impl PullRequest {
+    pub(crate) fn matches_page(&self, url: &url::Url) -> bool {
+        let Ok(pr_url) = url::Url::parse(&self.url) else {
+            return false;
+        };
+        let page = |url: &url::Url| {
+            url.path()
+                .split('/')
+                .filter(|segment| !segment.is_empty())
+                .take(4)
+                .map(str::to_ascii_lowercase)
+                .collect::<Vec<_>>()
+        };
+        pr_url.origin() == url.origin() && page(&pr_url) == page(url)
+    }
+
     pub(crate) fn finish_review(&mut self, approved: bool) {
         self.clear_review_obligation();
         self.viewer_review_state = if approved { "approved" } else { "changes_requested" }.into();
