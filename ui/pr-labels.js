@@ -1,5 +1,6 @@
 import { icon } from "./icons.js";
 import { escape } from "./markup.js";
+import { positionPicker } from "./position-picker.js";
 import { bindSheetHandle } from "./sheet-handle.js";
 
 const nameKey = (name) => name.trim().toLocaleLowerCase();
@@ -29,10 +30,7 @@ export function createLabelPicker({ mobile, engine, trigger, refresh, dismiss })
     const button = trigger();
     if (!button) { close(); return; }
     if (mobile) return;
-    const anchor = button.getBoundingClientRect();
-    const { offsetWidth: width, offsetHeight: height } = dialog;
-    dialog.style.left = `${Math.max(8, Math.min(anchor.left + anchor.width / 2 - width / 2, window.innerWidth - width - 8))}px`;
-    dialog.style.top = `${Math.max(8, anchor.bottom + height + 15 <= window.innerHeight ? anchor.bottom + 7 : anchor.top - height - 7)}px`;
+    positionPicker(dialog, button, { gap: 7, bottomInset: 8 });
   }
 
   function close(restoreFocus = false) {

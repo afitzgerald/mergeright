@@ -102,7 +102,7 @@ export function createInboxActions({ rows, menu, mobile, findRow, hasQueuedDraft
   function showMenu(row, x, y, source) {
     menuRow = row.id;
     const entries = mobile ? [
-      ["copyLink", "Copy link", "link"], ["browser", "Open in Safari", "compass"],
+      ["copyLink", "Copy link", "link"], ["browser", "Open in browser", "compass"],
       ["muteAuthor", `Mute ${row.author}`, "person", "person.slash"],
     ] : [
       ["browser", "Open in Browser", "external"], ["copyLink", "Copy URL", "link"],
