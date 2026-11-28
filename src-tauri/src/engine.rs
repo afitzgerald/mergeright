@@ -1267,7 +1267,9 @@ impl Engine {
                 let total = all.clone().filter(counted).count();
                 let scoped = all.filter(|row| triage::owner_admits(row.pr, scope));
                 let scoped_total = scoped.clone().count();
-                let matched = scoped.filter(|row| query_match.admits(row, when));
+                let matched = scoped.filter(|row| {
+                    query_match.admits(row, when, state.ticket_url(&row.pr.id, &row.pr.url))
+                });
                 let shown = matched.clone().filter(counted).count();
                 sections.insert((*id).to_owned(), triage::sections(matched));
                 json!({"id":id,"title":title,"total":total,"shown":shown,"scopedTotal":scoped_total})
@@ -1352,6 +1354,7 @@ impl Engine {
             }).collect::<Vec<_>>(),
             "enabledAccounts":state.stored.accounts.iter().filter(|account| account.enabled).count(),
             "owners":owners,"buckets":counts,"sections":sections,
+            "searchValues":triage::search_values(&rows, scope),
             "selected":next_selection.as_ref().unwrap_or(&state.selected),
             "selectedRow":selected_row,
             "recentWrites":state.recent_writes.iter()
@@ -3382,27 +3385,15 @@ fn external_link_target(link: &Url) -> Option<Url> {
 }
 
 fn references(pr: &PullRequest, url: &Url) -> bool {
-    let Ok(pr_url) = Url::parse(&pr.url) else {
-        return false;
-    };
-    if pr_url.origin() == url.origin() {
-        let page = |url: &Url| {
-            url.path()
-                .split('/')
-                .filter(|segment| !segment.is_empty())
-                .take(4)
-                .map(str::to_ascii_lowercase)
-                .collect::<Vec<_>>()
-        };
-        return page(&pr_url) == page(url);
-    }
-    if url.host_str() == Some("linear.app") {
+    if url.host_str() == Some("linear.app")
+        && Url::parse(&pr.url).is_ok_and(|pr_url| pr_url.origin() != url.origin())
+    {
         return url
             .path_segments()
             .and_then(|parts| parts.skip_while(|part| *part != "issue").nth(1))
             .is_some_and(|issue| pr.title.contains(issue) || pr.body.contains(issue));
     }
-    false
+    pr.matches_page(url)
 }
 
 fn tray_snapshot(rows: &[triage::Rank<'_>], state: &State) -> Value {
@@ -5647,6 +5638,13 @@ mod tests {
             let mut state = engine.0.state.lock().await;
             state.stored.preferences.hide_drafts = false;
             state.stored.pull_requests = serde_json::from_value(records["rows"].clone()).unwrap();
+            state.linear_refs.insert(
+                "https://github.com/example/web/pull/16".into(),
+                TicketReference {
+                    url: Some("https://linear.app/example/issue/LINK-77".into()),
+                    expires: Instant::now() + Duration::from_secs(900),
+                },
+            );
         }
         for phone in [false, true] {
             for fixture in records["queries"].as_array().unwrap() {
@@ -5664,6 +5662,14 @@ mod tests {
                 ids.sort_unstable();
                 assert_eq!(json!(ids), fixture["ids"], "phone={phone}, query={query}");
             }
+            let scoped = invoke(
+                &engine,
+                "snapshot",
+                json!({"query":"head:other", "scope":"only:example", "phone":phone}),
+            )
+            .await;
+            assert_eq!(scoped["searchValues"]["head"], json!(["feature/APP-42-tokens"]));
+            assert_eq!(scoped["searchValues"]["label"], json!(["color tokens", "skip review"]));
         }
     }
 

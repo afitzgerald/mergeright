@@ -1,6 +1,7 @@
+use crate::linear;
 use crate::model::{Account, Mergeability, Preferences, PullRequest, SavedFilter};
 use serde_json::{json, Value};
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 pub const BUCKETS: [(&str, &str); 5] = [
     ("needsMyReview", "Needs my review"),
@@ -951,10 +952,21 @@ impl QueryTerm {
         let word = token.replace('"', "").to_lowercase();
         let negated = word.starts_with('-') && word.len() > 1;
         let word = if negated { &word[1..] } else { &word };
-        let (field, value) = word
-            .split_once(':')
-            .filter(|(field, _)| !field.is_empty())
-            .unwrap_or(("", word));
+        let (field, value) = if word.starts_with("https://") {
+            ("", word)
+        } else {
+            word.split_once(':')
+                .filter(|(field, _)| !field.is_empty())
+                .unwrap_or(("", word))
+        };
+        let value = if field == "author" {
+            value
+                .strip_prefix('@')
+                .filter(|login| !login.is_empty())
+                .unwrap_or(value)
+        } else {
+            value
+        };
         (!value.is_empty()).then(|| Self {
             field: if field == "target" { "base" } else { field }.into(),
             value: value.into(),
@@ -979,6 +991,67 @@ struct QueryGroup {
     field: String,
     values: Vec<String>,
     negated: bool,
+}
+
+fn matches_branch(branch: &str, value: &str) -> bool {
+    let branch = branch.to_lowercase();
+    match value.strip_suffix('*').filter(|prefix| !prefix.is_empty()) {
+        Some(prefix) => branch.starts_with(prefix),
+        None => branch == value,
+    }
+}
+
+fn is_ticket_key(value: &str) -> bool {
+    value.split_once('-').is_some_and(|(project, number)| {
+        project
+            .as_bytes()
+            .first()
+            .is_some_and(u8::is_ascii_alphabetic)
+            && project.bytes().all(|byte| byte.is_ascii_alphanumeric())
+            && !number.is_empty()
+            && number.bytes().all(|byte| byte.is_ascii_digit())
+    })
+}
+
+fn contains_ticket(text: &str, key: &str) -> bool {
+    let text = text.to_ascii_lowercase();
+    let bytes = text.as_bytes();
+    text.match_indices(key).any(|(start, _)| {
+        (start == 0 || !bytes[start - 1].is_ascii_alphanumeric())
+            && bytes
+                .get(start + key.len())
+                .is_none_or(|next| !next.is_ascii_alphanumeric())
+    })
+}
+
+fn matches_ticket(pr: &PullRequest, ticket_url: Option<&str>, key: &str) -> bool {
+    [&pr.title, &pr.head_ref, &pr.body]
+        .into_iter()
+        .any(|text| contains_ticket(text, key))
+        || ticket_url
+            .and_then(|url| url::Url::parse(url).ok())
+            .and_then(|url| linear::url_issue_key(&url))
+            .is_some_and(|linked| linked.eq_ignore_ascii_case(key))
+}
+
+fn pull_reference(value: &str) -> Option<(&str, u32)> {
+    let (repo, number) = value.rsplit_once('#')?;
+    if number.starts_with('+') || (!repo.is_empty() && !repo.contains('/')) {
+        return None;
+    }
+    Some((repo, number.parse().ok()?))
+}
+
+fn matches_text(pr: &PullRequest, value: &str) -> bool {
+    pr.title.to_lowercase().contains(value)
+        || pr.repo.to_lowercase().contains(value)
+        || pr.author.to_lowercase().contains(value)
+        || pr.author_display_name.to_lowercase().contains(value)
+        || format!("#{}", pr.number).contains(value)
+        || pr
+            .labels
+            .iter()
+            .any(|label| label.name.to_lowercase().contains(value))
 }
 
 impl Query {
@@ -1018,7 +1091,7 @@ impl Query {
         })
     }
 
-    pub fn admits(&self, row: &Rank<'_>, now: i64) -> bool {
+    pub fn admits(&self, row: &Rank<'_>, now: i64, ticket_url: Option<&str>) -> bool {
         let pr = row.pr;
         let matches = |field: &str, value: &str| match field {
             "repo" => {
@@ -1031,13 +1104,10 @@ impl Query {
             }
             "org" => pr.owner.to_lowercase() == value,
             "author" => pr.author.to_lowercase() == value,
-            "base" => {
-                let branch = pr.base_ref.to_lowercase();
-                match value.strip_suffix('*').filter(|prefix| !prefix.is_empty()) {
-                    Some(prefix) => branch.starts_with(prefix),
-                    None => branch == value,
-                }
-            }
+            "base" => matches_branch(&pr.base_ref, value),
+            "head" => matches_branch(&pr.head_ref, value),
+            "body" => pr.body.to_lowercase().contains(value),
+            "ticket" => is_ticket_key(value) && matches_ticket(pr, ticket_url, value),
             "label" => pr
                 .labels
                 .iter()
@@ -1054,16 +1124,24 @@ impl Query {
                 "conflicted" => pr.conflicted,
                 _ => false,
             },
-            _ => {
-                pr.title.to_lowercase().contains(value)
-                    || pr.repo.to_lowercase().contains(value)
-                    || pr.author.to_lowercase().contains(value)
-                    || format!("#{}", pr.number).contains(value)
-                    || pr
-                        .labels
-                        .iter()
-                        .any(|label| label.name.to_lowercase().contains(value))
+            "" => {
+                if value.starts_with("https://") {
+                    return url::Url::parse(value).is_ok_and(|url| pr.matches_page(&url));
+                }
+                if let Some((repo, number)) = pull_reference(value) {
+                    return pr.number == number
+                        && (repo.is_empty() || pr.repo.eq_ignore_ascii_case(repo));
+                }
+                if is_ticket_key(value) {
+                    return matches_ticket(pr, ticket_url, value)
+                        || [&pr.repo, &pr.author, &pr.author_display_name]
+                            .into_iter()
+                            .any(|text| contains_ticket(text, value))
+                        || pr.labels.iter().any(|label| contains_ticket(&label.name, value));
+                }
+                matches_text(pr, value)
             }
+            _ => matches_text(pr, value),
         };
 
         self.groups.iter().all(|group| {
@@ -1102,6 +1180,35 @@ pub fn owner_options<'a>(rows: &[Rank<'a>], scope: &'a str) -> Vec<&'a str> {
             .or_insert(row.pr.owner.as_str());
     }
     owners.into_values().collect()
+}
+
+pub fn search_values<'a>(
+    rows: &[Rank<'a>],
+    scope: &str,
+) -> BTreeMap<&'static str, BTreeSet<&'a str>> {
+    let mut values = BTreeMap::<_, BTreeSet<_>>::new();
+    for pr in rows
+        .iter()
+        .map(|row| row.pr)
+        .filter(|pr| owner_admits(pr, scope))
+    {
+        for (field, value) in [
+            ("repo", &pr.repo),
+            ("org", &pr.owner),
+            ("author", &pr.author),
+            ("base", &pr.base_ref),
+            ("head", &pr.head_ref),
+        ] {
+            if !value.is_empty() {
+                values.entry(field).or_default().insert(value.as_str());
+            }
+        }
+        values
+            .entry("label")
+            .or_default()
+            .extend(pr.labels.iter().map(|label| label.name.as_str()));
+    }
+    values
 }
 
 pub fn validate_filter_query(query: &str) -> Result<(), String> {
@@ -1663,12 +1770,18 @@ mod tests {
         let query = Query::new(r#"repo:acme/* author:sam author:ada -is:draft "card numbers""#);
         let found = ranked
             .iter()
-            .filter(|row| query.admits(row, at))
+            .filter(|row| query.admits(row, at, None))
             .map(|row| row.pr.number)
             .collect::<Vec<_>>();
         assert_eq!(found, [107]);
         let query = Query::new("is:stale is:approved");
-        assert_eq!(ranked.iter().filter(|row| query.admits(row, at)).count(), 2);
+        assert_eq!(
+            ranked
+                .iter()
+                .filter(|row| query.admits(row, at, None))
+                .count(),
+            2
+        );
     }
 
     #[test]
@@ -1717,19 +1830,19 @@ mod tests {
             r#""fix login"#,
             r#"path\key"#,
             "#107",
+            "author:@Ada",
             "typo:login typo:other",
             "repo: -label: -is:draft",
             "is:approved is:failing is:stale",
             "-author:sam -author:octocat",
         ] {
-            assert!(Query::new(token).admits(first, now), "{token}");
+            assert!(Query::new(token).admits(first, now, None), "{token}");
         }
         for token in [
             "repo:ac*/wid*",
             "base:feature/login",
             "base:release",
             "-target:release/*",
-            "author:@Ada",
             "author:a*",
             "label:néeds*",
             "is:unknown",
@@ -1737,10 +1850,10 @@ mod tests {
             "-label:wip -label:\"néeds review\"",
             "typo:login unrelated:missing",
         ] {
-            assert!(!Query::new(token).admits(first, now), "{token}");
+            assert!(!Query::new(token).admits(first, now, None), "{token}");
         }
-        assert!(!Query::new("is:stale").admits(edge, now));
-        assert!(Query::new("is:stale").admits(edge, now + 1));
+        assert!(!Query::new("is:stale").admits(edge, now, None));
+        assert!(Query::new("is:stale").admits(edge, now + 1, None));
     }
 
     #[test]
@@ -1770,7 +1883,7 @@ mod tests {
                 .filter(|row| {
                     row.waiting_on_viewer()
                         && owner_admits(row.pr, scope)
-                        && query.admits(row, now())
+                        && query.admits(row, now(), None)
                 })
                 .map(|row| row.pr.id.as_str())
                 .collect::<Vec<_>>()
@@ -1910,7 +2023,7 @@ mod tests {
         assert!(!rows
             .iter()
             .find(|row| row.pr.id == "own-draft")
-            .is_some_and(|row| Query::new("is:mine").admits(row, now())));
+            .is_some_and(|row| Query::new("is:mine").admits(row, now(), None)));
     }
 
     #[test]
