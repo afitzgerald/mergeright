@@ -71,7 +71,9 @@ share those terms in the search field.
 To save a search for reuse, open **Manage filters** in the desktop sidebar or tap the
 bookmark button beside search on mobile. Choose **New filter**, name it, and check the
 query (it starts with your current search). Custom filters are saved on the device. Use
-**Edit** in the same list to update or delete a custom filter.
+**Edit** in the same list to update or delete a custom filter. Drag a filter by its
+handle to reorder it. You can also focus the handle and use the Up and Down arrow keys.
+The desktop sidebar follows the saved order.
 
 | Saved filter | Term |
 |---|---|

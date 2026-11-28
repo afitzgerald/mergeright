@@ -40,6 +40,8 @@ pub struct Stored {
     pub inbox_omissions: BTreeMap<String, InboxOmissions>,
     pub bookmarks: BTreeMap<String, BTreeSet<String>>,
     pub saved_filters: Vec<SavedFilter>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub filter_order: Vec<String>,
     pub synced_at: Option<i64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub whats_new_seen_build: Option<String>,

@@ -274,9 +274,23 @@ body.focus-mode:not(.mobile) { --toolbar-offset: 0px; --list-edge: 0px; }
 .saved-filters-dialog p { color: var(--muted); margin: 12px 0; }
 #saved-filters-list { list-style: none; padding: 0; margin: 0 0 14px; }
 #saved-filters-list li {
-  display: flex; align-items: center; gap: 8px; padding: 3px 0;
+  position: relative; display: flex; align-items: center; gap: 8px; padding: 3px 0;
   border-bottom: 1px solid var(--line);
 }
+.saved-filter-grip {
+  display: grid; place-items: center; flex: 0 0 28px; height: 28px; padding: 0;
+  border: 0; border-radius: 6px; background: none; color: var(--muted); font-size: 20px;
+  cursor: grab; touch-action: none; user-select: none; -webkit-user-select: none;
+}
+.saved-filter-grip:hover { background: var(--hover); color: var(--text); }
+#saved-filters-list.is-dragging, #saved-filters-list.is-dragging * { cursor: grabbing; }
+#saved-filters-list .is-dragged { opacity: .5; }
+#saved-filters-list :is(.drop-before, .drop-after)::after {
+  content: ""; position: absolute; inset-inline: 0; z-index: 1;
+  height: 2px; background: var(--accent); pointer-events: none;
+}
+#saved-filters-list .drop-before::after { top: -1px; }
+#saved-filters-list .drop-after::after { bottom: -1px; }
 .saved-filter-icon { display: grid; place-items: center; flex: 0 0 20px; color: var(--accent); }
 .saved-filter-choice {
   flex: 1; min-width: 0; display: grid; gap: 3px; padding: 5px 8px;
@@ -285,6 +299,7 @@ body.focus-mode:not(.mobile) { --toolbar-offset: 0px; --list-edge: 0px; }
 .saved-filter-choice:hover { background: var(--hover); }
 .saved-filter-choice[aria-pressed="true"] { background: var(--accent-fill); color: var(--accent); }
 .saved-filter-choice code { color: var(--muted); }
+.saved-filters-dialog #saved-filter-order-error { color: var(--danger); }
 #saved-filter-editor fieldset { min-width: 0; border: 0; padding: 0; margin: 12px 0 0; display: grid; gap: 6px; }
 #saved-filter-editor label { margin-top: 4px; font-weight: 600; }
 #saved-filter-editor input {
@@ -671,6 +686,7 @@ body.focus-mode:not(.mobile) { --toolbar-offset: 0px; --list-edge: 0px; }
 }
 .mobile .saved-filters-dialog input { min-height: 44px; font-size: 16px; }
 .mobile .saved-filters-dialog button { min-height: 44px; }
+.mobile .saved-filter-grip { flex-basis: 44px; }
 .mobile .toolbar-search input {
   font-size: var(--phone-navigation-text-size); font-weight: 400; height: var(--phone-navigation-control-size);
 }
