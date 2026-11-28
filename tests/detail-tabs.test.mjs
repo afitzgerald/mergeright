@@ -492,14 +492,14 @@ test("an inbox conflict blocks a merge while the mergeability recheck is in flig
   const open = detailScreen("desktop", "conversation", false, async (action, payload) => {
     if (action === "detail") return {pr, ranked:pr};
     if (action === "settings") return {preferences:{confirmBeforeMerge:false}};
-    if (action === "checkMergeability") return new Promise(resolve => { finishRecheck = resolve; });
+    if (action === "mergePreview") return new Promise(resolve => { finishRecheck = resolve; });
     if (action === "write") writes.push(payload);
     return null;
   });
   await open(pr.id, pr);
   await open.click("mergeForm");
   await open(pr.id, {...pr, tier:1, conflicted:true, mergeStatus:{final:true, reasons:["Conflicts to resolve"]}});
-  finishRecheck({final:false, reasons:[]});
+  finishRecheck({mergeStatus:{final:false, reasons:[]}});
   await new Promise(resolve => setImmediate(resolve));
   assert.match(open.html(), /data-detail="mergeForm"[^>]*disabled/);
   assert.deepEqual(writes, []);
@@ -740,17 +740,19 @@ for (const platform of ["desktop", "mobile"]) {
     const writes = [];
     const detail = {
       pr: { id: "pr", mine: true, state: "open", updatedSha: "head", baseRef: "main",
-        mergeStatus: { requiresBypass: true, reasons: ["Checks are failing", "Changes requested"] } },
+        phonePrimary: "merge", tier: 0, mergeStatus: { requiresBypass: false, reasons: [] } },
       mergeMethods: ["squash"],
     };
     const open = detailScreen(platform, "conversation", false, async (action, payload) => {
       if (action === "settings") return { preferences: { confirmBeforeMerge: false } };
+      if (action === "mergePreview") return {mergeStatus:{requiresBypass:true, showInVerdict:true, reasons:["Branch rules are not satisfied yet"]}};
       if (action === "write") writes.push(payload);
       return action === "detail" ? structuredClone(detail) : null;
     });
-    assert.match(await open("pr"), /aria-label="Merge, bypassing rules…"/);
+    assert.doesNotMatch(await open("pr"), /aria-label="Merge, bypassing rules…"/);
     const confirmation = await open.click("mergeForm");
-    assert.match(confirmation, /Skips: Checks are failing · Changes requested/);
+    assert.match(confirmation, /Skips: Branch rules are not satisfied yet/);
+    assert.doesNotMatch(confirmation, /class="review-rank" data-tier="0"/);
     assert.match(confirmation, /Squash and merge, Bypassing Rules<\/button>/);
     assert.doesNotMatch(confirmation, /data-value="rebase"/);
     assert.deepEqual(writes, []);
@@ -761,7 +763,7 @@ for (const platform of ["desktop", "mobile"]) {
       await open.dispatch("submit", { preventDefault() {}, target: { closest: () => form }, submitter: {} });
       assert.deepEqual(writes, [{
         kind: "merge", id: "pr", method: "squash", head: "head", base: "main",
-        bypassReasons: ["Checks are failing", "Changes requested"],
+        bypassReasons: ["Branch rules are not satisfied yet"],
       }]);
     } finally {
       globalThis.FormData = nativeFormData;
@@ -838,7 +840,7 @@ for (const platform of ["desktop", "mobile"]) {
       if (action === "cachedDetail") return null;
       calls.push(action);
       if (action === "settings") return {preferences:{confirmBeforeMerge:false}};
-      if (action === "checkMergeability") return {final:true, reasons:["Conflicts to resolve"]};
+      if (action === "mergePreview") return {mergeStatus:{final:true, reasons:["Conflicts to resolve"]}};
       return null;
     });
     await open(pr.id, pr);
@@ -847,7 +849,7 @@ for (const platform of ["desktop", "mobile"]) {
     assert.doesNotMatch(blocked, /data-write="merge"/);
     if (platform === "desktop") assert.match(blocked, /data-detail="mergeForm"[^>]*disabled/);
     else assert.doesNotMatch(blocked, /data-detail="mergeForm"/);
-    assert.deepEqual(calls, ["settings", "checkMergeability"]);
+    assert.deepEqual(calls, ["settings", "mergePreview"]);
   });
 }
 
