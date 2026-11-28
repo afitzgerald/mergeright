@@ -1236,7 +1236,7 @@ export function createDetail({ element, engine, onClose, onUpdate, onSelect, row
           break;
         case "approve": main = approve(true); break;
         case "whyItFailed":
-          main = reviewButton(pr.conflicted ? "Open in Safari" : "See the failing build",
+          main = reviewButton(pr.conflicted ? "Open in browser" : "See the failing build",
             pr.conflicted ? "browse" : "failingRun", pr.conflicted ? "external" : "cross", {kind:"phone-primary failure-prominent"}); break;
         case "askForReview":
           main = reviewButton("Ask for a review", "tab", "personPlus", {value:"reviewers",kind:"phone-primary merge-prominent"}); break;
@@ -1247,7 +1247,7 @@ export function createDetail({ element, engine, onClose, onUpdate, onSelect, row
       ${reviewButton("Close pull request", "close", "cross", {kind:"negative"})}
       <hr>
       ${reviewButton("Copy link", "copyLink", "link")}
-      ${reviewButton("Open in Safari", "browse", "compass")}
+      ${reviewButton("Open in browser", "browse", "compass")}
       <hr>
       ${canSetDraft ? reviewButton(draftLabel, draftAction, pr.draft ? "paperPlane" : "pencil", {symbol:pr.draft ? "paperplane" : "pencil.and.outline"}) : ""}
       ${mergeChoices}
@@ -1905,7 +1905,7 @@ export function createDetail({ element, engine, onClose, onUpdate, onSelect, row
     }
     const total = reportedFileCount();
     return total > shown ? `<p class="diff-file-cap">${icon("warning")} <span>Showing ${shown} of ${total} changed files.</span>
-      ${reviewButton(mobile ? "Open in Safari" : "Open in browser", "browse", "")}</p>` : "";
+      ${reviewButton("Open in browser", "browse", "")}</p>` : "";
   }
 
   function filesPanel() {
@@ -2211,7 +2211,7 @@ export function createDetail({ element, engine, onClose, onUpdate, onSelect, row
       unavailable = `<div class="binary-diff">
         <h4>${mobile ? "No diff to show" : "Binary file"}</h4>
         <p class="muted">${mobile ? "This file is binary, or too large to diff here." : "MergeRight can’t render this file inline — the web view can."}</p>
-        ${reviewButton(mobile ? "Open in Safari" : "Open in browser", mobile ? "browse" : "browseFiles", "external")}
+        ${reviewButton("Open in browser", mobile ? "browse" : "browseFiles", "external")}
       </div>`;
     } else if (onlyWhitespace(shown)) {
       unavailable = '<div class="diff-placeholder"><h4>Only whitespace changed</h4><p class="muted">Every change in this file is whitespace, which is hidden.</p></div>';

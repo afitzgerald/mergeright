@@ -1,5 +1,6 @@
 import {icon} from "./icons.js";
 import {escape} from "./markup.js";
+import {positionPicker} from "./position-picker.js";
 
 export function normalizeReviewer(value) {
   return String(value ?? "").trim().replace(/^@+|@+$/g, "").trim();
@@ -163,10 +164,7 @@ export function createReviewerPicker({mobile, search, submit, trigger}) {
     const anchor = trigger(session.target);
     if (!anchor) { close(); return; }
     if (mobile || session.confirming) return;
-    const {left, width, bottom, top} = anchor.getBoundingClientRect();
-    const {offsetWidth: popupWidth, offsetHeight: height} = dialog;
-    dialog.style.left = `${Math.max(8, Math.min(left + (width - popupWidth) / 2, innerWidth - popupWidth - 8))}px`;
-    dialog.style.top = `${Math.max(8, bottom + height + 12 <= innerHeight ? bottom + 6 : top - height - 6)}px`;
+    positionPicker(dialog, anchor, {gap:6, bottomInset:6});
   }
 
   function escapeKey(event) {
