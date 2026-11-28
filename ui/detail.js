@@ -1,18 +1,19 @@
 import {createRebuiltPatch} from "./rebuilt-patch.js";
-import { createFilePreview, filePreviewKind, observePreviewImages, renderFilePreview } from "./file-preview.js";
-import { escape, externalLink, markdown, dateLabel, label, login, highlightFile, patchHighlighter, quoteReply } from "./markup.js";
+import { createFilePreview, filePreviewKind, renderFilePreview } from "./file-preview.js";
+import { escape, externalLink, markdown, dateLabel, label, login, quoteReply } from "./markup.js";
 import { icon, stackBadge, tierIcon } from "./icons.js";
 import { createDetailLabelPicker, prLabelChip } from "./pr-labels.js";
 import { createTicketView } from "./ticket.js";
-import { createDiffSearch, fileOrder } from "./diff-search.js";
-import { alignedFile, emphasizeCode } from "./diff-alignment.js";
-import { changeGroups, walkChange } from "./diff-change-walk.js";
-import { createDiffStream, headerKey, rowsPerChunk } from "./diff-stream.js";
+import {
+  changeGroups, commentAnchor, contextColumns, contextSections, createDiffContext, createDiffSearch,
+  createDiffStream, edgeStep, fileOrder, filesConflictingWithBase, fileTreeRows, headerKey,
+  highlightFile, lineAnchor, observePreviewImages, patchColumns, patchRows, patchState,
+  renderPatch, revealLabel, rowsPerChunk, stepFile, walkChange,
+} from "./vendor/hunkwork/index.js";
 import { createMentionSuggestions } from "./mentions.js";
-import { contextSections, createDiffContext, diffContextPlan, edgeStep, revealLabel } from "./diff-context.js";
 import { createFileIndicators } from "./file-indicators.js";
 import { createReviewerPicker, reviewerAvatar, reviewerRoster, reviewerStatuses, reviewerSummary, statusBadge } from "./reviewer-picker.js";
-import { countFileThreads, fileScopes, filesConflictingWithBase, filesNamedByChecks, fileTreeRows, filterFileList, newFileListMemory } from "./file-tree.js";
+import { countFileThreads, fileScopes, filesNamedByChecks, filterFileList, newFileListMemory } from "./file-tree.js";
 import { observeAttachments } from "./attachment.js";
 import { createReadingZoom, zoomKeyStep } from "./reading-zoom.js";
 import { fileListDivider, installFileListResizing } from "./pane-resize.js";
@@ -147,72 +148,13 @@ function pinnedReplies(review, comments) {
   });
 }
 
-function diffMark(type) {
-  return `<span class="diff-mark" aria-hidden="true">${type === "added" ? "+" : type === "removed" ? "−" : ""}</span>`;
-}
-
-function hunkTitle(text) {
-  const match = /^((@{2,}).*?\2)(?:\s+(.*))?$/.exec(text);
-  if (!match?.[3]) return escape(text);
-  return `<span>${escape(match[1])}</span> <span class="diff-hunk-title">${escape(match[3])}</span>`;
-}
-
-function diffCell(line, side, code) {
-  const number = line?.[side === "LEFT" ? "left" : "right"];
-  return `<span class="diff-number">${number ?? ""}</span>${diffMark(line?.type)}<span class="diff-code"${line ? ` data-diff-line="${line.id}"` : ""}>${line ? code(line) : ""}</span>`;
-}
-
 function fileMark(file) {
   if (file.status === "removed" || file.status === "deleted") return "D";
   if (file.status === "changed") return "M";
   return String(file.status ?? "M").charAt(0).toUpperCase();
 }
 
-function patchRows(file, split, hideWhitespace) {
-  const { lines, pairs } = alignedFile(file, hideWhitespace);
-  return split ? pairs : lines.map(line => [line]);
-}
-
-const patchWidths = new WeakMap();
-const contextWidths = new WeakMap();
-
-function codeColumns(text) {
-  let columns = 0;
-  for (const character of text) columns += character === "\t" ? 8 - columns % 8 : 1;
-  return columns;
-}
-
-function patchColumns(file, hideWhitespace) {
-  const { lines } = alignedFile(file, hideWhitespace);
-  if (!patchWidths.has(lines)) {
-    let widest = 0;
-    for (const line of lines) {
-      if (line.type === "range") continue;
-      widest = Math.max(widest, codeColumns(line.text));
-    }
-    patchWidths.set(lines, widest);
-  }
-  return patchWidths.get(lines);
-}
-
-function contextColumns(expansion) {
-  if (!expansion) return 0;
-  if (!contextWidths.has(expansion)) {
-    let widest = 0;
-    for (const {first, count} of expansion.gaps) {
-      for (let line = first - 1; line < first - 1 + count; line++) {
-        widest = Math.max(widest, codeColumns(expansion.lines[line]));
-      }
-    }
-    contextWidths.set(expansion, widest);
-  }
-  return contextWidths.get(expansion);
-}
-
 function patchView(file, threads, split, wrap, highlightsSyntax, hideWhitespace, {target, queued, mobile, allowsComments, inlineError, expandedThreads, rows, context, renderThread}) {
-  const { lines: patch, pairs, emphasis } = alignedFile(file, hideWhitespace);
-  const highlight = highlightsSyntax ? patchHighlighter(patch, file.path, context) : (line, render = escape) => render(line.text, 0);
-  const codeLine = (line) => emphasizeCode(line.text, emphasis.get(line.id), (_text, render) => highlight(line, render));
   const byLine = new Map();
   for (const thread of threads) {
     if (thread.path !== file.path || !thread.line) continue;
@@ -229,19 +171,14 @@ function patchView(file, threads, split, wrap, highlightsSyntax, hideWhitespace,
     list.push({comment, index});
     pendingByLine.set(key, list);
   });
-  function location(line) {
-    if (!line) return;
-    const side = line.type === "removed" ? "LEFT" : "RIGHT";
-    return {side, number: side === "LEFT" ? line.left : line.right};
-  }
   function inline(line) {
-    const loc = location(line);
-    if (!allowsComments || !loc?.number || line.id < 0) return "";
-    return `<button type="button" data-detail="inlineForm" data-value="${loc.side}:${loc.number}" class="diff-comment" aria-label="Comment on ${loc.side === "LEFT" ? "deleted " : ""}line ${loc.number}">+</button>`;
+    const anchor = commentAnchor(line);
+    if (!allowsComments || !anchor?.line || line.id < 0) return "";
+    return `<button type="button" data-detail="inlineForm" data-value="${anchor.side}:${anchor.line}" class="diff-comment" aria-label="Comment on ${anchor.side === "LEFT" ? "deleted " : ""}line ${anchor.line}">+</button>`;
   }
   function selection(line) {
-    const loc = location(line);
-    return !mobile && target && target.side === loc?.side && loc.number >= (target.startLine ?? target.line) && loc.number <= target.line ? " comment-selected" : "";
+    const anchor = commentAnchor(line);
+    return !mobile && target && target.side === anchor?.side && anchor.line >= (target.startLine ?? target.line) && anchor.line <= target.line ? " comment-selected" : "";
   }
   function attached(...locations) {
     if (!allowsComments) return "";
@@ -249,7 +186,7 @@ function patchView(file, threads, split, wrap, highlightsSyntax, hideWhitespace,
     let pending = "";
     let composingLine;
     for (const [line, side] of locations) {
-      const number = line?.[side === "LEFT" ? "left" : "right"];
+      const number = lineAnchor(line, side)?.line;
       if (!number) continue;
       const key = `${side}:${number}`;
       existing += (byLine.get(key) ?? []).map((thread, index) => renderThread(thread, {
@@ -271,39 +208,11 @@ function patchView(file, threads, split, wrap, highlightsSyntax, hideWhitespace,
       threadsMarkup: sheetThreads, queuedMarkup: pending, error: inlineError}) : macInlineComposer(target, queued.length);
     return inlineThreads + composer;
   }
-  if (!patch.length) return `<p class="muted">GitHub did not provide a patch for this file.</p>`;
-  const lines = [];
-  // The patch reserves an inert gap row above a first hunk that starts after line 1 and
-  // after the last hunk, blank once nothing comes to fill it. With a context plan the stream
-  // draws those gaps itself; without one, these strips hold the same space.
-  const reserves = !diffContextPlan(file, hideWhitespace) && !["added", "removed", "deleted"].includes(file.status);
-  const gapSpace = '<div class="diff-gap-space" aria-hidden="true"></div>';
-  const listed = rows ?? (split ? pairs : patch.map(line => [line]));
-  for (const [old, updated] of listed) {
-    const line = old ?? updated;
-    const start = `<div data-stream-row="${line.id}">`;
-    if (line.type === "range") {
-      if (line.noNewline) {
-        const note = `<div class="diff-note" data-change-line="${line.id}">${escape(line.text)}</div>`;
-        lines.push(start + (split ? `<div class="split-row">${note}${note}</div>` : note) + "</div>");
-      } else {
-        const hiddenAbove = reserves && line.id === patch[0]?.id && Number(/^@@ -\d+(?:,\d+)? \+(\d+)/.exec(line.text)?.[1]) > 1;
-        lines.push(start + (hiddenAbove ? gapSpace : "") + `<div class="diff-range">${hunkTitle(line.text)}</div></div>`);
-      }
-      continue;
-    }
-    if (!split) {
-      lines.push(start + `<div class="diff-row ${line.type}${selection(line)}" data-stream-side="${line.type === "removed" ? "LEFT" : "RIGHT"}"><span class="diff-number">${line.left ?? ""}</span>
-        <span class="diff-number">${line.right ?? ""}</span>${diffMark(line.type)}<span class="diff-code" data-diff-line="${line.id}">${codeLine(line)}</span>${inline(line)}</div>${attached([line, "LEFT"], [line, "RIGHT"])}</div>`);
-      continue;
-    }
-    lines.push(start + `<div class="split-row">
-      <div class="diff-row ${old?.type ?? ""}${selection(old)}" data-stream-side="LEFT">${diffCell(old, "LEFT", codeLine)}${inline(old)}</div>
-      <div class="diff-row ${updated?.type ?? ""}${selection(updated)}" data-stream-side="RIGHT">${diffCell(updated, "RIGHT", codeLine)}${inline(updated)}</div>
-      </div>${attached([old, "LEFT"], [updated, "RIGHT"])}</div>`);
-  }
-  if (reserves && listed.some(pair => pair.some(line => line?.id === patch.at(-1).id))) lines.push(gapSpace);
-  return `<div class="patch ${split ? "split" : "unified"} ${wrap ? "wrap" : ""}" aria-label="File diff">${lines.join("")}</div>`;
+  return renderPatch(file, {
+    split, wrap, highlightsSyntax, hideWhitespace, rows, context, maxLines: Infinity,
+    emptyMessage: "GitHub did not provide a patch for this file.",
+    rowClass: selection, renderAccessory: inline, renderAttachment: attached,
+  });
 }
 
 export function createDetail({ element, engine, onClose, onUpdate, onSelect, rowFor, onApprovalHeld, onApprovalUndone }) {
@@ -2152,7 +2061,8 @@ export function createDetail({ element, engine, onClose, onUpdate, onSelect, row
       const pr = source();
       const revision = {id: selected, headSha: pr.updatedSha, baseRef: pr.baseRef};
       if (commit && !reviewingChanges()) revision.commit = commit;
-      diffContext.select(streamScope(), shown, revision, contextDelay, hideWhitespace);
+      const canRead = revision.id && revision.headSha && revision.baseRef;
+      diffContext.select(streamScope(), shown, canRead ? revision : undefined, contextDelay, hideWhitespace);
     }
   }
 
@@ -2258,7 +2168,7 @@ export function createDetail({ element, engine, onClose, onUpdate, onSelect, row
   }
 
   function onlyWhitespace(file) {
-    return hideWhitespace && file.patch && !alignedFile(file, hideWhitespace).lines.length;
+    return patchState(file, hideWhitespace) === "whitespace";
   }
 
   function fileDiffTools(file) {
@@ -3628,11 +3538,9 @@ ${escape(text)}</pre>` : "";
       case "previousFile":
       case "nextFile": {
         if (tab !== "files") return;
-        const files = fileList();
-        const index = files.findIndex(file => file.path === path);
         const delta = action === "nextFile" ? 1 : -1;
-        const next = files[index < 0 ? 0 : Math.min(Math.max(index + delta, 0), files.length - 1)];
-        if (next && next.path !== path) return command("file", next.path);
+        const next = stepFile(fileList(), path, delta).path;
+        if (next && next !== path) return command("file", next);
         return;
       }
       case "toggleMarkdownPreview": return tab === "files" ? command("toggleMarkdownPreview") : undefined;

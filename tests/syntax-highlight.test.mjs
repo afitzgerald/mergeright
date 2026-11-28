@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { escape, highlight } from "../ui/markup.js";
+import { escape, highlight } from "../ui/vendor/hunkwork/index.js";
 
 // Expected named spans for each fixture.
 const fixtures = [

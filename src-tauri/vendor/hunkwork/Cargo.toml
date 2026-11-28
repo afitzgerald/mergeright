@@ -1,0 +1,21 @@
+[package]
+name = "hunkwork"
+version = "0.1.0"
+edition = "2021"
+description = "Parse Git patches and generate unified diffs from text revisions"
+license = "MIT"
+repository = "https://github.com/afitzgerald/hunkwork"
+include = ["src/**", "tests/**", "Cargo.toml", "README.md", "LICENSE"]
+
+[features]
+cli = ["dep:serde_json"]
+
+[[bin]]
+name = "hunkwork"
+path = "src/main.rs"
+required-features = ["cli"]
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", optional = true }
+similar = "2.7"

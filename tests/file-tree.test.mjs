@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { fileOrder } from "../ui/diff-search.js";
-import { countFileThreads, filesNamedByChecks, fileTreeRows, filterFileList, newFileListMemory } from "../ui/file-tree.js";
+import { fileOrder, fileTreeRows } from "../ui/vendor/hunkwork/index.js";
+import { countFileThreads, filesNamedByChecks, filterFileList, newFileListMemory } from "../ui/file-tree.js";
 
 const [root, app, secondary, first, failing] = [
   "README.md", "app/config.rb", "app/sources/tasks/task10.rb", "app/sources/tasks/task2.rb", "spec/worker_spec.rb",

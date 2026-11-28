@@ -85,7 +85,7 @@ export function createDiffContext({readText, onReady}) {
   }
 
   function select(scope, file, revision, delay = 400, hideWhitespace = false) {
-    const model = revision?.id && revision.headSha && revision.baseRef && diffContextPlan(file, hideWhitespace);
+    const model = revision && diffContextPlan(file, hideWhitespace);
     const previous = model && state(scope, file, hideWhitespace);
     if (previous && previous === active) return;
     clearTimeout(timer);

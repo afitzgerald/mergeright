@@ -1,8 +1,8 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { alignedFile } from "../ui/diff-alignment.js";
-import { contextSections, createDiffContext, diffContextPlan, expandDiffContext } from "../ui/diff-context.js";
-import { patchHighlighter } from "../ui/markup.js";
+import {
+  alignedFile, contextSections, createDiffContext, diffContextPlan, expandDiffContext, patchHighlighter,
+} from "../ui/vendor/hunkwork/index.js";
 
 const patch = [
   "@@ -4,3 +4,3 @@", " line 4", "-old 5", "+line 5", " line 6",

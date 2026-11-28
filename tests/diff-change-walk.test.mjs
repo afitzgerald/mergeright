@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { changeGroups, walkChange } from "../ui/diff-change-walk.js";
+import { changeGroups, walkChange } from "../ui/vendor/hunkwork/index.js";
 
 test("change groups contain adjacent additions, removals and newline markers, stopping at context or a new hunk", () => {
   const patch = ["@@ -1 +1 @@", "-old", "\\ No newline at end of file", "+new", " context",

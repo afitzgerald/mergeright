@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { createDiffSearch, fileOrder, patchLines } from "../ui/diff-search.js";
+import { createDiffSearch, fileOrder, patchLines } from "../ui/vendor/hunkwork/index.js";
 
 const file = (path, content) => ({ path, patch: content && `@@ -1,2 +1,2 @@ Query in hunk header\n${content}` });
 

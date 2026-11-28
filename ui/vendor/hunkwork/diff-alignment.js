@@ -1,4 +1,4 @@
-import { escape } from "./markup.js";
+import { escape } from "./html.js";
 import { patchLines } from "./diff-search.js";
 
 const segmenter = typeof Intl.Segmenter === "function" ? new Intl.Segmenter() : null;
@@ -135,11 +135,12 @@ function alignPatch(lines) {
   return { pairs, emphasis };
 }
 
-export function alignedFile(file, hideWhitespace) {
+export function alignedFile(file, hideWhitespace, maxLines = Infinity) {
   const existing = cache.get(file);
-  if (existing && existing.source === file.patch && existing.hideWhitespace === hideWhitespace) return existing;
-  const lines = patchLines(file.patch, hideWhitespace);
-  const result = { source: file.patch, hideWhitespace, lines, ...alignPatch(lines) };
+  if (existing && existing.source === file.patch && existing.hideWhitespace === hideWhitespace &&
+    existing.maxLines === maxLines) return existing;
+  const lines = patchLines(file.patch, hideWhitespace, maxLines);
+  const result = { source: file.patch, hideWhitespace, maxLines, lines, ...alignPatch(lines) };
   cache.set(file, result);
   return result;
 }

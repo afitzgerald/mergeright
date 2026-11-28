@@ -1,0 +1,41 @@
+.file-preview-viewport {
+  --preview-surface: var(--patch-surface, var(--detail, Canvas));
+  --preview-secondary: var(--inline-secondary, var(--muted, GrayText));
+  --preview-divider: color-mix(in srgb, var(--preview-secondary) 18%, transparent);
+  --preview-caption-size: 11px;
+  container-type: inline-size; max-height: 560px; overflow: auto;
+  background: var(--preview-surface);
+}
+.file-preview-viewport.image-preview { max-height: 420px; }
+.file-preview-panes {
+  display: grid; grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 1px; background: var(--preview-divider);
+}
+.file-preview-pane { --preview-side-color: var(--danger, #c42b31); min-width: 0; background: var(--preview-surface); }
+.file-preview-pane.after { --preview-side-color: var(--good, #218344); }
+.file-preview-pane > header, .file-preview-image figcaption {
+  font-size: var(--preview-caption-size); line-height: 1.125;
+}
+.file-preview-pane > header {
+  display: flex; align-items: center; gap: 6px; min-height: 25px; padding: 6px 12px;
+  border-block-end: 1px solid var(--preview-divider);
+}
+.file-preview-pane > header strong { font-weight: 600; }
+.file-preview-dot { flex: 0 0 7px; height: 7px; border-radius: 50%; background: var(--preview-side-color); }
+.file-preview-ref { color: var(--preview-secondary); min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.file-preview-empty {
+  display: grid; place-content: center; min-height: 80px; margin: 0; text-align: center;
+  color: var(--preview-secondary, var(--muted)); font-size: var(--preview-caption-size, 12px);
+}
+.file-preview-empty[hidden], .file-preview-image[hidden] { display: none; }
+.file-preview-image { display: grid; place-items: center; gap: 8px; padding: 12px; margin: 0; }
+.file-preview-image img {
+  display: block; max-width: 100%; max-height: 355px; width: auto; height: auto; object-fit: contain;
+  outline: 1px solid color-mix(in srgb, var(--preview-secondary) 25%, transparent); outline-offset: -1px;
+  background: repeating-conic-gradient(#dedede 0% 25%, #fff 0% 50%) 0 0 / 16px 16px;
+}
+.file-preview-image figcaption { color: var(--preview-secondary); }
+.file-preview-markdown { padding: 14px; color: var(--text); font-size: 14px; line-height: 1.5; overflow-wrap: anywhere; }
+@container (max-width: 479px) {
+  .file-preview-panes { grid-template-columns: minmax(0, 1fr); }
+}
