@@ -80,6 +80,7 @@
 * { box-sizing: border-box; }
 [hidden] { display: none !important; }
 html { touch-action: manipulation; } /* no double-tap zoom; pinch still works */
+html:has(> body.mac) { overscroll-behavior: none; }
 body { margin: 0; font-family: var(--ui-font); background: var(--surface); color: var(--text); overflow: hidden; height: 100dvh; display: flex; flex-direction: column; }
 body.desktop:not(.mac) { --ui-font: Inter, system-ui, sans-serif; }
 button, input, select { font: inherit; color: inherit; }
@@ -118,6 +119,10 @@ body.focus-mode:not(.mobile) { --toolbar-offset: 0px; --list-edge: 0px; }
 /* Leave room for the native window controls in the macOS toolbar. */
 .mac .app-toolbar { flex-basis: 45px; padding-left: calc(var(--sidebar-width) + 8px); }
 .mac.compact .app-toolbar, .mac.focus-mode .app-toolbar { padding-left: 96px; }
+.mac :is(.toolbar-title, .sync-status, .org-picker summary, .org-options button, .sidebar-group h2, .sidebar .nav-button) {
+  -webkit-user-select: none; user-select: none;
+}
+.mac :is(.toolbar-title, .sync-status, .sidebar-group h2) { cursor: default; }
 .toolbar-title {
   margin: 0; font-size: 15px; font-weight: 650; color: var(--muted);
   white-space: nowrap; text-overflow: ellipsis; overflow: hidden; flex: 0 1 auto;
