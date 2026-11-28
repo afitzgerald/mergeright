@@ -174,8 +174,9 @@ function accountRow(account, state, desktop) {
     `data-settings-swipe="account" data-settings-account="${escape(account.id)}"`);
 }
 
+const linearKeyURL = "https://linear.app/settings/account/security";
+
 function linear(state, replace, desktop) {
-  const link = "https://linear.app/settings/account/security";
   const footnote = desktop ? "" :
     "A personal API key shows the issue Linear's GitHub integration links to each pull request. Create one at linear.app under Settings → Account → Security & access.";
   const explanation = desktop ? row('<span class="settings-small">Pull requests that Linear’s GitHub integration links to an issue show that issue on a Linear tab.</span>') : "";
@@ -190,7 +191,7 @@ function linear(state, replace, desktop) {
     ${row(desktop ? `<label class="settings-control"><span>Personal API key</span>
         <input type="password" name="token" class="settings-field" aria-label="Linear key" autocomplete="new-password" required></label>`
       : `<input type="password" name="token" class="settings-field" aria-label="Linear key" placeholder="Linear key" autocomplete="new-password" required>`)}
-    ${row(`<div class="settings-control">${desktop ? `<span class="settings-small">${externalLink("Create one in Linear", link)}</span>` : ""}
+    ${row(`<div class="settings-control">${desktop ? `<span class="settings-small">${externalLink("Create one in Linear", linearKeyURL)}</span>` : ""}
       <button class="settings-button" type="submit" disabled>${desktop ? "Save" : "Connect Linear"}</button></div>`)}
   </form>${explanation}`, footnote);
 }
@@ -505,10 +506,9 @@ export function createSettings({ dialog, engine, desktop, mac = desktop, onUpdat
     const firstSuccessfulSync = ready && !firstSyncReady;
     firstSyncReady = ready;
     if (!count) onboardingConsent = false;
-    if (!desktop && count && dialog.open && view === "onboarding") {
-      // A device-code request can still be awaiting its first sync when the account appears.
-      if (device) device.onboardingDismissed = true;
-      close();
+    if (!desktop && count && dialog.open && view === "onboarding" && flow === "signIn") {
+      // The account can appear while the sign-in request is still awaiting its first sync.
+      advanceFromGitHub();
     }
     if (firstSuccessfulSync) void requestOnboardingConsent();
   }
@@ -577,19 +577,46 @@ export function createSettings({ dialog, engine, desktop, mac = desktop, onUpdat
       const selector = active.matches("[data-preference]") ? "preference" : "value";
       article.querySelector(`[data-${selector}="${CSS.escape(activeKey)}"]`)?.focus({ preventScroll: true });
     }
-    if (desktop && view === "onboarding" && flow !== "signIn") {
+    if (view === "onboarding" && flow === "linear") {
+      const target = desktop ? article.querySelector('[name="token"]') : dialog.querySelector("#settings-title");
+      if (target && !desktop) target.tabIndex = -1;
+      target?.focus({ preventScroll: true });
+    } else if (desktop && view === "onboarding" && flow !== "signIn") {
       article.querySelector(".settings-form-footer .settings-primary")?.focus({ preventScroll: true });
     }
     showMessage(notice);
   }
 
-  const steps = n => `<span class="settings-steps" role="img" aria-label="Step ${n} of 3">${
-    [1, 2, 3].map(i => `<i${i === n ? " class=\"on\"" : ""}></i>`).join("")}</span>`;
+  const steps = n => `<span class="settings-steps" role="img" aria-label="Step ${n} of 4">${
+    [1, 2, 3, 4].map(i => `<i${i === n ? " class=\"on\"" : ""}></i>`).join("")}</span>`;
+
+  function renderLinearOnboarding() {
+    const title = "Connect Linear";
+    const description = "Add a personal API key to see linked Linear issues on pull requests. You can also connect Linear later in Settings.";
+    const input = `<input class="settings-field" type="password" name="token" aria-label="Linear personal API key"
+      placeholder="Linear personal API key" autocomplete="new-password" autocorrect="off" autocapitalize="off" required>`;
+    const link = externalLink("Create a key in Linear", linearKeyURL);
+    const skip = action("Skip", "skipLinear", "", desktop ? "" : "settings-text");
+    const submit = `<button type="submit" class="settings-button ${desktop ? "settings-primary" : "settings-text settings-bold"}" disabled>Connect Linear</button>`;
+    header.innerHTML = desktop ? "" : heading(title);
+    article.innerHTML = `<form class="settings-account-form" data-settings-form="linear">
+      ${desktop ? `<h2 id="settings-title">${title}</h2>
+        <p class="settings-welcome-subtitle">${description}</p>
+        ${input}${link}
+        <footer class="settings-form-footer">${steps(4)}${skip}${submit}</footer>` :
+      group("", row(`<div class="settings-signin-intro"><p>${description}</p></div>`)) +
+      group("Personal API key", row(`<span class="settings-token-link">${icon("external")}${link}</span>`) +
+        row(input) + row(action("Paste", "pasteToken", "", "settings-text")) + row(submit) + row(skip))}
+    </form>`;
+  }
 
   function renderAccountForm() {
     const onboarding = view === "onboarding";
     const button = (title, cmd, style = "") => action(title, cmd, "", style);
-    const cancel = onboarding ? "close" : "back";
+    if (onboarding && flow === "linear") {
+      renderLinearOnboarding();
+      return;
+    }
     if (desktop) {
       header.innerHTML = "";
       if (onboarding && flow === "welcome") {
@@ -627,7 +654,7 @@ export function createSettings({ dialog, engine, desktop, mac = desktop, onUpdat
             <li><kbd>${refresh}</kbd>Refresh</li>
             <li><kbd>${buckets}</kbd>Switch bucket</li>
             <li><kbd>${open}</kbd>Open the pull request in a browser</li></ul>
-        </div><footer class="settings-form-footer">${steps(3)}${button("Start", "start", "settings-primary")}</footer>`;
+        </div><footer class="settings-form-footer">${button("Start", "start", "settings-primary")}</footer>`;
         return;
       }
       const form = `<form class="settings-account-form" data-settings-form="account">
@@ -786,29 +813,48 @@ export function createSettings({ dialog, engine, desktop, mac = desktop, onUpdat
     if (submit) submit.disabled = !ready || form.hasAttribute("aria-busy");
   }
 
+  function finishOnboarding() {
+    close();
+    onboardingConsent = true;
+    void requestOnboardingConsent();
+  }
+
+  function finishLinearStep() {
+    if (desktop) {
+      flow = "done";
+      render();
+    } else finishOnboarding();
+  }
+
+  function advanceFromGitHub() {
+    cancelDevice();
+    if (state?.linearConfigured) {
+      finishLinearStep();
+    } else {
+      flow = "linear";
+      render();
+    }
+  }
+
   async function signedIn(account, session) {
     if (ownsSignIn(session)) cancelDevice();
     await onUpdate();
     if (ownsSignIn(session)) {
-      const loading = load();
-      session.generation = generation;
-      await loading;
-      if (ownsSignIn(session)) {
-        if (view === "onboarding" && desktop) {
-          justSignedIn = account?.login || state.accounts.at(-1)?.login || "";
-          flow = "done";
-          render();
-        } else if (view === "onboarding") close();
-        else route("main");
+      if (!desktop && view === "onboarding") {
+        if (flow === "signIn") advanceFromGitHub();
+      } else {
+        const loading = load();
+        session.generation = generation;
+        await loading;
+        if (ownsSignIn(session)) {
+          if (view === "onboarding") {
+            justSignedIn = account?.login || state.accounts.at(-1)?.login || "";
+            advanceFromGitHub();
+          } else route("main");
+        }
       }
     }
-    if (!desktop) {
-      if (session.view === "onboarding") {
-        onboardingConsent = true;
-        await requestOnboardingConsent();
-      }
-      await refreshPermission();
-    }
+    if (!desktop) await refreshPermission();
   }
 
   async function requestCode() {
@@ -833,7 +879,7 @@ export function createSettings({ dialog, engine, desktop, mac = desktop, onUpdat
       try {
         if (Date.now() >= attempt.expires) throw new Error("The device code expired. Request a new code.");
         const result = await engine("devicePoll", { host, deviceCode: attempt.deviceCode });
-        if (attempt !== device && !(attempt.onboardingDismissed && result.authorized)) return;
+        if (attempt !== device) return;
         const status = result.status ?? result.error;
         if (result.authorized) {
           await signedIn(undefined, session);
@@ -902,7 +948,7 @@ export function createSettings({ dialog, engine, desktop, mac = desktop, onUpdat
   });
 
   dialog.addEventListener("cancel", (event) => {
-    if (!desktop && view === "onboarding") {
+    if (view === "onboarding" && (!desktop || article.querySelector('form[data-settings-form="linear"][aria-busy]'))) {
       event.preventDefault();
       return;
     }
@@ -984,11 +1030,8 @@ export function createSettings({ dialog, engine, desktop, mac = desktop, onUpdat
       switch (control.dataset.settings) {
         case "close": close(); break;
         case "back": cancelDevice(); route("main"); break;
-        case "start":
-          close();
-          onboardingConsent = true;
-          await requestOnboardingConsent();
-          break;
+        case "start": finishOnboarding(); break;
+        case "skipLinear": finishLinearStep(); break;
         case "pane":
           pane = value;
           article.querySelector(".settings-content").scrollTop = 0;
@@ -1076,13 +1119,27 @@ export function createSettings({ dialog, engine, desktop, mac = desktop, onUpdat
         updateCredentialSubmit(form);
       });
     } else if (form.dataset.settingsForm === "linear") {
-      if (!submit || submit.disabled) return;
+      const token = fields.token.trim();
+      if (!submit || submit.disabled || !token) return;
+      const onboarding = view === "onboarding";
+      const skip = form.querySelector('[data-settings="skipLinear"]');
+      const paste = form.querySelector('[data-settings="pasteToken"]');
       form.setAttribute("aria-busy", "true");
+      if (skip) skip.disabled = true;
+      if (paste) paste.disabled = true;
       run(submit, async () => {
-        replaceLinear = false;
-        await update("configureLinear", { token: fields.token.trim() });
+        if (onboarding) {
+          await engine("configureLinear", { token });
+          if (form.isConnected) finishLinearStep();
+          await onUpdate();
+        } else {
+          replaceLinear = false;
+          await update("configureLinear", { token });
+        }
       }).finally(() => {
         form.removeAttribute("aria-busy");
+        if (skip) skip.disabled = false;
+        if (paste) paste.disabled = false;
         updateCredentialSubmit(form);
       });
     }

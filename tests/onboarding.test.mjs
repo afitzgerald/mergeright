@@ -59,7 +59,7 @@ test("device authorization polls immediately, keeps the grant host, and honors s
   ]);
 });
 
-test("the signed-out phone root stays modal until an account appears", async () => {
+test("phone onboarding stays modal through GitHub sign-in and lets users skip Linear", async () => {
   globalThis.document = {addEventListener() {}};
   globalThis.window = {addEventListener() {}};
   const body = {scrollTop:0, querySelector:()=>null, replaceChildren() {}};
@@ -95,10 +95,13 @@ test("the signed-out phone root stays modal until an account appears", async () 
       this.dispatchEvent(new Event("close"));
     },
   });
+  let linearConfigured = false;
+  const calls = [];
   const engine = async action => {
-    if (action === "settings") return {accounts:[], preferences:{}};
-    assert.equal(action, "notificationStatus");
-    return undefined;
+    if (action === "settings") return {accounts:[], preferences:{}, linearConfigured};
+    calls.push(action);
+    assert.equal(action, "requestNotifications");
+    return true;
   };
   const settings = createSettings({dialog, engine, desktop:false, onUpdate:async()=>{}});
   await settings.open(true);
@@ -106,9 +109,18 @@ test("the signed-out phone root stays modal until an account appears", async () 
   assert.equal(dialog.dispatchEvent(new Event("cancel", {cancelable:true})), false);
   settings.observeAccounts(0);
   assert.equal(dialog.open, true);
-  settings.observeAccounts(1);
+  settings.observeAccounts(1, "synced");
+  assert.equal(dialog.modal, true);
+  assert.match(body.innerHTML, /data-settings="skipLinear"/);
+  settings.observeAccounts(1, "synced");
+  assert.equal(dialog.open, true);
+  assert.deepEqual(calls, []);
+  dialog.closest = () => ({dataset: {settings: "skipLinear"}});
+  dialog.dispatchEvent(new Event("click"));
   assert.equal(dialog.open, false);
+  assert.deepEqual(calls, ["requestNotifications"]);
 
+  linearConfigured = true;
   await settings.open();
   assert.equal(dialog.open, true);
   assert.equal(dialog.modal, false);
@@ -186,7 +198,7 @@ for (const [formKind, actionName] of [["account", "addAccount"], ["linear", "con
   });
 }
 
-test("desktop onboarding explains the five buckets before sign-in", async () => {
+test("desktop onboarding explains the five buckets and offers Linear after device sign-in", async () => {
   globalThis.document = { addEventListener() {} };
   globalThis.window = { addEventListener() {} };
   const article = { querySelector: () => null };
@@ -198,8 +210,15 @@ test("desktop onboarding explains the five buckets before sign-in", async () => 
     querySelector: selector => elements.get(selector),
     addEventListener: (event, handler) => handlers.set(event, handler),
   };
-  const engine = async () => ({ accounts: [], preferences: {}, oauthAvailable: false });
-  await createSettings({ dialog, engine, desktop: true }).open(true);
+  let accounts = [];
+  const engine = async command => {
+    if (command === "settings") return { accounts, preferences: {}, oauthAvailable: true };
+    if (command === "deviceCode") return { deviceCode: "fixture-device", verificationUri: "https://github.com/login/device" };
+    assert.equal(command, "devicePoll");
+    accounts = [{ login: "octocat" }];
+    return { authorized: true };
+  };
+  await createSettings({ dialog, engine, desktop: true, onUpdate: async () => {} }).open(true);
   const click = settings => handlers.get("click")({ target: { closest: () => ({ dataset: { settings } }) } });
   click("concepts");
   for (const bucket of ["Needs my review", "My pull requests", "Watching", "Following", "Drafts"]) {
@@ -210,4 +229,11 @@ test("desktop onboarding explains the five buckets before sign-in", async () => 
   click("concepts");
   click("welcome");
   assert.match(article.innerHTML, /One inbox for every pull request/);
+  click("continue");
+  click("deviceCode");
+  await new Promise(resolve => setImmediate(resolve));
+  assert.match(article.innerHTML, /Connect Linear/);
+  assert.match(article.innerHTML, /Step 4 of 4/);
+  click("skipLinear");
+  assert.match(article.innerHTML, /You're in, octocat/);
 });
