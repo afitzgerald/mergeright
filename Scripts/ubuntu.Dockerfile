@@ -15,6 +15,7 @@ COPY --from=rust /usr/local/cargo/bin /usr/local/cargo/bin
 WORKDIR /src
 COPY src-tauri src-tauri
 COPY ui ui
+COPY docs/keyboard.md docs/
 COPY LICENSE THIRD_PARTY_NOTICES.md WhatsNew.md ./
 ARG VERSION
 # The release's build number: What's New is compiled in with it (src-tauri/src/whats_new.rs).
