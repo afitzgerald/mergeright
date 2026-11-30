@@ -1611,6 +1611,47 @@ for (const platform of ["desktop", "mobile"]) {
   });
 }
 
+test("iPhone file-list Done opens bookmarks and then returns to the pull request", async () => {
+  const open = detailScreen("mobile", "conversation", false, async action => action === "detail" ? {
+    pr:{id:"p"}, files:[{path:"marked.js"}, {path:"unmarked.js"}], bookmarks:["marked.js"],
+  } : null);
+  await open("p");
+  const files = await open.click("tab", "files");
+  assert.match(files, /<div class="file-stepper"><button[^>]*data-detail="finishFiles"\s+title="Opens bookmarked files">Done/);
+  const bookmarked = await open.click("finishFiles");
+  assert.match(bookmarked, /1 bookmarked/);
+  assert.doesNotMatch(bookmarked, /unmarked\.js/);
+  const overview = await open.click("finishFiles");
+  assert.match(overview, /class="phone-files-link"/);
+  assert.doesNotMatch(overview, /data-detail="finishFiles"/);
+});
+
+test("iPhone re-review Done only considers bookmarks in the comparison", async () => {
+  const outside = {path:"outside.js"};
+  const inside = {path:"inside.js"};
+  for (const bookmarks of [[outside.path], [outside.path, inside.path]]) {
+    const open = detailScreen("mobile", "conversation", false, async action => {
+      if (action === "write") return [inside];
+      if (action === "detail") return {
+        pr:{id:"p", updatedSha:"new", lastReviewedSha:"old", rerequested:true},
+        files:[outside, inside], bookmarks,
+      };
+    });
+    const comparison = await open("p");
+    assert.match(comparison, /Changes since my last review/);
+    assert.match(comparison, /data-detail="finishFiles"/);
+    const finished = await open.click("finishFiles");
+    if (bookmarks.includes(inside.path)) {
+      assert.match(finished, /1 bookmarked/);
+      assert.match(finished, /inside\.js/);
+      assert.doesNotMatch(finished, /outside\.js/);
+      assert.match(await open.click("finishFiles"), /class="phone-files-link"/);
+    } else {
+      assert.match(finished, /class="phone-files-link"/);
+    }
+  }
+});
+
 test("an unavailable comparison opens the full diff and explains the fallback", async () => {
   const open = detailScreen("desktop", "conversation", false, async action => {
     if (action === "write") throw new Error("Reviewed commit is unavailable");

@@ -1087,7 +1087,7 @@ export function createDetail({ element, engine, onClose, onUpdate, onSelect, row
           detailLoadStatus()}
       </div>
       ${mobile && onDetail ? actionBar(pr) : ""}
-      ${mobile && visible && tab === "files" && path ? fileStepper() : ""}
+      ${mobile && visible && tab === "files" ? fileStepper() : ""}
       ${!mobile && visible && visibleTab() === "conversation" && !/merged|closed/i.test(data.state ?? pr.state ?? "") ? desktopComment() : ""}
       ${mergeVisible ? mergeConfirmation(pr) : mobile && composer ? reviewComposer(true) : ""}
       ${mobile && tab === "files" && path === outdatedSheetPath && outdatedSheetPath ? outdatedSheet() : ""}
@@ -1962,7 +1962,16 @@ export function createDetail({ element, engine, onClose, onUpdate, onSelect, row
     </div>`;
   }
 
+  function hasBookmarksToReview() {
+    const bookmarks = data.bookmarks ?? [];
+    return !bookmarkFilter && bookmarks.length > 0 &&
+      (commitFiles ?? data.files ?? []).some(file => bookmarks.includes(file.path));
+  }
+
   function fileStepper() {
+    const done = `<button class="review-control" type="button" data-detail="finishFiles"
+      title="${hasBookmarksToReview() ? "Opens bookmarked files" : "Back to the pull request"}">Done</button>`;
+    if (!path) return `<div class="file-stepper">${done}</div>`;
     const files = scopedFiles();
     const index = files.findIndex((file) => file.path === path);
     if (index < 0) return "";
@@ -1971,13 +1980,11 @@ export function createDetail({ element, engine, onClose, onUpdate, onSelect, row
     const previous = files.slice(0, index).findLast((file) => marked.has(file.path));
     const next = files.slice(index + 1).find((file) => marked.has(file.path));
     const place = stepping.findIndex((file) => file.path === path);
-    const reviewBookmarks = !bookmarkFilter && (data.bookmarks ?? []).length > 0;
     const jump = (title, glyph, target) => target ? reviewButton(title,"file",glyph,{value:target.path,hiddenTitle:true}) :
       `<button class="review-control" type="button" aria-label="${title}" disabled>${icon(glyph)}</button>`;
     return `<nav class="file-stepper" aria-label="Changed file navigation">
       ${jump("Previous file","up",previous)}<small>${place < 0 ? "–" : place + 1} of ${stepping.length}</small>${jump("Next file","down",next)}
-      <span class="action-divider"></span><button class="review-control" type="button" data-detail="finishFiles"
-        title="${reviewBookmarks ? "Opens bookmarked files" : "Back to the pull request"}">Done</button></nav>`;
+      <span class="action-divider"></span>${done}</nav>`;
   }
 
   function outdatedPanel(filePath) {
@@ -2843,13 +2850,9 @@ ${escape(text)}</pre>` : "";
         moved = true;
         break;
       case "finishFiles": {
-        const reviewBookmarks = !bookmarkFilter && (data.bookmarks ?? []).length > 0;
+        const reviewBookmarks = hasBookmarksToReview();
         switchFile(undefined);
         if (!reviewBookmarks) tab = previousPage;
-        else {
-          commit = undefined;
-          commitFiles = undefined;
-        }
         bookmarkFilter = reviewBookmarks;
         diffFind = false;
         diffSearch.setQuery("");
