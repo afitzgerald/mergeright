@@ -67,6 +67,7 @@ let focusMode = false;
 let shelfTimer;
 let restoreScroll;
 let reportedError;
+let reportedAt; // syncedAt when reportedError was set
 let dismissedSyncError;
 const lastInboxHTML = new Map();
 const inboxScroll = new Map();
@@ -149,6 +150,7 @@ function closeScopeMenu(restoreFocus = false) {
 
 function report(error) {
   reportedError = String(error);
+  reportedAt = current?.syncedAt;
   dismissedSyncError = undefined;
   if (current) { renderStatus(); renderBanners(); }
   else setHTML("rows", `<div class="placeholder">
@@ -180,6 +182,8 @@ async function refreshView() {
       }
       if (linked || approvedSelection !== snapshot.selected) approvedSelection = undefined;
       current = snapshot;
+      // A sync that finished after the report, with no error, clears the old message.
+      if (reportedError && !snapshot.syncError && snapshot.syncedAt !== reportedAt) reportedError = undefined;
       if (linked) {
         pendingPhoneRoute = undefined;
         currentDeepLink = snapshot.openSerial;
