@@ -3,11 +3,12 @@ import { readFileSync } from "node:fs";
 import test from "node:test";
 import { createDetail } from "../ui/detail.js";
 
-function detailScreen(platform, firstDetailTab, focused = false, engineOverride, onSelect) {
+function detailScreen(platform, firstDetailTab, focused = false, engineOverride, onSelect, gestures) {
   const classes = new Set([platform]);
   if (focused) classes.add("focus-mode");
   const classList = {
     contains: (name) => classes.has(name),
+    add: (name) => classes.add(name),
     toggle: (name, active) => active ? classes.add(name) : classes.delete(name),
     remove: (name) => classes.delete(name),
   };
@@ -15,12 +16,14 @@ function detailScreen(platform, firstDetailTab, focused = false, engineOverride,
   const handlers = new Map();
   let linkedId = "linked";
   const element = {
-    innerHTML: "", classList, style: { setProperty() {} },
+    innerHTML: "", classList, style: { setProperty() {}, removeProperty() {} },
+    clientWidth: 390, getBoundingClientRect: () => ({ left: 0 }),
     querySelector: () => null, addEventListener: (type, handler) => handlers.set(type, handler),
   };
   const view = createDetail({
     element,
     onSelect,
+    ...gestures,
     onUpdate: async () => {},
     engine: engineOverride ?? (async (action, { id }) => action === "cachedDetail" ? null : ({
       pr: { id, author: "reviewer", title: "Review" },
@@ -56,6 +59,54 @@ function detailScreen(platform, firstDetailTab, focused = false, engineOverride,
   open.linkIssue = (id) => { linkedId = id; };
   return open;
 }
+
+test("phone detail swipes request the next or previous PR without taking over back, scrolling, or controls", async (t) => {
+  const actions = [];
+  globalThis.getComputedStyle = () => ({ overflowX: "auto" });
+  t.after(() => { delete globalThis.getComputedStyle; });
+  const open = detailScreen("mobile", "conversation", false, undefined, undefined, {
+    onSwipePR: async (id, step) => actions.push([id, step]),
+    onClose: async () => actions.push("back"),
+  });
+  await open("linked");
+  async function swipe(x, dx, dy = 0, { control, cancelled, horizontalScroll, multitouch } = {}) {
+    const touch = (clientX, clientY) => ({ clientX, clientY });
+    const target = {
+      closest: selector => control && selector.includes("button") ? target : null,
+      parentElement: horizontalScroll ? { scrollWidth: 600, clientWidth: 350 } : null,
+    };
+    await open.dispatch("touchstart", { target, touches: [touch(x, 0)] });
+    if (multitouch) await open.dispatch("touchstart", { target, touches: [touch(x, 0), touch(x + 20, 0)] });
+    const move = { touches: [touch(x + dx / 2, dy / 2)], cancelable: true,
+      preventDefault() { this.defaultPrevented = true; } };
+    await open.dispatch("touchmove", move);
+    await open.dispatch(cancelled ? "touchcancel" : "touchend", {
+      touches: [], changedTouches: [touch(x + dx, dy)], preventDefault() {},
+    });
+    return Boolean(move.defaultPrevented);
+  }
+  assert.equal(await swipe(230, -150), true);
+  assert.equal(await swipe(120, 150), true);
+  assert.equal(await swipe(10, 150), true);
+  assert.equal(await swipe(120, 15, 150), false);
+  assert.equal(await swipe(120, 150, 0, { control: true }), false);
+  assert.equal(await swipe(120, 150, 0, { horizontalScroll: true }), false);
+  assert.equal(await swipe(120, 150, 0, { multitouch: true }), false);
+  await swipe(120, 60);
+  await swipe(120, 150, 0, { cancelled: true });
+  await open.click("tab", "files");
+  assert.equal(await swipe(120, 150), false);
+  assert.deepEqual(actions, [["linked", 1], ["linked", -1], "back"]);
+});
+
+test("swiping to a re-review keeps its overview open", async () => {
+  const open = detailScreen("mobile", "conversation", false, async (action, { id }) => action === "detail" ? {
+    pr: { id, updatedSha: "new", rerequested: true },
+    files: [{ path: "example.js", patch: "@@ -1 +1 @@\n-old\n+new" }],
+  } : null);
+  assert.match(await open("tapped"), /data-detail="backDetail"/);
+  assert.match(await open("swiped", undefined, { id: "swiped", overview: true }), /class="phone-files-link"/);
+});
 
 for (const platform of ["desktop", "mobile"]) {
   test(platform + " opens linked issues and falls back for an unlinked PR", async () => {
