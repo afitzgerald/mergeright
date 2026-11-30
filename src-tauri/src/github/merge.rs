@@ -36,7 +36,7 @@ impl GitHub<'_> {
             .json(&json!({
                 "query": "query PullFields { __type(name: \"PullRequest\") { fields { name } } }"
             }));
-        let reply = json_request(request, true).await?;
+        let reply = json_request("github.pull_fields", request, true).await?;
         // GHES through 3.23 documents only synchronous REST merge. Select the endpoint
         // before submitting: a 404 from a write can also mean the PR is inaccessible.
         let enterprise_version = reply.header("x-github-enterprise-version").and_then(|v| {
@@ -372,7 +372,7 @@ impl PreparedMerge<'_> {
                 api,
             } => (request, token, api),
         };
-        let reply = match json_reply(request).await {
+        let reply = match json_reply("github.merge_submit", request, 1).await {
             Ok(reply) => reply,
             Err(error) if error.retry_at.is_some() => {
                 return MergeOutcome::Failed {
@@ -456,6 +456,7 @@ async fn poll(
             uuid,
         ])?;
         let reply = json_request(
+            "github.merge_poll",
             github
                 .request(Method::GET, url)?
                 .header("X-GitHub-Api-Version", "2026-03-10"),
@@ -477,7 +478,7 @@ async fn poll(
     let query = format!("query MergeState($id: ID!) {{ node(id:$id) {{ ... on PullRequest {{ state headRefOid {} }} }} }}",
         if fields.queue { "isInMergeQueue" } else { "" });
     let data = github
-        .graphql_request(&query, json!({"id":attempt.node_id}))
+        .graphql_request("github.merge_state", &query, json!({"id":attempt.node_id}))
         .await?;
     let item = &data["node"];
     Ok(match required(item, "state")? {
