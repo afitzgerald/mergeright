@@ -8,7 +8,10 @@ use objc2_app_kit::{
     NSApplicationDidResignActiveNotification, NSWindow, NSWindowStyleMask, NSWorkspace,
     NSWorkspaceDidWakeNotification, NSWorkspaceWillSleepNotification,
 };
-use objc2_foundation::{ns_string, NSNotification, NSNotificationCenter, NSUserDefaults};
+use objc2_foundation::{
+    ns_string, NSNotification, NSNotificationCenter, NSProcessInfo,
+    NSProcessInfoPowerStateDidChangeNotification, NSUserDefaults,
+};
 use serde::{Deserialize, Serialize};
 use tauri::{
     image::Image,
@@ -358,7 +361,24 @@ pub fn init(app: &mut App, demo: bool) -> tauri::Result<()> {
 fn observe_lifecycle(engine: &Engine) {
     let main = MainThreadMarker::new().expect("desktop setup runs on the main thread");
     engine.set_active(NSApplication::sharedApplication(main).isActive());
+    let process = NSProcessInfo::processInfo();
+    engine.set_low_power(process.isLowPowerModeEnabled());
     let application = NSNotificationCenter::defaultCenter();
+    {
+        let engine = engine.clone();
+        let block = RcBlock::new(move |_: NonNull<NSNotification>| {
+            engine.set_low_power(NSProcessInfo::processInfo().isLowPowerModeEnabled());
+        });
+        // The default center retains the observer for the life of the application.
+        unsafe {
+            application.addObserverForName_object_queue_usingBlock(
+                Some(NSProcessInfoPowerStateDidChangeNotification),
+                None,
+                None,
+                &block,
+            )
+        };
+    }
     let workspace = NSWorkspace::sharedWorkspace().notificationCenter();
     // These notification names are AppKit process-wide constants. The centers retain each
     // observer for the life of the application, including while its windows are hidden.

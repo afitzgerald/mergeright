@@ -39,6 +39,9 @@ static IOS_ENGINE: std::sync::OnceLock<Engine> = std::sync::OnceLock::new();
 static IOS_ACTIVE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 #[cfg(target_os = "ios")]
+static IOS_LOW_POWER: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+#[cfg(target_os = "ios")]
 // A cold launch may be for BGAppRefreshTask alone. Only UIKit starts the foreground poll.
 static IOS_SUSPENDED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
 
@@ -165,6 +168,15 @@ pub extern "C" fn mergeright_ios_set_suspended(suspended: bool) {
 
 #[cfg(target_os = "ios")]
 #[no_mangle]
+pub extern "C" fn mergeright_ios_set_low_power(low_power: bool) {
+    IOS_LOW_POWER.store(low_power, Ordering::Relaxed);
+    if let Some(engine) = IOS_ENGINE.get() {
+        engine.set_low_power(low_power);
+    }
+}
+
+#[cfg(target_os = "ios")]
+#[no_mangle]
 pub extern "C" fn mergeright_ios_flush(generation: u64, complete: extern "C" fn(u64, bool)) {
     if let Some(engine) = IOS_ENGINE.get().cloned() {
         tauri::async_runtime::spawn(async move {
@@ -266,6 +278,7 @@ pub fn run() {
             let _ = IOS_ENGINE.set(engine.clone());
             engine.set_active(IOS_ACTIVE.load(Ordering::Relaxed));
             engine.set_suspended(IOS_SUSPENDED.load(Ordering::Relaxed));
+            engine.set_low_power(IOS_LOW_POWER.load(Ordering::Relaxed));
             if let Ok(mut waiting) = IOS_PENDING_LINKS.lock() {
                 drain_ios_links(&mut waiting);
             }
