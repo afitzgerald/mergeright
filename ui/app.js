@@ -81,6 +81,7 @@ const detailView = createDetail({
   element: detail,
   engine,
   onSelect: (id) => dispatch(`open:${id}`),
+  onSwipePR: selectAdjacentPR,
   rowFor: (id) => findRow(id),
   onClose: async () => {
     focusMode = false;
@@ -180,6 +181,7 @@ async function refreshView() {
       if (linked || approvedSelection !== snapshot.selected) approvedSelection = undefined;
       current = snapshot;
       if (linked) {
+        pendingPhoneRoute = undefined;
         currentDeepLink = snapshot.openSerial;
         const linkedBucket = desktop ? snapshot.selectedBucket : snapshot.selectedRow?.phoneTab;
         if (linkedBucket && linkedBucket !== bucket) changeInboxBucket(linkedBucket);
@@ -638,6 +640,14 @@ function readLocalMarks() {
   catch { return {}; }
 }
 
+async function selectAdjacentPR(id, step) {
+  if (selectInFlight || current?.selected !== id) return;
+  const visible = visibleRows();
+  const index = visible.findIndex(row => row.id === id);
+  const neighbor = index < 0 ? undefined : visible[index + step];
+  if (neighbor) await selectPR(neighbor.id, true, { id: neighbor.id, overview: true });
+}
+
 async function advanceAfterApproval(id) {
   if (current?.selected !== id) return;
   approvedSelection = id;
@@ -693,13 +703,18 @@ function updateTray() {
   });
 }
 
-async function selectPR(id, reveal = false) {
+async function selectPR(id, reveal = false, route) {
   if (!desktop) phonePush = undefined;
   selectInFlight = true;
+  pendingPhoneRoute = route;
   try {
-    await engine("select", { id, bucket, openSerial: current?.openSerial });
+    const accepted = await engine("select", { id, bucket, openSerial: current?.openSerial });
+    if (!accepted && pendingPhoneRoute === route) pendingPhoneRoute = undefined;
     await refreshView();
     if (reveal && id) rows.querySelector(`[data-pr="${CSS.escape(id)}"]`)?.scrollIntoView({ block: "nearest" });
+  } catch (error) {
+    if (pendingPhoneRoute === route) pendingPhoneRoute = undefined;
+    throw error;
   } finally {
     selectInFlight = false;
   }
@@ -725,12 +740,7 @@ async function selectBucket(id) {
   changeInboxBucket(id);
   window.document.body.classList.remove("focus-mode");
   focusMode = false;
-  pendingPhoneRoute = resumed;
-  try {
-    await selectPR(resumed?.id);
-  } finally {
-    if (pendingPhoneRoute === resumed) pendingPhoneRoute = undefined;
-  }
+  await selectPR(resumed?.id, false, resumed);
 }
 
 function changeInboxBucket(id) {

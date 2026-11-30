@@ -215,7 +215,7 @@ function patchView(file, threads, split, wrap, highlightsSyntax, hideWhitespace,
   });
 }
 
-export function createDetail({ element, engine, onClose, onUpdate, onSelect, rowFor, onApprovalHeld, onApprovalUndone }) {
+export function createDetail({ element, engine, onClose, onUpdate, onSelect, onSwipePR, rowFor, onApprovalHeld, onApprovalUndone }) {
   let selected;
   let summary;
   let loadedSummary;
@@ -485,7 +485,7 @@ export function createDetail({ element, engine, onClose, onUpdate, onSelect, row
     }
     if (!mobile && tab === "files" && !path) path = initialStreamPath();
     const pr = source();
-    if (firstLoad && mobile && route?.id === selected) {
+    if (firstLoad && mobile && route?.id === selected && !route.overview) {
       const sameRevision = route.head === pr.updatedSha && route.base === pr.baseRef &&
         (!summary?.updatedSha || route.head === summary.updatedSha) && (!summary?.baseRef || route.base === summary.baseRef);
       if (!sameRevision && !route.followRevision) return false;
@@ -559,6 +559,7 @@ export function createDetail({ element, engine, onClose, onUpdate, onSelect, row
   async function load(route = data ? undefined : retryRoute, preserveTicketEditor) {
     const generation = ++request;
     const id = selected;
+    // Swiping through the inbox keeps the overview available even on PRs awaiting re-review.
     const initialOpen = !data && !route;
     const initialScopeRequest = scopeRequest;
     loadedSummary = summary;
@@ -3603,7 +3604,7 @@ ${escape(text)}</pre>` : "";
   }
 
   if (mobile) {
-    let backSwipe;
+    let navigationSwipe;
     let fileSwipe;
     let revealedFile;
     let titleHold;
@@ -3676,46 +3677,70 @@ ${escape(text)}</pre>` : "";
     element.addEventListener("pointerup", settleFileSwipe);
     element.addEventListener("pointercancel", settleFileSwipe);
 
-    function resetBackSwipe() {
-      backSwipe = undefined;
+    function resetNavigationSwipe() {
+      navigationSwipe = undefined;
       element.style.removeProperty("--back-swipe-offset");
       element.classList.remove("back-swiping");
     }
+    const swipeOverlay = "dialog[open], .detail-context-menu:not([hidden]), .review-more[open]";
     element.addEventListener("touchstart", event => {
+      if (navigationSwipe) resetNavigationSwipe();
       const horizontalDiff = event.target.closest(".diff-stream-scroll");
-      if (!selected || event.touches.length !== 1 || element.querySelector("dialog[open]") ||
-          event.target.closest("button, input, textarea, select, a, [contenteditable]") ||
-          (horizontalDiff && horizontalDiff.scrollWidth > horizontalDiff.clientWidth)) {
-        resetBackSwipe();
-        return;
-      }
+      if (!selected || event.defaultPrevented || event.touches.length !== 1 || element.querySelector(swipeOverlay) ||
+          event.target.closest("button, input, textarea, select, a, summary, [contenteditable]") ||
+          (horizontalDiff && horizontalDiff.scrollWidth > horizontalDiff.clientWidth)) return;
       const {clientX: x, clientY: y} = event.touches[0];
-      if (x - element.getBoundingClientRect().left <= 22) backSwipe = {x, y, route: tab, file: path, id: selected};
+      const back = x - element.getBoundingClientRect().left <= 22;
+      if (!back) {
+        if (!onSwipePR || (tab !== "conversation" && tab !== "ticket")) return;
+        // Let wide code blocks, tables and other carousels keep their own horizontal scroll.
+        for (let target = event.target; target && target !== element; target = target.parentElement) {
+          if (target.scrollWidth > target.clientWidth && /^(auto|scroll)$/.test(getComputedStyle(target).overflowX)) return;
+        }
+      }
+      navigationSwipe = {x, y, back, route: tab, file: path, id: selected};
     }, {passive: true});
     element.addEventListener("touchmove", event => {
-      if (!backSwipe || event.touches.length !== 1) return;
-      const dx = event.touches[0].clientX - backSwipe.x;
-      const dy = event.touches[0].clientY - backSwipe.y;
-      if (!backSwipe.active) {
-        if (Math.abs(dy) > 12 || dx < -10) return resetBackSwipe();
-        if (dx < 12) return;
-        backSwipe.active = true;
-        element.classList.add("back-swiping");
+      const swipe = navigationSwipe;
+      if (!swipe) return;
+      if (event.defaultPrevented || !event.cancelable || event.touches.length !== 1) return resetNavigationSwipe();
+      const dx = event.touches[0].clientX - swipe.x;
+      const dy = event.touches[0].clientY - swipe.y;
+      if (!swipe.active) {
+        if (swipe.back ? Math.abs(dy) > 12 || dx < -10 : Math.abs(dy) >= 12 && Math.abs(dy) >= Math.abs(dx)) {
+          return resetNavigationSwipe();
+        }
+        if (Math.abs(dx) < 12 || (!swipe.back && Math.abs(dx) < 1.5 * Math.abs(dy))) return;
+        swipe.active = true;
+        if (swipe.back) element.classList.add("back-swiping");
       }
       event.preventDefault();
-      element.style.setProperty("--back-swipe-offset", `${Math.max(0, dx)}px`);
+      if (swipe.back) element.style.setProperty("--back-swipe-offset", `${Math.max(0, dx)}px`);
     }, {passive: false});
     element.addEventListener("touchend", event => {
-      const swipe = backSwipe;
-      resetBackSwipe();
-      if (!swipe?.active) return;
+      const swipe = navigationSwipe;
+      if (!swipe) return;
+      resetNavigationSwipe();
+      if (!swipe.active || event.defaultPrevented || event.touches.length) return;
       event.preventDefault();
-      if (swipe.id !== selected || swipe.route !== tab || swipe.file !== path ||
-          event.changedTouches[0].clientX - swipe.x < Math.min(96, element.clientWidth / 4)) return;
-      if (tab === "conversation" || tab === "ticket") onClose().catch(cause => showMessage(String(cause)));
-      else command(tab === "files" && path ? "backFiles" : "backDetail").catch(cause => showMessage(String(cause)));
+      if (swipe.id !== selected || swipe.route !== tab || swipe.file !== path || element.querySelector(swipeOverlay)) return;
+      const {clientX: x, clientY: y} = event.changedTouches[0];
+      const dx = x - swipe.x;
+      const distance = Math.min(96, element.clientWidth / 4);
+      const report = cause => showMessage(String(cause));
+      if (!swipe.back) {
+        if (Math.abs(dx) >= distance && Math.abs(dx) >= 1.5 * Math.abs(y - swipe.y)) {
+          onSwipePR(selected, dx < 0 ? 1 : -1).catch(report);
+        }
+        return;
+      }
+      if (dx < distance) return;
+      if (tab === "conversation" || tab === "ticket") onClose().catch(report);
+      else command(tab === "files" && path ? "backFiles" : "backDetail").catch(report);
     }, {passive: false});
-    element.addEventListener("touchcancel", resetBackSwipe, {passive: true});
+    element.addEventListener("touchcancel", () => {
+      if (navigationSwipe) resetNavigationSwipe();
+    }, {passive: true});
   }
 
   return { open, applyChecks, shortcut, setDiffPreferences, search, stepDiffFind, closeDiffFind, hasQueuedDraft, phoneRoute,
