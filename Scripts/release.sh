@@ -22,9 +22,9 @@
 # windows, ubuntu and android each build and publish one kind, at the Homebrew version.
 #
 # ios, macos and both need DEVELOPMENT_TEAM (your Apple team ID). On a Mac it defaults to the
-# team of the Apple Development certificate in the login keychain. XC_AUTH carries an App Store
-# Connect key on a runner; left empty, xcodebuild signs and uploads as the Apple ID in Xcode >
-# Settings > Accounts. EXPORT_DESTINATION=export writes the signed package or ipa into a
+# team of the Apple Development certificate in the login keychain. TestFlight requires
+# ASC_KEY_PATH, ASC_KEY_ID and ASC_ISSUER_ID for automatic signing and upload.
+# EXPORT_DESTINATION=export writes the signed package or ipa into a
 # folder instead of uploading it, to check the signing without publishing a build.
 # RELEASE=0 skips the notes and the GitHub release. Needs `gh` signed in (GH_TOKEN on a runner).
 set -euo pipefail
@@ -73,12 +73,23 @@ elif [[ "$platform" != zip && $follows_mac = false ]]; then
     # A runner passes DEVELOPMENT_TEAM. A Mac can take it from its Apple Development certificate.
     DEVELOPMENT_TEAM=$("$tools_dir/apple-team.sh")
 fi
-# A laptop can sign and upload with an App Store Connect key instead of the Apple ID session in
-# Xcode, which Apple expires from time to time. See .envrc.example. An XC_AUTH passed in wins.
-if [[ $follows_mac = false ]] && [ -z "${XC_AUTH:-}" ] && [ -n "${ASC_KEY_PATH:-}" ]; then
-    : "${ASC_KEY_ID:?ASC_KEY_PATH is set but ASC_KEY_ID is not}"
-    : "${ASC_ISSUER_ID:?ASC_KEY_PATH is set but ASC_ISSUER_ID is not}"
-    XC_AUTH="-authenticationKeyPath $ASC_KEY_PATH -authenticationKeyID $ASC_KEY_ID -authenticationKeyIssuerID $ASC_ISSUER_ID"
+if [[ $with_testflight = true ]]; then
+    : "${ASC_KEY_PATH:?TestFlight requires ASC_KEY_PATH; see .envrc.example}"
+    : "${ASC_KEY_ID:?TestFlight requires ASC_KEY_ID; see .envrc.example}"
+    : "${ASC_ISSUER_ID:?TestFlight requires ASC_ISSUER_ID; see .envrc.example}"
+    if [[ ! -r $ASC_KEY_PATH || ! -f $ASC_KEY_PATH || ! -s $ASC_KEY_PATH ]]; then
+        echo 'ASC_KEY_PATH must point to a readable, nonempty App Store Connect private key.' >&2
+        exit 1
+    fi
+    bundle_id=$(jq -er .identifier src-tauri/tauri.conf.json)
+    if ! xcrun altool --list-apps --provider-public-id "$ASC_ISSUER_ID" --p8-file-path "$ASC_KEY_PATH" \
+        --api-key "$ASC_KEY_ID" --api-issuer "$ASC_ISSUER_ID" --filter-bundle-id "$bundle_id" \
+        --output-format json | jq -e --arg bundle "$bundle_id" 'any(.[]; .bundleId == $bundle)' >/dev/null; then
+        echo "The App Store Connect API key could not access $bundle_id." >&2
+        exit 1
+    fi
+    asc_auth=(-authenticationKeyPath "$ASC_KEY_PATH" -authenticationKeyID "$ASC_KEY_ID"
+        -authenticationKeyIssuerID "$ASC_ISSUER_ID")
 fi
 
 # Nothing under 72 hours old ships.
@@ -160,11 +171,24 @@ if [[ $platform = desktop ]]; then
     fi
 fi
 
+mac_export_pid=
+cleanup_release() {
+    if [[ -n $mac_export_pid ]]; then
+        kill "$mac_export_pid" 2>/dev/null || true
+        wait "$mac_export_pid" 2>/dev/null || true
+    fi
+    if [[ $RELEASE = 1 ]]; then
+        printf '%s\n' "$placeholder" > WhatsNew.md
+    fi
+}
+
 # WhatsNew.md is tracked as a placeholder so every build has a file to bundle. A release swaps
 # the real notes in for the builds and puts the placeholder back on exit.
+if [[ $RELEASE = 1 ]]; then placeholder=$(cat WhatsNew.md); fi
+trap cleanup_release EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
 if [ "$RELEASE" = 1 ]; then
-    placeholder=$(cat WhatsNew.md)
-    trap 'printf "%s\n" "$placeholder" > WhatsNew.md' EXIT
     "$tools_dir/release_notes.sh" "$tag" "$dir" "$mac_version" "$previous_tag"
     cp "$dir/WhatsNew.md" WhatsNew.md
     cat WhatsNew.md
@@ -232,6 +256,10 @@ if [ "$platform" = desktop ]; then
     echo "All desktop packages and the Android APK: $desktop_dir"
 fi
 
+if [[ $with_testflight = true ]]; then
+    echo "TestFlight archives and export options: $dir"
+fi
+
 if [[ $with_testflight = true && $platform != ios ]]; then
     app=$(mac_app)
     # The App Store build is sandboxed, so it is signed with the sandbox entitlements. The
@@ -258,30 +286,47 @@ if [[ $with_testflight = true && $platform != ios ]]; then
     "$pb" -c "Add :ApplicationProperties:Team string $DEVELOPMENT_TEAM" "$plist"
     options=$dir/ExportOptions-mac.plist
     export_options "$options"
-    # XC_AUTH is several words on purpose.
-    # shellcheck disable=SC2086
+    # The archive contains its own copy of the app. Its export can run while iOS builds.
     xcodebuild -exportArchive -archivePath "$archive" -exportOptionsPlist "$options" \
-        -exportPath "$dir/export-mac" ${XC_AUTH:-} -allowProvisioningUpdates
-    echo "Mac build $XC_BUILD: $EXPORT_DESTINATION done"
+        -exportPath "$dir/export-mac" "${asc_auth[@]}" -allowProvisioningUpdates &
+    mac_export_pid=$!
 fi
 
+ios_status=0
 if [[ $with_testflight = true && $platform != macos ]]; then
     archive=$dir/mergeright.xcarchive
     options=$dir/ExportOptions-ios.plist
     export_options "$options"
-    # shellcheck disable=SC2086
-    xcodebuild -project src-tauri/gen/apple/mergeright.xcodeproj -scheme mergeright_iOS \
+    if xcodebuild -project src-tauri/gen/apple/mergeright.xcodeproj -scheme mergeright_iOS \
         -destination 'generic/platform=iOS' -configuration Release -archivePath "$archive" \
-        DEVELOPMENT_TEAM="$DEVELOPMENT_TEAM" CURRENT_PROJECT_VERSION="$XC_BUILD" MARKETING_VERSION="$mac_version" ${XC_AUTH:-} \
-        -allowProvisioningUpdates archive
-    # shellcheck disable=SC2086
-    xcodebuild -exportArchive -archivePath "$archive" -exportOptionsPlist "$options" \
-        -exportPath "$dir/export-ios" ${XC_AUTH:-} -allowProvisioningUpdates
-    echo "iOS build $XC_BUILD: $EXPORT_DESTINATION done"
+        DEVELOPMENT_TEAM="$DEVELOPMENT_TEAM" CURRENT_PROJECT_VERSION="$XC_BUILD" MARKETING_VERSION="$mac_version" "${asc_auth[@]}" \
+        -allowProvisioningUpdates archive &&
+        xcodebuild -exportArchive -archivePath "$archive" -exportOptionsPlist "$options" \
+            -exportPath "$dir/export-ios" "${asc_auth[@]}" -allowProvisioningUpdates; then
+        echo "iOS build $XC_BUILD: $EXPORT_DESTINATION done"
+    else
+        ios_status=$?
+        echo "iOS archive or $EXPORT_DESTINATION failed (exit $ios_status)." >&2
+    fi
 fi
 
-# After the builds, so a failed run leaves no release behind and the next one's generated
-# notes still cover its pull requests.
+mac_status=0
+if [[ -n $mac_export_pid ]]; then
+    if wait "$mac_export_pid"; then
+        echo "Mac build $XC_BUILD: $EXPORT_DESTINATION done"
+    else
+        mac_status=$?
+        echo "Mac $EXPORT_DESTINATION failed (exit $mac_status)." >&2
+    fi
+    mac_export_pid=
+fi
+if (( mac_status != 0 || ios_status != 0 )); then
+    echo "Completed archives and export options are available in $dir." >&2
+    if (( mac_status != 0 )); then exit "$mac_status"; fi
+    exit "$ios_status"
+fi
+
+# Publish the GitHub release after every requested build and export succeeds.
 if [ "$RELEASE" = 1 ]; then
     gh release create "$tag" --repo "$GITHUB_REPOSITORY" --target "$(git rev-parse HEAD)" \
         --title "$title" --notes-file "$dir/notes.md" ${assets[@]+"${assets[@]}"}

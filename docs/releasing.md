@@ -47,7 +47,9 @@ installer names, versions, and publishing commands.
      team's distribution certificate, embeds the Mac App Store profile, wraps it in a package
      signed with the Mac installer certificate, and uploads it to TestFlight.
    - iPhone (`ios`): `xcodebuild archive` with `CURRENT_PROJECT_VERSION=<N>`, then the same
-     export, which uploads to TestFlight.
+     export, which uploads to TestFlight. When shipping both Apple platforms, the iPhone
+     archive and export run while the Mac export is in progress. The script prints the
+     directory with the completed archives and export options for upload retries.
    - Direct download (`zip`): the unsandboxed Mac app, signed and zipped into the GitHub
      release. Not part of `both`.
    - Homebrew (`brew`): signs and notarizes the Mac app for the private tap.
@@ -74,6 +76,10 @@ Scripts/release.sh zip                                    # the direct-download 
 
 The team comes from the Apple Development certificate in your keychain. Set
 `DEVELOPMENT_TEAM` to use another team.
+
+TestFlight requires an App Store Connect team API key with the Admin role. Set
+`ASC_KEY_PATH`, `ASC_KEY_ID` and `ASC_ISSUER_ID` as shown in `.envrc.example`.
+The release script checks App Store Connect access before it builds or signs a package.
 
 To check the signing without publishing a build, set `EXPORT_DESTINATION=export`. The signed
 package or ipa then lands in a folder instead of going to App Store Connect:

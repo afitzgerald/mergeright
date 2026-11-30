@@ -100,10 +100,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           DEVELOPMENT_TEAM: ${{ vars.DEVELOPMENT_TEAM }}
           RELEASE: ${{ inputs.release && github.ref == 'refs/heads/main' && '1' || '0' }}
-          XC_AUTH: >-
-            -authenticationKeyPath ${{ runner.temp }}/asc.p8
-            -authenticationKeyID ${{ secrets.ASC_KEY_ID }}
-            -authenticationKeyIssuerID ${{ secrets.ASC_ISSUER_ID }}
+          ASC_KEY_PATH: ${{ runner.temp }}/asc.p8
           ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
           ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
           PLATFORM: ${{ inputs.platform }}
