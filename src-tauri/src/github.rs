@@ -174,6 +174,17 @@ fn optional_inbox_data<T>(
     }
 }
 
+/// Names a 200 reply that carries nothing: no body, or GraphQL `"data": null` with no errors.
+fn empty_shape(body: &Result<Value, String>) -> Option<&'static str> {
+    match body {
+        Ok(Value::Null) => Some("empty_body"),
+        Ok(body) if body.get("data").is_some_and(Value::is_null) && body.get("errors").is_none() => {
+            Some("null_data")
+        }
+        _ => None,
+    }
+}
+
 struct JsonReply {
     status: StatusCode,
     headers: HeaderMap,
@@ -201,20 +212,22 @@ impl JsonReply {
     }
 
     fn read_retry_delay(&self) -> Option<Duration> {
-        let incomplete = self
-            .body
-            .as_ref()
-            .map_or_else(|error| error != DOWNLOAD_LIMIT_ERROR, Value::is_null)
-            && self
-                .header("content-type")
-                .is_some_and(|value| value.contains("json"));
+        let json = self
+            .header("content-type")
+            .is_some_and(|value| value.contains("json"));
+        let incomplete = match &self.body {
+            Err(error) => error != DOWNLOAD_LIMIT_ERROR && json,
+            Ok(_) => empty_shape(&self.body).is_some(),
+        };
         let temporary_query_error = self.errors().any(|error| {
             text(&error["message"])
                 .to_ascii_lowercase()
                 .contains("something went wrong while executing your query")
         });
-        (self.status == StatusCode::BAD_GATEWAY
-            || self.status == StatusCode::OK && (incomplete || temporary_query_error))
+        (matches!(
+            self.status,
+            StatusCode::BAD_GATEWAY | StatusCode::SERVICE_UNAVAILABLE | StatusCode::GATEWAY_TIMEOUT
+        ) || self.status == StatusCode::OK && (incomplete || temporary_query_error))
             .then_some(Duration::from_secs(1))
     }
 
@@ -331,7 +344,13 @@ async fn json_reply(
     })?;
     let status = response.status();
     let headers = response.headers().clone();
+    let url = response.url().clone();
     let body = response_json(response, operation, attempt).await;
+    if status == StatusCode::OK {
+        if let Some(shape) = empty_shape(&body) {
+            provider_diagnostics::empty_data(operation, attempt, &url, status, &headers, shape);
+        }
+    }
     let reply = JsonReply {
         status,
         headers,
@@ -3633,6 +3652,26 @@ mod tests {
                 html.len()
             )
         );
+    }
+
+    #[tokio::test]
+    #[ignore = "binds a local HTTP fixture server"]
+    async fn read_queries_retry_empty_and_gateway_replies_once() {
+        for first in [
+            (200, "", String::new()),
+            (200, "", json!({"data": null}).to_string()),
+            (503, "", "unavailable".to_owned()),
+            (504, "", "timeout".to_owned()),
+        ] {
+            let ok = json!({"viewer": {"login": "me"}});
+            let (github, server) = replay(vec![first, (200, "", json!({"data": ok}).to_string())]);
+            let data = github
+                .graphql_request("github.test", "query { viewer { login } }", json!({}))
+                .await
+                .unwrap();
+            assert_eq!(data, ok);
+            assert_eq!(server.join().unwrap().len(), 2);
+        }
     }
 
     #[tokio::test]

@@ -5,7 +5,7 @@ use std::{
     sync::{Mutex, OnceLock},
 };
 
-use reqwest::{header, Response};
+use reqwest::{header, Response, StatusCode};
 use url::Url;
 
 const MAX_LOG_BYTES: u64 = 256 * 1024;
@@ -64,11 +64,8 @@ pub(crate) fn invalid_json(
     body_bytes: usize,
     error: &serde_json::Error,
 ) {
-    let Some(directory) = LOG_DIRECTORY.get() else {
-        return;
-    };
     // The error's Display text and response headers can contain provider-controlled data.
-    let line = format!(
+    write(format!(
         "{} operation={operation} attempt={attempt} status={} content_type={} body_bytes={body_bytes} \
          parse_category={:?} line={} column={} github_request_id={}\n",
         chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true),
@@ -78,7 +75,32 @@ pub(crate) fn invalid_json(
         error.line(),
         error.column(),
         github_request_id(response.url(), response.headers()).unwrap_or("-"),
-    );
+    ));
+}
+
+/// A successful reply that held no data: an empty body, or `"data": null` without errors.
+pub(crate) fn empty_data(
+    operation: &'static str,
+    attempt: u8,
+    url: &Url,
+    status: StatusCode,
+    headers: &header::HeaderMap,
+    shape: &'static str,
+) {
+    write(format!(
+        "{} operation={operation} attempt={attempt} status={} content_type={} shape={shape} \
+         github_request_id={}\n",
+        chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true),
+        status.as_u16(),
+        content_type(headers),
+        github_request_id(url, headers).unwrap_or("-"),
+    ));
+}
+
+fn write(line: String) {
+    let Some(directory) = LOG_DIRECTORY.get() else {
+        return;
+    };
     if let Ok(_guard) = LOG_WRITE.lock() {
         // Best effort: an unwritable diagnostic log must not change provider behavior.
         let _ = append(directory, &line);
