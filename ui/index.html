@@ -129,13 +129,13 @@
       <button type="button" class="secondary" data-saved-filter="done" autofocus>Done</button>
     </header>
     <section id="saved-filters-list-view" aria-label="Filter list">
-      <p>Apply a filter to add its terms to your search. Select it again to remove them. Drag a handle to reorder.</p>
-      <p id="saved-filter-order-error" role="alert" hidden></p>
+      <p>Select a filter to add or remove its search terms. Drag a handle to reorder, or hide built-in filters you don’t use.</p>
+      <p id="saved-filter-list-error" role="alert" hidden></p>
       <ul id="saved-filters-list"></ul>
       <button type="button" class="primary" data-saved-filter="add">New filter</button>
     </section>
     <form id="saved-filter-editor" hidden>
-      <fieldset>
+      <fieldset class="saved-filter-fields">
         <label for="saved-filter-name">Name</label>
         <input id="saved-filter-name" type="text" placeholder="Release branches" autocomplete="off" required>
         <label for="saved-filter-query">Search query</label>
@@ -146,6 +146,10 @@
         </div>
         <button type="button" class="secondary search-help-link" data-action="searchSyntax"
           data-search-editor aria-haspopup="dialog">Search syntax</button>
+        <fieldset class="saved-filter-icon-picker">
+          <legend>Icon</legend>
+          <div class="saved-filter-icon-options"></div>
+        </fieldset>
         <p id="saved-filter-error" role="alert" hidden></p>
         <footer>
           <button type="button" class="secondary" data-saved-filter="delete" hidden>Delete filter</button>

@@ -316,9 +316,9 @@ function render() {
     <span class="count" title="${item.shown} of ${item.total}">${numberBadge(item)}</span>
     <span class="count compact-count" title="${item.shown} of ${item.total}" aria-hidden="true">${item.shown || ""}</span>
   </button>`).join(""));
-  setHTML("filters", current.filters.map(filter => `<button type="button" class="nav-button" title="${escape(filter.name)}"
+  setHTML("filters", current.filters.filter(filter => !filter.hidden).map(filter => `<button type="button" class="nav-button" title="${escape(filter.name)}"
     data-filter="${escape(filter.id)}" aria-pressed="${filter.active}">
-    <span class="glyph">${savedFilterIcon(filter.id)}</span>
+    <span class="glyph">${savedFilterIcon(filter)}</span>
     <span class="nav-label">${escape(filter.name)}</span>
   </button>`).join(""));
   $("manage-filters").disabled = $("phone-saved-filters").disabled = false;
