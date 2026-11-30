@@ -1,26 +1,42 @@
 import { escape } from "./markup.js";
 import { icon } from "./icons.js";
 
-const filterIcons = {
+const builtinIcons = {
   "builtin.failing": ["cross", "xmark.octagon"],
   "builtin.ready": ["done", "checkmark.seal"],
   "builtin.stale": ["overdue", "clock.badge.exclamationmark"],
   "builtin.blocked": ["personPlus", "person.fill.questionmark"],
 };
 
-export function savedFilterIcon(id) {
-  const [shape, symbol] = filterIcons[id] ?? ["bookmark"];
+const customIcons = new Map([
+  ["bookmark", "Bookmark"],
+  ["branch", "Branch"],
+  ["tag", "Tag"],
+  ["people", "People"],
+  ["clock", "Clock"],
+  ["done", "Checkmark"],
+  ["warning", "Warning"],
+  ["flame", "Flame"],
+]);
+
+export function savedFilterIcon(filter) {
+  const [shape, symbol] = builtinIcons[filter.id] ?? [customIcons.has(filter.icon) ? filter.icon : "bookmark"];
   return icon(shape, "", symbol);
 }
 
 export function createSavedFilters({ dialog, engine, search, onChange, onToggle }) {
   const listView = dialog.querySelector("#saved-filters-list-view");
   const list = dialog.querySelector("#saved-filters-list");
-  const orderError = dialog.querySelector("#saved-filter-order-error");
+  const listError = dialog.querySelector("#saved-filter-list-error");
   const editor = dialog.querySelector("#saved-filter-editor");
   const fields = editor.querySelector("fieldset");
   const name = editor.querySelector("#saved-filter-name");
   const query = editor.querySelector("#saved-filter-query");
+  const icons = editor.querySelector(".saved-filter-icon-options");
+  icons.innerHTML = Array.from(customIcons, ([shape, label]) => `<label title="${label}">
+    <input type="radio" name="icon" value="${shape}" aria-label="${label}">
+    <span>${icon(shape)}</span>
+  </label>`).join("");
   const error = editor.querySelector("#saved-filter-error");
   const remove = editor.querySelector('[data-saved-filter="delete"]');
   const done = dialog.querySelector('[data-saved-filter="done"]');
@@ -29,7 +45,7 @@ export function createSavedFilters({ dialog, engine, search, onChange, onToggle 
   let filters = [];
   let lastHTML;
   let editing;
-  let moving = false;
+  let updatingList = false;
   let drag;
 
   function showList() {
@@ -37,7 +53,7 @@ export function createSavedFilters({ dialog, engine, search, onChange, onToggle 
     title.textContent = "Saved filters";
     editor.hidden = true;
     listView.hidden = false;
-    orderError.hidden = true;
+    listError.hidden = true;
   }
 
   function showEditor(filter) {
@@ -47,6 +63,7 @@ export function createSavedFilters({ dialog, engine, search, onChange, onToggle 
     editor.hidden = false;
     name.value = filter?.name ?? "";
     query.value = filter?.query ?? search.value.trim();
+    editor.elements.icon.value = customIcons.has(filter?.icon) ? filter.icon : "bookmark";
     remove.hidden = !filter;
     error.hidden = true;
     name.focus();
@@ -69,21 +86,25 @@ export function createSavedFilters({ dialog, engine, search, onChange, onToggle 
     onChange();
   }
 
-  async function move(id, targetId) {
-    if (moving) return;
-    moving = true;
-    orderError.hidden = true;
+  async function updateList(action, payload) {
+    if (updatingList) return;
+    updatingList = true;
+    listError.hidden = true;
     list.setAttribute("aria-busy", "true");
     try {
-      await engine("moveFilter", { id, targetId });
+      await engine(action, payload);
       await onChange();
     } catch (message) {
-      orderError.textContent = String(message);
-      orderError.hidden = false;
+      listError.textContent = String(message);
+      listError.hidden = false;
     } finally {
       list.removeAttribute("aria-busy");
-      moving = false;
+      updatingList = false;
     }
+  }
+
+  function move(id, targetId) {
+    return updateList("moveFilter", { id, targetId });
   }
 
   function endDrag() {
@@ -127,7 +148,7 @@ export function createSavedFilters({ dialog, engine, search, onChange, onToggle 
 
   list.addEventListener("pointerdown", (event) => {
     const handle = event.target.closest("[data-filter-grip]");
-    if (!handle || drag || moving || !event.isPrimary || event.button !== 0) return;
+    if (!handle || drag || updatingList || !event.isPrimary || event.button !== 0) return;
     const { pointerId, clientX: x, clientY: y } = event;
     drag = { handle, source: handle.closest("li"), pointerId, x, y, startY: y };
     handle.setPointerCapture(pointerId);
@@ -185,13 +206,15 @@ export function createSavedFilters({ dialog, engine, search, onChange, onToggle 
 
   editor.addEventListener("submit", (event) => {
     event.preventDefault();
-    if (!fields.disabled) write("saveFilter", { id: editing, name: name.value, query: query.value });
+    if (!fields.disabled) write("saveFilter", {
+      id: editing, name: name.value, query: query.value, icon: editor.elements.icon.value,
+    });
   });
 
   dialog.addEventListener("click", (event) => {
     const button = event.target.closest("button");
     if (!button) return;
-    const { savedFilter: action, editFilter, applyFilter } = button.dataset;
+    const { savedFilter: action, editFilter, applyFilter, filterVisibility, hidden } = button.dataset;
     if (action === "done") dialog.close();
     else if (action === "add") showEditor();
     else if (action === "cancel") {
@@ -199,7 +222,9 @@ export function createSavedFilters({ dialog, engine, search, onChange, onToggle 
       add.focus();
     } else if (action === "delete") write("deleteFilter", { id: editing });
     else if (editFilter) showEditor(filters.find(filter => filter.id === editFilter));
-    else if (applyFilter) {
+    else if (filterVisibility) {
+      updateList("setBuiltinFilterHidden", { id: filterVisibility, hidden: hidden !== "true" });
+    } else if (applyFilter) {
       dialog.close();
       onToggle(applyFilter);
     }
@@ -216,23 +241,31 @@ export function createSavedFilters({ dialog, engine, search, onChange, onToggle 
       const html = filters.map((filter, index) => {
         const id = escape(filter.id);
         const label = escape(filter.name);
+        const description = `<strong>${label}</strong><code>${escape(filter.query)}</code>`;
         return `<li data-filter-id="${id}">
           <button type="button" class="saved-filter-grip" data-filter-grip="${id}"
             aria-label="Reorder ${label}, position ${index + 1} of ${filters.length}"
             aria-keyshortcuts="ArrowUp ArrowDown" title="Drag to reorder or use the arrow keys">${icon("grip")}</button>
-          <span class="saved-filter-icon">${savedFilterIcon(filter.id)}</span>
-          <button type="button" class="saved-filter-choice" data-apply-filter="${id}" aria-pressed="${filter.active}">
-            <strong>${label}</strong><code>${escape(filter.query)}</code>
-          </button>
-          ${filter.editable ? `<button type="button" class="secondary" data-edit-filter="${id}" aria-label="Edit ${label}">Edit</button>` : ""}
+          <span class="saved-filter-icon">${savedFilterIcon(filter)}</span>
+          ${filter.hidden
+            ? `<div class="saved-filter-choice is-hidden">${description}</div>`
+            : `<button type="button" class="saved-filter-choice" data-apply-filter="${id}" aria-pressed="${filter.active}">${description}</button>`}
+          ${filter.editable
+            ? `<button type="button" class="secondary" data-edit-filter="${id}" aria-label="Edit ${label}">Edit</button>`
+            : `<button type="button" class="secondary" data-filter-visibility="${id}" data-hidden="${filter.hidden}"
+                aria-label="${filter.hidden ? "Show" : "Hide"} ${label}">${filter.hidden ? "Show" : "Hide"}</button>`}
         </li>`;
       }).join("");
       if (lastHTML === html) return;
       endDrag();
       const focused = dialog.ownerDocument.activeElement;
-      const grip = list.contains(focused) && focused.dataset.filterGrip;
+      const control = list.contains(focused) &&
+        ["data-filter-grip", "data-filter-visibility"].find(attribute => focused.hasAttribute(attribute));
       list.innerHTML = lastHTML = html;
-      if (grip) (list.querySelector(`[data-filter-grip="${CSS.escape(grip)}"]`) ?? add).focus();
+      if (control) {
+        const value = CSS.escape(focused.getAttribute(control));
+        (list.querySelector(`[${control}="${value}"]`) ?? add).focus();
+      }
     },
   };
 }

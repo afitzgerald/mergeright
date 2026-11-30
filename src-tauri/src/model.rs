@@ -17,6 +17,8 @@ pub struct SavedFilter<T = String> {
     pub id: T,
     pub name: T,
     pub query: T,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub icon: Option<T>,
 }
 
 impl SavedFilter {
@@ -25,6 +27,7 @@ impl SavedFilter {
             id: &self.id,
             name: &self.name,
             query: &self.query,
+            icon: self.icon.as_deref(),
         }
     }
 }

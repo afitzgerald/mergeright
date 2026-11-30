@@ -42,6 +42,8 @@ pub struct Stored {
     pub saved_filters: Vec<SavedFilter>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub filter_order: Vec<String>,
+    #[serde(skip_serializing_if = "BTreeSet::is_empty")]
+    pub hidden_builtin_filters: BTreeSet<String>,
     pub synced_at: Option<i64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub whats_new_seen_build: Option<String>,

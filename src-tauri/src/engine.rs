@@ -1026,12 +1026,15 @@ impl Engine {
                 let state = self.0.state.lock().await;
                 let next = saved_filters(&state.stored)
                     .into_iter()
-                    .find(|filter| filter.id == id)
+                    .find(|filter| {
+                        filter.id == id && !state.stored.hidden_builtin_filters.contains(id)
+                    })
                     .map(|filter| triage::toggle_filter(query, filter.query));
                 Ok(json!(next.as_deref().unwrap_or(query)))
             }
             "saveFilter" => self.save_filter(&payload).await,
             "moveFilter" => self.move_filter(&payload).await,
+            "setBuiltinFilterHidden" => self.set_builtin_filter_hidden(&payload).await,
             "deleteFilter" => {
                 let id = field(&payload, "id")?;
                 let mut state = self.0.state.lock().await;
@@ -1380,8 +1383,9 @@ impl Engine {
                 "ticketZoom":state.stored.preferences.ticket_zoom
             },
             "filters":saved_filters(&state.stored).into_iter().map(|filter| json!({
-                "id":filter.id,"name":filter.name,"query":filter.query,
+                "id":filter.id,"name":filter.name,"query":filter.query,"icon":filter.icon,
                 "editable":!filter.id.starts_with("builtin."),
+                "hidden":state.stored.hidden_builtin_filters.contains(filter.id),
                 "active":query_match.contains_filter(filter.query)
             })).collect::<Vec<_>>(),
             "tray":tray,
@@ -1403,20 +1407,53 @@ impl Engine {
         triage::validate_filter_query(query)?;
         let mut state = self.0.state.lock().await;
         let mut candidate = state.stored.clone();
-        let id = payload["id"].as_str();
+        let index = payload["id"]
+            .as_str()
+            .map(|id| filter_index(&candidate, id))
+            .transpose()?;
         let filter = SavedFilter {
-            id: id.map_or_else(|| uuid::Uuid::new_v4().to_string(), str::to_owned),
+            id: index.map_or_else(
+                || uuid::Uuid::new_v4().to_string(),
+                |index| candidate.saved_filters[index].id.clone(),
+            ),
             name: name.into(),
             query: query.into(),
+            icon: match payload.get("icon") {
+                Some(value) => {
+                    let icon = value.as_str().ok_or("Choose a filter icon.")?;
+                    (icon != "bookmark").then(|| icon.to_owned())
+                }
+                None => index.and_then(|index| candidate.saved_filters[index].icon.clone()),
+            },
         };
-        if let Some(id) = id {
-            let index = filter_index(&candidate, id)?;
+        if let Some(index) = index {
             candidate.saved_filters[index] = filter;
         } else {
             candidate.saved_filters.push(filter);
         }
         self.commit(&mut state, candidate)?;
         Ok(json!(true))
+    }
+
+    async fn set_builtin_filter_hidden(&self, payload: &Value) -> Result<Value, String> {
+        let id = field(payload, "id")?;
+        if !triage::BUILTIN_FILTERS.iter().any(|filter| filter.id == id) {
+            return Err("That filter is not a built-in saved filter.".into());
+        }
+        let hidden = payload["hidden"]
+            .as_bool()
+            .ok_or("Choose whether to hide the filter.")?;
+        let mut state = self.0.state.lock().await;
+        let mut candidate = state.stored.clone();
+        let changed = if hidden {
+            candidate.hidden_builtin_filters.insert(id.to_owned())
+        } else {
+            candidate.hidden_builtin_filters.remove(id)
+        };
+        if changed {
+            self.commit(&mut state, candidate)?;
+        }
+        Ok(json!(changed))
     }
 
     async fn move_filter(&self, payload: &Value) -> Result<Value, String> {
@@ -5754,6 +5791,7 @@ mod tests {
         let id = &filter["id"];
         assert_eq!(filter["name"], "Main branch");
         assert_eq!(filter["editable"], true);
+        assert!(filter["icon"].is_null());
         let query = invoke(&reopened, "toggleFilter", json!({"id":id})).await;
         assert_eq!(query, "base:main -is:draft");
         let snapshot = invoke(&reopened, "snapshot", json!({"query":query,"phone":true})).await;
@@ -5765,17 +5803,71 @@ mod tests {
         invoke(
             &reopened,
             "saveFilter",
-            json!({"id":id,"name":"Release branches","query":"base:release/*"}),
+            json!({"id":id,"name":"Release branches","query":"base:release/*","icon":"branch"}),
         )
         .await;
+        let reopened = Engine::new(None, &fixture.root, false);
         let stored = reopened.0.storage.load().unwrap();
         assert_eq!(stored.saved_filters[0].id, id.as_str().unwrap());
         assert_eq!(stored.saved_filters[0].query, "base:release/*");
+        let snapshot = invoke(&reopened, "snapshot", json!({"phone":true})).await;
+        assert_eq!(
+            snapshot["filters"].as_array().unwrap().last().unwrap()["icon"],
+            "branch"
+        );
+        invoke(
+            &reopened,
+            "saveFilter",
+            json!({"id":id,"name":"Release branches","query":"base:release/*","icon":"bookmark"}),
+        )
+        .await;
+        assert!(reopened.0.storage.load().unwrap().saved_filters[0]
+            .icon
+            .is_none());
         invoke(&reopened, "deleteFilter", json!({"id":id})).await;
         assert!(reopened.0.storage.load().unwrap().saved_filters.is_empty());
         assert_eq!(
             invoke(&reopened, "snapshot", json!({})).await["filters"],
             before["filters"]
+        );
+    }
+
+    #[tokio::test]
+    async fn hidden_builtin_filters_survive_relaunch_and_can_be_restored() {
+        let fixture = OfflineFixture::new();
+        let engine = &fixture.engine;
+        let id = "builtin.failing";
+        let before = invoke(engine, "snapshot", json!({})).await;
+        invoke(
+            engine,
+            "setBuiltinFilterHidden",
+            json!({"id":id,"hidden":true}),
+        )
+        .await;
+
+        let reopened = Engine::new(None, &fixture.root, false);
+        let snapshot = invoke(&reopened, "snapshot", json!({"query":"is:failing","phone":true})).await;
+        assert_eq!(snapshot["filters"][0]["id"], id);
+        assert_eq!(snapshot["filters"][0]["hidden"], true);
+        assert_eq!(snapshot["filters"][0]["active"], true);
+        assert_eq!(
+            invoke(&reopened, "toggleFilter", json!({"id":id,"query":"is:failing"})).await,
+            "is:failing"
+        );
+
+        invoke(
+            &reopened,
+            "setBuiltinFilterHidden",
+            json!({"id":id,"hidden":false}),
+        )
+        .await;
+        assert_eq!(
+            invoke(&reopened, "snapshot", json!({})).await["filters"],
+            before["filters"]
+        );
+        assert_eq!(
+            invoke(&reopened, "toggleFilter", json!({"id":id})).await,
+            "is:failing"
         );
     }
 

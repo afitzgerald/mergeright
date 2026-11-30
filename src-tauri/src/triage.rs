@@ -27,21 +27,25 @@ pub const BUILTIN_FILTERS: [SavedFilter<&str>; 4] = [
         id: "builtin.failing",
         name: "Failing CI",
         query: "is:failing",
+        icon: None,
     },
     SavedFilter {
         id: "builtin.ready",
         name: "Approved & ready",
         query: "is:approved",
+        icon: None,
     },
     SavedFilter {
         id: "builtin.stale",
         name: "Stale > 3 days",
         query: "is:stale",
+        icon: None,
     },
     SavedFilter {
         id: "builtin.blocked",
         name: "Blocked on me",
         query: "is:blocked",
+        icon: None,
     },
 ];
 
