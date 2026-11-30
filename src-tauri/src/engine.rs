@@ -63,6 +63,8 @@ struct Core {
     // None while active, otherwise the time the app became inactive.
     inactive_since: std::sync::Mutex<Option<tokio::time::Instant>>,
     suspended: AtomicBool,
+    // OS Low Power Mode: stretches the poll and check-watch intervals.
+    low_power: AtomicBool,
     poll_wake: Notify,
     checks_watch: std::sync::Mutex<Option<tauri::async_runtime::JoinHandle<()>>>,
 }
@@ -341,6 +343,7 @@ impl Engine {
             demo: demo_mode,
             inactive_since: std::sync::Mutex::new(Some(tokio::time::Instant::now())),
             suspended: AtomicBool::new(false),
+            low_power: AtomicBool::new(false),
             poll_wake: Notify::new(),
             checks_watch: std::sync::Mutex::default(),
         }))
@@ -390,7 +393,7 @@ impl Engine {
                         .map(|since| since.elapsed())
                         .unwrap_or_default(),
                     state.poll_failures,
-                    state.low_budget,
+                    state.low_budget || self.0.low_power.load(Ordering::Relaxed),
                 )
             };
             tokio::select! {
@@ -408,7 +411,19 @@ impl Engine {
         let engine = self.clone();
         *watch = Some(tauri::async_runtime::spawn(async move {
             loop {
-                tokio::time::sleep(CHECK_WATCH_INTERVAL).await;
+                let low_power = engine.0.low_power.load(Ordering::Relaxed);
+                tokio::time::sleep(CHECK_WATCH_INTERVAL * if low_power { 4 } else { 1 }).await;
+                // Sleeping or long-idle app: skip the network call; the wake or
+                // activation path refreshes instead.
+                let idle = engine
+                    .0
+                    .inactive_since
+                    .lock()
+                    .unwrap()
+                    .is_some_and(|since| since.elapsed() > Duration::from_secs(300));
+                if engine.0.suspended.load(Ordering::Relaxed) || idle {
+                    continue;
+                }
                 engine.refresh_selected_checks().await;
             }
         }));
@@ -548,6 +563,10 @@ impl Engine {
         } else {
             inactive_since.get_or_insert_with(tokio::time::Instant::now);
         }
+    }
+
+    pub fn set_low_power(&self, low_power: bool) {
+        self.0.low_power.store(low_power, Ordering::Relaxed);
     }
 
     pub fn set_suspended(&self, suspended: bool) {
@@ -4392,6 +4411,26 @@ mod tests {
             ..prefs
         };
         assert_eq!(poll_interval(&zero, Duration::ZERO, 0, false), 5);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn low_power_mode_stretches_the_poll_delay() {
+        let engine = fixture();
+        engine.set_active(true);
+        let base = engine.0.state.lock().await.stored.preferences.poll_interval_seconds;
+        engine.set_low_power(true);
+        let (tick, mut ticks) = tokio::sync::mpsc::unbounded_channel();
+        let start = tokio::time::Instant::now();
+        tokio::spawn({
+            let engine = engine.clone();
+            async move {
+                engine
+                    .poll_inbox(|| async { tick.send(start.elapsed()).unwrap() })
+                    .await;
+            }
+        });
+        assert_eq!(ticks.recv().await, Some(Duration::ZERO));
+        assert_eq!(ticks.recv().await, Some(Duration::from_secs(base * 4)));
     }
 
     #[tokio::test(start_paused = true)]

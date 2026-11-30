@@ -155,6 +155,7 @@ private final class Platform: NSObject, UNUserNotificationCenterDelegate {
     private var activeObserver: NSObjectProtocol?
     private var inactiveObserver: NSObjectProtocol?
     private var sceneObserver: NSObjectProtocol?
+    private var powerObserver: NSObjectProtocol?
     private weak var mainView: UIView?
     private var flushTask: UIBackgroundTaskIdentifier = .invalid
     private var flushGeneration: UInt64 = 0
@@ -195,6 +196,12 @@ private final class Platform: NSObject, UNUserNotificationCenterDelegate {
             forName: UIApplication.willResignActiveNotification, object: nil, queue: .main
         ) { _ in
             mergeright_ios_resigned_active()
+        }
+        mergeright_ios_set_low_power(ProcessInfo.processInfo.isLowPowerModeEnabled)
+        powerObserver = NotificationCenter.default.addObserver(
+            forName: .NSProcessInfoPowerStateDidChange, object: nil, queue: .main
+        ) { _ in
+            mergeright_ios_set_low_power(ProcessInfo.processInfo.isLowPowerModeEnabled)
         }
         sceneObserver = NotificationCenter.default.addObserver(
             forName: UIScene.didActivateNotification, object: nil, queue: .main

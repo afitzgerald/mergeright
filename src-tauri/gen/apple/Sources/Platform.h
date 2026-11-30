@@ -9,3 +9,4 @@ void mergeright_ios_adopt_scene(void *scene);
 void mergeright_ios_became_active(void);
 void mergeright_ios_resigned_active(void);
 void mergeright_ios_set_suspended(bool suspended);
+void mergeright_ios_set_low_power(bool low_power);
