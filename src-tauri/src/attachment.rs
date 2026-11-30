@@ -49,7 +49,7 @@ pub async fn load(
     };
     let mut target = url.clone();
     for _ in 0..5 {
-        let response = github::client()?
+        let mut response = github::client()?
             .get(target.clone())
             .header(header::AUTHORIZATION, authorization.clone())
             .send()
@@ -85,8 +85,8 @@ pub async fn load(
             .map(str::trim)
             .unwrap_or("")
             .to_ascii_lowercase();
-        let bytes =
-            github::response_bytes(response, if video { VIDEO_LIMIT } else { IMAGE_LIMIT }).await?;
+        let limit = if video { VIDEO_LIMIT } else { IMAGE_LIMIT };
+        let bytes = github::response_bytes(&mut response, limit).await?;
         let mime = if video {
             video_mime(&media_type, &bytes)
         } else {

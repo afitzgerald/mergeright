@@ -76,7 +76,7 @@ async fn post(token: &str, query: &str, variables: Value, partial: bool) -> Resu
         .await
         .map_err(|_| "Could not connect to Linear")?;
     let status = response.status();
-    let mut body = response_json(response).await?;
+    let mut body = response_json(response, "linear.graphql", 1).await?;
     let errors = body["errors"].as_array();
     if !status.is_success()
         || (!partial && errors.is_some_and(|errors| !errors.is_empty()))

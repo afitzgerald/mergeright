@@ -15,7 +15,10 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use url::Url;
 
-use crate::model::{Account, InboxOmissions, Label, Mergeability, PullRequest};
+use crate::{
+    model::{Account, InboxOmissions, Label, Mergeability, PullRequest},
+    provider_diagnostics,
+};
 
 macro_rules! query {
     ($name:literal) => {
@@ -75,7 +78,7 @@ pub(crate) fn authorization(value: &str) -> Result<HeaderValue, String> {
 pub(crate) const DOWNLOAD_LIMIT_ERROR: &str = "The response exceeds the download limit";
 
 pub(crate) async fn response_bytes(
-    mut response: Response,
+    response: &mut Response,
     limit: usize,
 ) -> Result<Vec<u8>, String> {
     if response
@@ -98,12 +101,19 @@ pub(crate) async fn response_bytes(
     Ok(bytes)
 }
 
-pub(crate) async fn response_json(response: Response) -> Result<Value, String> {
-    let bytes = response_bytes(response, 32 * 1024 * 1024).await?;
+pub(crate) async fn response_json(
+    mut response: Response,
+    operation: &'static str,
+    attempt: u8,
+) -> Result<Value, String> {
+    let bytes = response_bytes(&mut response, 32 * 1024 * 1024).await?;
     if bytes.is_empty() {
         return Ok(Value::Null);
     }
-    serde_json::from_slice(&bytes).map_err(|_| "The provider sent an invalid JSON response".into())
+    serde_json::from_slice(&bytes).map_err(|error| {
+        provider_diagnostics::invalid_json(operation, attempt, &response, bytes.len(), &error);
+        "The provider sent an invalid JSON response".into()
+    })
 }
 
 pub(crate) fn text(value: &Value) -> &str {
@@ -308,7 +318,11 @@ impl JsonReply {
     }
 }
 
-async fn json_reply(request: RequestBuilder) -> Result<JsonReply, ProviderFailure> {
+async fn json_reply(
+    operation: &'static str,
+    request: RequestBuilder,
+    attempt: u8,
+) -> Result<JsonReply, ProviderFailure> {
     let response = request.send().await.map_err(|error| ProviderFailure {
         message: "Could not connect to GitHub".into(),
         offline: error.is_connect(),
@@ -317,7 +331,7 @@ async fn json_reply(request: RequestBuilder) -> Result<JsonReply, ProviderFailur
     })?;
     let status = response.status();
     let headers = response.headers().clone();
-    let body = response_json(response).await;
+    let body = response_json(response, operation, attempt).await;
     let reply = JsonReply {
         status,
         headers,
@@ -332,12 +346,16 @@ async fn json_reply(request: RequestBuilder) -> Result<JsonReply, ProviderFailur
     Ok(reply)
 }
 
-async fn json_request(request: RequestBuilder, read: bool) -> Result<JsonReply, ProviderFailure> {
+async fn json_request(
+    operation: &'static str,
+    request: RequestBuilder,
+    read: bool,
+) -> Result<JsonReply, ProviderFailure> {
     let retry = read.then(|| request.try_clone()).flatten();
-    let reply = json_reply(request).await?;
+    let reply = json_reply(operation, request, 1).await?;
     if let Some((retry, delay)) = retry.zip(reply.read_retry_delay()) {
         tokio::time::sleep(delay).await;
-        return json_reply(retry).await;
+        return json_reply(operation, retry, 2).await;
     }
     Ok(reply)
 }
@@ -457,24 +475,26 @@ impl<'a> GitHub<'a> {
     }
 
     async fn graphql(&self, query: &str, variables: Value) -> Result<Value, String> {
-        self.graphql_request(query, variables)
+        self.graphql_request("github.graphql", query, variables)
             .await
             .map_err(|error| error.message)
     }
 
     async fn graphql_request(
         &self,
+        operation: &'static str,
         query: &str,
         variables: Value,
     ) -> Result<Value, ProviderFailure> {
         let retry = query.split_whitespace().next() == Some("query");
-        self.graphql_reply(query, variables, retry)
+        self.graphql_reply(operation, query, variables, retry)
             .await?
             .graphql_data(self.token)
     }
 
     async fn graphql_reply(
         &self,
+        operation: &'static str,
         query: &str,
         variables: Value,
         retry: bool,
@@ -482,7 +502,7 @@ impl<'a> GitHub<'a> {
         let request = self
             .request(Method::POST, self.graphql.clone())?
             .json(&json!({"query": query, "variables": variables}));
-        json_request(request, retry).await
+        json_request(operation, request, retry).await
     }
 
     async fn rest(
@@ -496,7 +516,7 @@ impl<'a> GitHub<'a> {
         if let Some(payload) = payload {
             request = request.json(&payload);
         }
-        json_request(request, read)
+        json_request("github.rest", request, read)
             .await
             .and_then(|reply| reply.checked(self.token))
             .map_err(|error| error.message)
@@ -508,6 +528,7 @@ impl<'a> GitHub<'a> {
 
     async fn pages(
         &self,
+        operation: &'static str,
         mut url: Url,
         max_pages: usize,
         max_rows: usize,
@@ -519,7 +540,8 @@ impl<'a> GitHub<'a> {
             if !visited.insert(url.clone()) {
                 return Err("GitHub repeated a pagination link".to_owned().into());
             }
-            let reply = json_request(self.request(Method::GET, url.clone())?, true).await?;
+            let request = self.request(Method::GET, url.clone())?;
+            let reply = json_request(operation, request, true).await?;
             let next_url = reply.header("link").and_then(|link| next_page(link, &url));
             let mut page = reply.checked(self.token)?;
             rows.append(
@@ -544,12 +566,19 @@ impl<'a> GitHub<'a> {
         repo: &str,
         number: &str,
     ) -> Result<Vec<RestLabel>, ProviderFailure> {
-        self.labels(self.endpoint(&["repos", owner, repo, "issues", number, "labels"])?)
-            .await
+        self.labels(
+            "github.applied_labels",
+            self.endpoint(&["repos", owner, repo, "issues", number, "labels"])?,
+        )
+        .await
     }
 
-    async fn labels(&self, url: Url) -> Result<Vec<RestLabel>, ProviderFailure> {
-        let labels = self.pages(url, usize::MAX, usize::MAX).await?;
+    async fn labels(
+        &self,
+        operation: &'static str,
+        url: Url,
+    ) -> Result<Vec<RestLabel>, ProviderFailure> {
+        let labels = self.pages(operation, url, usize::MAX, usize::MAX).await?;
         serde_json::from_value(Value::Array(labels))
             .map_err(|_| "GitHub returned invalid labels".to_owned().into())
     }
@@ -561,7 +590,10 @@ impl<'a> GitHub<'a> {
         number: &str,
     ) -> Result<Vec<LabelChoice>, String> {
         let (available, applied) = tokio::try_join!(
-            self.labels(self.endpoint(&["repos", owner, repo, "labels"])?),
+            self.labels(
+                "github.repository_labels",
+                self.endpoint(&["repos", owner, repo, "labels"])?
+            ),
             self.applied_labels(owner, repo, number)
         )
         .map_err(|error| error.message)?;
@@ -748,7 +780,7 @@ fn check_account_reply(reply: JsonReply, token: &str) -> Result<Value, String> {
 pub async fn account(host: &str, token: &str) -> Result<Profile, String> {
     let github = GitHub::new(host, token)?;
     let request = github.request(Method::GET, github.endpoint(&["user"])?)?;
-    let reply = json_request(request, true)
+    let reply = json_request("github.account", request, true)
         .await
         .map_err(|error| error.message)?;
     let result = check_account_reply(reply, token)?;
@@ -1023,12 +1055,14 @@ impl GitHub<'_> {
 
     async fn inbox_page(
         &self,
+        operation: &'static str,
         document: &str,
         term: String,
         after: Option<String>,
     ) -> Result<Value, ProviderFailure> {
         let request = |first, retry| {
             self.graphql_reply(
+                operation,
                 document,
                 json!({ "query": term, "after": after, "first": first }),
                 retry,
@@ -1063,7 +1097,11 @@ impl GitHub<'_> {
             }
         }
         let result = self
-            .graphql_request(query!("teams"), json!({ "login": account.login }))
+            .graphql_request(
+                "github.inbox.viewer_teams",
+                query!("teams"),
+                json!({ "login": account.login }),
+            )
             .await;
         let (teams, ttl) = match optional_inbox_data(result)? {
             Some(teams) => (teams, 3_600),
@@ -1080,10 +1118,14 @@ impl GitHub<'_> {
 
     // Some GitHub plans and Enterprise hosts do not expose rulesets. Rate limiting
     // is an unknown answer, so it cannot remove a bypass confirmation.
-    async fn rule_resource(&self, segments: &[&str]) -> Result<Option<Value>, ProviderFailure> {
+    async fn rule_resource(
+        &self,
+        operation: &'static str,
+        segments: &[&str],
+    ) -> Result<Option<Value>, ProviderFailure> {
         let result = async {
             let request = self.request(Method::GET, self.endpoint(segments)?)?;
-            let reply = json_request(request, true).await?;
+            let reply = json_request(operation, request, true).await?;
             if matches!(reply.status, StatusCode::NOT_FOUND | StatusCode::FORBIDDEN) {
                 return Ok(Value::Null);
             }
@@ -1115,7 +1157,10 @@ impl GitHub<'_> {
             }
         }
         let Some(rule) = self
-            .rule_resource(&["repos", owner, repo, "rulesets", &id])
+            .rule_resource(
+                "github.ruleset_bypass",
+                &["repos", owner, repo, "rulesets", &id],
+            )
             .await?
         else {
             return Ok(None);
@@ -1152,7 +1197,7 @@ impl GitHub<'_> {
         }
         let mut path = vec!["repos", owner, repo, "rules", "branches"];
         path.extend(branch.split('/'));
-        let value = self.rule_resource(&path).await?;
+        let value = self.rule_resource("github.branch_rules", &path).await?;
         let mut rules = value
             .as_ref()
             .and_then(|value| {
@@ -1263,16 +1308,16 @@ pub(crate) async fn fetch_inbox(
     );
     let fields = github.pull_fields().await?;
     let document = query!("inboxSlice").replace("# membership", &fields.membership());
-    let fetch = |term: String| github.inbox_page(&document, term, None);
+    let fetch = |operation, term: String| github.inbox_page(operation, &document, term, None);
     let (requested, authored, involved, followed, teams) = tokio::try_join!(
-        fetch(REQUESTED.to_owned()),
-        fetch(AUTHORED.to_owned()),
-        fetch(INVOLVED.to_owned()),
+        fetch("github.inbox.requested", REQUESTED.to_owned()),
+        fetch("github.inbox.authored", AUTHORED.to_owned()),
+        fetch("github.inbox.involved", INVOLVED.to_owned()),
         async {
             if follow_terms.is_empty() {
                 Ok(Value::Null)
             } else {
-                fetch(follow_query).await
+                fetch("github.inbox.followed", follow_query).await
             }
         },
         github.viewer_teams(account),
@@ -1287,7 +1332,7 @@ pub(crate) async fn fetch_inbox(
         Value::Null
     } else {
         let query = format!("is:open is:pr draft:false archived:false -author:@me -reviewed-by:@me -review:approved sort:updated-desc {}", org_terms.join(" "));
-        optional_inbox_data(fetch(query).await)?.unwrap_or_default()
+        optional_inbox_data(fetch("github.inbox.team_search", query).await)?.unwrap_or_default()
     };
     let team_members: HashMap<u64, HashSet<String>> = orgs
         .iter()
@@ -1375,7 +1420,12 @@ async fn load_review_page(
     cursor: String,
 ) -> Result<(Value, Vec<PullRequest>), ProviderFailure> {
     let page = github
-        .inbox_page(document, REQUESTED.to_owned(), Some(cursor))
+        .inbox_page(
+            "github.inbox.requested_next_page",
+            document,
+            REQUESTED.to_owned(),
+            Some(cursor),
+        )
         .await?;
     let candidates = inbox_candidates([(&page, true, false, false)]);
     let rows = load_inbox_rows(github, account, viewer, team_members, candidates).await?;
@@ -1489,6 +1539,7 @@ impl GitHub<'_> {
             let cursor = review_page_cursor(requests, "endCursor", &mut visited)?;
             response = self
                 .graphql_request(
+                    "github.review_requests_page",
                     query!("reviewRequestsPage"),
                     json!({"id":pr["id"], "cursor":cursor}),
                 )
@@ -1533,6 +1584,7 @@ impl GitHub<'_> {
             let cursor = review_page_cursor(timing, "startCursor", &mut visited)?;
             response = self
                 .graphql_request(
+                    "github.review_timing_page",
                     query!("reviewTimingPage"),
                     json!({"id":pr["id"], "cursor":cursor}),
                 )
@@ -1941,7 +1993,7 @@ impl GitHub<'_> {
         segments.extend(path.split('/'));
         let mut url = self.endpoint(&segments)?;
         url.query_pairs_mut().append_pair("ref", reference);
-        let response = self
+        let mut response = self
             .request_with_accept(Method::GET, url, "application/vnd.github.raw+json")?
             .send()
             .await
@@ -1955,7 +2007,8 @@ impl GitHub<'_> {
             .and_then(|value| value.to_str().ok())
             .unwrap_or("application/octet-stream")
             .to_owned();
-        let bytes = response_bytes(response, crate::rebuilt_patch::FILE_CONTENTS_LIMIT).await?;
+        let bytes =
+            response_bytes(&mut response, crate::rebuilt_patch::FILE_CONTENTS_LIMIT).await?;
         Ok((bytes, content_type))
     }
 }
@@ -2197,6 +2250,7 @@ pub async fn files(account: &Account, token: &str, pr: &PullRequest) -> Result<V
     verify().await?;
     let files = github
         .pages(
+            "github.pull_files",
             github.endpoint(&["repos", owner, repo, "pulls", &number, "files"])?,
             usize::MAX,
             FILE_CAP,
@@ -2313,7 +2367,11 @@ fn merge_methods(repository: &Value) -> Vec<&'static str> {
 impl GitHub<'_> {
     async fn checks_for(&self, pr: &PullRequest, host: &str) -> Result<Checks, ProviderFailure> {
         let response = self
-            .graphql_request(query!("checks"), json!({ "id": pr.node_id }))
+            .graphql_request(
+                "github.checks",
+                query!("checks"),
+                json!({ "id": pr.node_id }),
+            )
             .await?;
         selected_checks(&response, pr, host).map_err(Into::into)
     }
@@ -2744,7 +2802,9 @@ pub async fn action(
             if let Some(login) = payload["login"].as_str() { legacy_handles.push(login.to_owned()); }
             let mut teams = payload["teams"].as_array().into_iter().flatten().filter_map(Value::as_str).map(str::to_owned).collect::<Vec<_>>();
             if !legacy_handles.is_empty() {
-                let repo_teams = github.pages(github.endpoint(&["repos", owner, repo, "teams"])?, 3, usize::MAX).await.unwrap_or_default();
+                let endpoint = github.endpoint(&["repos", owner, repo, "teams"])?;
+                let repo_teams = github.pages("github.repository_teams", endpoint, 3, usize::MAX)
+                    .await.unwrap_or_default();
                 for handle in legacy_handles {
                     if repo_teams.iter().any(|team| text(&team["slug"]).eq_ignore_ascii_case(&handle)) {
                         teams.push(handle);
@@ -2764,7 +2824,7 @@ pub async fn action(
                 let endpoint = github.endpoint(&["repos", owner, repo, "teams"])?;
                 let (users, teams) = tokio::join!(
                     github.graphql(query!("assignableUsers"), variables),
-                    github.pages(endpoint, 3, usize::MAX)
+                    github.pages("github.repository_teams", endpoint, 3, usize::MAX)
                 );
                 (users?, teams.unwrap_or_default())
             } else {
@@ -3036,7 +3096,7 @@ async fn check_log(
                 response.status()
             ));
         }
-        let bytes = response_bytes(response, 32 * 1024 * 1024).await?;
+        let bytes = response_bytes(&mut response, 32 * 1024 * 1024).await?;
         String::from_utf8_lossy(&bytes).into_owned()
     } else {
         let id = positive_id(payload, "externalId").or_else(|_| positive_id(payload, "checkId"))?;
@@ -3066,7 +3126,7 @@ async fn device_post(host: &str, path: &str, fields: &[(&str, &str)]) -> Result<
         .await
         .map_err(|_| "Could not connect to GitHub device sign-in")?;
     let status = response.status();
-    let body = response_json(response).await?;
+    let body = response_json(response, "github.device_sign_in", 1).await?;
     if !status.is_success() {
         return Err(format!("GitHub device sign-in returned HTTP {status}"));
     }
@@ -3496,7 +3556,12 @@ mod tests {
                     first_line,
                     serde_json::from_slice::<Value>(&payload).unwrap_or_default(),
                 ));
-                write!(stream, "HTTP/1.1 {status} Fixture\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n{headers}\r\n{body}", body.len()).unwrap();
+                let content_type = if headers.starts_with("Content-Type:") {
+                    ""
+                } else {
+                    "Content-Type: application/json\r\n"
+                };
+                write!(stream, "HTTP/1.1 {status} Fixture\r\n{content_type}Content-Length: {}\r\nConnection: close\r\n{headers}\r\n{body}", body.len()).unwrap();
             }
             requests
         });
@@ -3508,6 +3573,66 @@ mod tests {
             authorization: authorization("Bearer fixture").unwrap(),
         };
         (github, server)
+    }
+
+    #[tokio::test]
+    #[ignore = "binds a local HTTP fixture server"]
+    async fn malformed_inbox_response_persists_safe_diagnostics() {
+        let directory = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../.build/provider-json-diagnostics")
+            .join(format!("fixture-{}", uuid::Uuid::new_v4()));
+        provider_diagnostics::init(directory.clone());
+        let truncated = "{\n\"private-body-marker\":";
+        let html = "<html>private-body-marker</html>";
+        let (github, server) = replay(vec![
+            (200, "", truncated.into()),
+            (
+                502,
+                "Content-Type: Text/HTML; detail=private-header-marker\r\n\
+                 X-GitHub-Request-Id: BEAD:CAFE:FEED:FACE\r\n",
+                html.into(),
+            ),
+        ]);
+
+        let error = github
+            .inbox_page(
+                "github.inbox.followed",
+                query!("inboxSlice"),
+                "repo:private-search-marker".to_owned(),
+                None,
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(error.message, "The provider sent an invalid JSON response");
+        assert!(!error.offline);
+        assert!(error.retry_at.is_none());
+        assert_eq!(server.join().unwrap().len(), 2);
+
+        let log = std::fs::read_to_string(directory.join("provider-json.log")).unwrap();
+        let entries = log
+            .lines()
+            .filter_map(|line| line.split_once(" operation=github.inbox.followed "))
+            .collect::<Vec<_>>();
+        assert_eq!(entries.len(), 2);
+        for (timestamp, _) in &entries {
+            assert!(DateTime::parse_from_rfc3339(timestamp).is_ok());
+        }
+        assert_eq!(
+            entries[0].1,
+            format!(
+                "attempt=1 status=200 content_type=application/json body_bytes={} \
+                 parse_category=Eof line=2 column=22 github_request_id=-",
+                truncated.len()
+            )
+        );
+        assert_eq!(
+            entries[1].1,
+            format!(
+                "attempt=2 status=502 content_type=text/html body_bytes={} \
+                 parse_category=Syntax line=1 column=1 github_request_id=-",
+                html.len()
+            )
+        );
     }
 
     #[tokio::test]
@@ -3530,7 +3655,12 @@ mod tests {
         ]);
 
         let loaded = github
-            .inbox_page(query, REQUESTED.to_owned(), Some("previous".to_owned()))
+            .inbox_page(
+                "github.inbox.requested_next_page",
+                query,
+                REQUESTED.to_owned(),
+                Some("previous".to_owned()),
+            )
             .await
             .unwrap();
 
@@ -3713,7 +3843,7 @@ mod tests {
             .is_err());
         let epoch = crate::model::now();
         let failure = github
-            .graphql_request("query Throttle { ok }", json!({}))
+            .graphql_request("github.graphql", "query Throttle { ok }", json!({}))
             .await
             .unwrap_err();
         assert!(failure.retry_at.unwrap() >= epoch + 5);
@@ -3727,13 +3857,23 @@ mod tests {
         );
 
         let files = github
-            .pages(github.rest.join("files").unwrap(), usize::MAX, FILE_CAP)
+            .pages(
+                "github.pull_files",
+                github.rest.join("files").unwrap(),
+                usize::MAX,
+                FILE_CAP,
+            )
             .await
             .unwrap();
         assert_eq!(files.len(), 300);
         assert_eq!(files[299], "third");
         let files = github
-            .pages(github.rest.join("foreign").unwrap(), usize::MAX, FILE_CAP)
+            .pages(
+                "github.pull_files",
+                github.rest.join("foreign").unwrap(),
+                usize::MAX,
+                FILE_CAP,
+            )
             .await
             .unwrap();
         assert_eq!(files, ["only"]);

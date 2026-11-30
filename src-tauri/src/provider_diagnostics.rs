@@ -1,0 +1,124 @@
+use std::{
+    fs::{self, OpenOptions},
+    io::{self, Write},
+    path::{Path, PathBuf},
+    sync::{Mutex, OnceLock},
+};
+
+use reqwest::{header, Response};
+use url::Url;
+
+const MAX_LOG_BYTES: u64 = 256 * 1024;
+const LOG_NAME: &str = "provider-json.log";
+static LOG_DIRECTORY: OnceLock<PathBuf> = OnceLock::new();
+static LOG_WRITE: Mutex<()> = Mutex::new(());
+
+pub(crate) fn init(directory: PathBuf) {
+    let _ = LOG_DIRECTORY.set(directory);
+}
+
+fn content_type(headers: &header::HeaderMap) -> &'static str {
+    let Some(value) = headers.get(header::CONTENT_TYPE) else {
+        return "missing";
+    };
+    let Ok(value) = value.to_str() else {
+        return "other";
+    };
+    let media_type = value.split(';').next().unwrap_or_default().trim();
+    [
+        "application/json",
+        "application/graphql-response+json",
+        "application/vnd.github+json",
+        "text/html",
+        "text/plain",
+        "application/octet-stream",
+        "application/xml",
+        "text/xml",
+    ]
+    .into_iter()
+    .find(|known| media_type.eq_ignore_ascii_case(known))
+    .unwrap_or("other")
+}
+
+fn github_request_id<'a>(url: &Url, headers: &'a header::HeaderMap) -> Option<&'a str> {
+    if url.scheme() != "https"
+        || url.host_str() != Some("api.github.com")
+        || url.port_or_known_default() != Some(443)
+    {
+        return None;
+    }
+    let id = headers.get("x-github-request-id")?.to_str().ok()?;
+    // Only accept GitHub.com's colon-delimited hexadecimal correlation IDs.
+    let groups = id.split(':');
+    (matches!(groups.clone().count(), 4 | 5)
+        && groups.into_iter().all(|group| {
+            (1..=8).contains(&group.len()) && group.bytes().all(|b| b.is_ascii_hexdigit())
+        }))
+    .then_some(id)
+}
+
+pub(crate) fn invalid_json(
+    operation: &'static str,
+    attempt: u8,
+    response: &Response,
+    body_bytes: usize,
+    error: &serde_json::Error,
+) {
+    let Some(directory) = LOG_DIRECTORY.get() else {
+        return;
+    };
+    // The error's Display text and response headers can contain provider-controlled data.
+    let line = format!(
+        "{} operation={operation} attempt={attempt} status={} content_type={} body_bytes={body_bytes} \
+         parse_category={:?} line={} column={} github_request_id={}\n",
+        chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true),
+        response.status().as_u16(),
+        content_type(response.headers()),
+        error.classify(),
+        error.line(),
+        error.column(),
+        github_request_id(response.url(), response.headers()).unwrap_or("-"),
+    );
+    if let Ok(_guard) = LOG_WRITE.lock() {
+        // Best effort: an unwritable diagnostic log must not change provider behavior.
+        let _ = append(directory, &line);
+    }
+}
+
+fn append(directory: &Path, line: &str) -> io::Result<()> {
+    fs::create_dir_all(directory)?;
+    let log = directory.join(LOG_NAME);
+    if fs::metadata(&log).is_ok_and(|metadata| metadata.len() + line.len() as u64 > MAX_LOG_BYTES) {
+        fs::rename(&log, directory.join("provider-json.log.1"))?;
+    }
+    let mut options = OpenOptions::new();
+    options.create(true).append(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    options.open(log)?.write_all(line.as_bytes())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_canonical_request_ids_from_github_cloud_are_logged() {
+        let github = Url::parse("https://api.github.com/graphql").unwrap();
+        let enterprise = Url::parse("https://github.example.test/api/graphql").unwrap();
+        let mut headers = header::HeaderMap::new();
+        let id = "B73C:222AAA:19BC983:19F101D:65FEB123";
+        headers.insert("x-github-request-id", header::HeaderValue::from_static(id));
+        assert_eq!(github_request_id(&github, &headers), Some(id));
+        assert_eq!(github_request_id(&enterprise, &headers), None);
+
+        headers.insert(
+            "x-github-request-id",
+            header::HeaderValue::from_static("private-header-marker"),
+        );
+        assert_eq!(github_request_id(&github, &headers), None);
+    }
+}

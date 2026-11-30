@@ -7,6 +7,7 @@ mod github;
 mod linear;
 mod model;
 mod platform;
+mod provider_diagnostics;
 mod rebuilt_patch;
 mod storage;
 mod triage;
@@ -251,6 +252,9 @@ pub fn run() {
             && option_env!("MERGERIGHT_ANDROID_DEMO").is_some();
     let builder = tauri::Builder::default().setup(move |app| {
         let path = app.path().app_data_dir()?;
+        if let Ok(log_directory) = app.path().app_log_dir() {
+            provider_diagnostics::init(log_directory);
+        }
         #[cfg(target_os = "android")]
         storage::set_secret_directory(&path);
         let engine = Engine::new(Some(app.handle().clone()), &path, demo);
