@@ -1266,6 +1266,7 @@ impl Engine {
             &state.stored.accounts,
             when,
         );
+        let held = held_approvals(&state);
         let mut sections = Map::new();
         let counts = triage::BUCKETS
             .iter()
@@ -1277,7 +1278,10 @@ impl Engine {
                     .chain(
                         rows.iter()
                             .filter(|row| phone && row.bucket != *id && row.phone_tab() == *id),
-                    );
+                    )
+                    .filter(|row| {
+                        row.bucket != "needsMyReview" || !held.contains(row.pr.id.as_str())
+                    });
                 let counted = |row: &&triage::Rank<'_>| *id != "needsMyReview" || row.waiting_on_viewer();
                 let total = all.clone().filter(counted).count();
                 let scoped = all.filter(|row| triage::owner_admits(row.pr, scope));
@@ -1360,7 +1364,7 @@ impl Engine {
                     "rollup":pr.checks,"state":pr.state,"count":pr.check_count,"revision":revision,
                 }))
             });
-        let result = json!({
+        let mut result = json!({
             "accounts":state.stored.accounts.len(),
             "accountRows":state.stored.accounts.iter().map(|account| {
                 let mut row = json!(account);
@@ -1411,6 +1415,7 @@ impl Engine {
             "toast":state.toast.as_ref().filter(|toast| toast.expires > tokio::time::Instant::now()).map(|toast|
                 json!({"id":toast.id,"text":toast.text,"action":toast.undo.as_ref().map(|_| "Undo")})),
         });
+        result["heldApprovals"] = json!(held);
         if let Some(next_selection) = next_selection {
             state.select(next_selection);
         }
@@ -3445,7 +3450,19 @@ fn references(pr: &PullRequest, url: &Url) -> bool {
     pr.matches_page(url)
 }
 
+/// Pull requests whose approval waits behind Undo or is being sent. They leave the review queue
+/// at once; Undo or a failed send brings them back.
+fn held_approvals(state: &State) -> HashSet<&str> {
+    state
+        .held
+        .values()
+        .map(|approval| approval.id.as_str())
+        .chain(state.sending_approvals.iter().map(String::as_str))
+        .collect()
+}
+
 fn tray_snapshot(rows: &[triage::Rank<'_>], state: &State) -> Value {
+    let held = held_approvals(state);
     let tray_row = |row: &triage::Rank<'_>| {
         let review = row.bucket == "needsMyReview";
         let attention = [
@@ -3465,7 +3482,9 @@ fn tray_snapshot(rows: &[triage::Rank<'_>], state: &State) -> Value {
             "number":row.pr.number,"tier":row.tier,"reason":row.reason,"attention":attention,"updated":updated
         })
     };
-    let needs_review = |row: &&triage::Rank<'_>| row.bucket == "needsMyReview";
+    let needs_review = |row: &&triage::Rank<'_>| {
+        row.bucket == "needsMyReview" && !held.contains(row.pr.id.as_str())
+    };
     let mine =
         |row: &&triage::Rank<'_>| row.bucket == "mine" && (row.ready || row.pr.checks == "failure");
     let needs_review_total = rows.iter().filter(needs_review).count();
@@ -3480,7 +3499,8 @@ fn tray_snapshot(rows: &[triage::Rank<'_>], state: &State) -> Value {
     json!({
         "visible":state.stored.preferences.show_menu_bar_extra,
         "showsCount":state.stored.preferences.menu_bar_shows_count,
-        "attentionCount":rows.iter().filter(|row| row.waiting_on_viewer()).count(),
+        "attentionCount":rows.iter()
+            .filter(|row| row.waiting_on_viewer() && !held.contains(row.pr.id.as_str())).count(),
         "needsReview":needs_review,
         "mine":mine,
         "needsReviewTotal":needs_review_total,
@@ -6910,11 +6930,25 @@ mod tests {
         );
         let held = invoke(&engine, "snapshot", json!({})).await;
         assert_eq!(held["toast"]["action"], "Undo");
-        assert!(bucket_ids(&held, "needsMyReview").contains(&"demo:107".into()));
+        assert!(!bucket_ids(&held, "needsMyReview").contains(&"demo:107".into()));
+        assert_eq!(held["heldApprovals"], json!(["demo:107"]));
+        let queued = |snapshot: &Value| {
+            snapshot["tray"]["needsReview"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|row| row["id"] == "demo:107")
+        };
+        assert!(!queued(&held));
         invoke(&engine, "toastAction", json!({})).await;
         engine.flush().await;
         let undone = invoke(&engine, "snapshot", json!({})).await;
         assert!(bucket_ids(&undone, "needsMyReview").contains(&"demo:107".into()));
+        assert!(queued(&undone));
+        assert_eq!(
+            undone["tray"]["attentionCount"].as_u64().unwrap(),
+            held["tray"]["attentionCount"].as_u64().unwrap() + 1
+        );
 
         invoke(&engine, "write", approve).await;
         engine.flush().await;
