@@ -87,8 +87,9 @@ The first rule that matches wins. The five buckets are `needsMyReview`, `mine`, 
 - you have a started, unsubmitted review on it (`review_pending`).
 
 Submitting an approval or requesting changes clears your pending review and removes the pull
-request from Needs my review. An open pull request can still appear in Watching. The inbox
-skips closed and merged pull requests even if GitHub search still returns them.
+request from Needs my review. An approval leaves the list as soon as you make it, while Undo
+still shows; Undo or a failed send brings it back. An open pull request can still appear in
+Watching. The inbox skips closed and merged pull requests even if GitHub search still returns them.
 
 **The author is holding it back** (`author_blocked`) on someone else's open pull request when
 it has conflicts, a red build, or a review bot is still settling. An urgent label overrides this.

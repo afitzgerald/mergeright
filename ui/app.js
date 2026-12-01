@@ -239,7 +239,9 @@ async function reconcileInboxSelection(snapshot) {
   if (selectInFlight || !desktop && phonePush?.tab !== bucket) return false;
   const id = desktop ? current?.selected : phonePush?.id;
   if (!id || snapshot.selected && snapshot.selected !== id) return false;
-  const recentWrite = snapshot.recentWrites?.includes(id);
+  // A held approval drops the row while Undo shows; move forward like any other own write.
+  const held = snapshot.heldApprovals?.includes(id);
+  const recentWrite = held || snapshot.recentWrites?.includes(id);
   if (desktop && !recentWrite) return false;
   const drawn = value => visibleSections(value).flatMap(section => section.rows.map(row => row.id));
   const before = drawn(current);
@@ -247,7 +249,7 @@ async function reconcileInboxSelection(snapshot) {
   const change = pushedPRChange(id, before, drawn(snapshot), {
     ranked: snapshot.selected === id,
     recentWrite,
-    forwardOnly: approvedSelection === id,
+    forwardOnly: held || approvedSelection === id,
     announced: phonePush?.announced,
   });
   if (change?.action === "advance") {
