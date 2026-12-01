@@ -657,7 +657,8 @@ async function advanceAfterApproval(id) {
   approvedSelection = id;
   const ids = visibleRows().map(row => row.id);
   const index = ids.indexOf(id);
-  if (index >= 0 && ids[index + 1]) await selectPR(ids[index + 1], true);
+  const next = index >= 0 ? ids[index + 1] : undefined;
+  await selectPR(next, true);
 }
 
 async function returnToApproval(id) {

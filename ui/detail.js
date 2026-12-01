@@ -2628,7 +2628,8 @@ ${escape(text)}</pre>` : "";
     if (id !== selected) return result;
     if (reload) {
       await onUpdate();
-      if (id === selected) await load();
+      // Held approvals haven't changed the pull request yet; move on while Undo is available.
+      if (id === selected && !result?.approval) await load();
     }
     return result;
   }
