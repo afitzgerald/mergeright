@@ -19,17 +19,23 @@ function screen(moves = []) {
     querySelector: () => null, addEventListener: (type, handler) => handlers.set(type, handler),
   };
   let settle;
+  let detailReads = 0;
   const view = createDetail({
     element, onUpdate: async () => {},
     onApprovalHeld: id => moves.push(["held", id]), onApprovalUndone: id => moves.push(["undone", id]),
     engine: async (action, payload) => {
       if (action === "write") return { approval: "a1" };
       if (action === "awaitApproval") return new Promise(resolve => { settle = resolve; });
-      return action === "detail" ? detail : null;
+      if (action === "detail") {
+        detailReads++;
+        return detail;
+      }
+      return null;
     },
   });
   const fire = async (type, event) => { handlers.get(type)(event); await tick(); return element.innerHTML; };
   return {
+    detailReads: () => detailReads,
     open: () => view.open(pr.id),
     click: (detailName, value) => fire("click", { target: { closest: () => ({ dataset: { detail: detailName, value } }) } }),
     submit: (write, fields) => fire("submit", {
@@ -102,6 +108,7 @@ for (const [outcome, expected] of [["cancelled", [["held", "pr"], ["undone", "pr
     const { s, restore } = await held(moves);
     try {
       assert.deepEqual(moves, [["held", "pr"]]);
+      assert.equal(s.detailReads(), 1, "moving on doesn't wait for another detail fetch");
       await s.settle(outcome);
       assert.deepEqual(moves, expected);
     } finally { restore(); }
