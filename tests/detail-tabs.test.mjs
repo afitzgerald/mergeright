@@ -18,7 +18,7 @@ function detailScreen(platform, firstDetailTab, focused = false, engineOverride,
   const element = {
     innerHTML: "", classList, style: { setProperty() {}, removeProperty() {} },
     clientWidth: 390, getBoundingClientRect: () => ({ left: 0 }),
-    querySelector: () => null, addEventListener: (type, handler) => handlers.set(type, handler),
+    querySelector: () => null, querySelectorAll: () => [], addEventListener: (type, handler) => handlers.set(type, handler),
   };
   const view = createDetail({
     element,
@@ -1839,4 +1839,22 @@ test("a second iPhone push keeps the original comparison while the first push lo
   assert.equal(open.phoneRoute().commit, "old...three");
   assert.match(open.html(), /three\.js/);
   assert.doesNotMatch(open.html(), /two\.js|full\.js/);
+});
+
+test("stepping changes into the next file scrolls the Mac file list to that file", async () => {
+  const paths = ["a.js", "b.js"];
+  const open = detailScreen("desktop", "files", false, async action => action === "detail" ? {
+    pr:{id:"p"}, preferences:{firstDetailTab:"files"},
+    files:paths.map(path=>({path,patch:"@@ -1 +1 @@\n-old\n+new"})),
+  } : null);
+  await open("p");
+  const rows = {scrollTop:0, getBoundingClientRect:() => ({top:0, height:100})};
+  const row = value => ({dataset:{value}, setAttribute() {}, closest:() => rows,
+    getBoundingClientRect:() => ({top:value === "b.js" ? 500 - rows.scrollTop : 0, height:20})});
+  open.query(selector => selector === ".mac-file-rows" ? rows : null);
+  open.queryAll(selector => selector.includes(".mac-file-row") ? paths.map(row) : []);
+  await open.shortcut("nextChange");
+  await open.shortcut("nextChange");
+  assert.match(open.html(), /data-value="b.js" title="b.js" aria-current="true"/);
+  assert.equal(rows.scrollTop, 460);
 });
