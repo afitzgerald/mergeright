@@ -2128,6 +2128,16 @@ export function createDetail({ element, engine, onClose, onUpdate, onSelect, onS
     return items;
   }
 
+  function revealFileRow() {
+    const fileRow = !mobile && fileListButton(path);
+    const rows = fileRow && fileRow.closest(".mac-file-rows");
+    if (!rows) return;
+    const row = fileRow.getBoundingClientRect();
+    const list = rows.getBoundingClientRect();
+    rows.scrollTop += row.top - list.top - (list.height - row.height) / 2;
+    fileListState.scroll = rows.scrollTop;
+  }
+
   function updateStreamFile(next, sticky) {
     if (tab !== "files" || !next) return;
     const changed = next !== path;
@@ -2136,13 +2146,7 @@ export function createDetail({ element, engine, onClose, onUpdate, onSelect, onS
       element.querySelectorAll(".file-list [data-detail=file]").forEach(row => {
         row.setAttribute("aria-current", String(row.dataset.value === path));
       });
-      const fileRow = !mobile && fileListButton(path);
-      const rows = fileRow && fileRow.closest(".mac-file-rows");
-      if (rows) {
-        const row = fileRow.getBoundingClientRect();
-        const list = rows.getBoundingClientRect();
-        rows.scrollTop += row.top - list.top - (list.height - row.height) / 2;
-      }
+      revealFileRow();
       const navigation = element.querySelector(".phone-navigation");
       if (navigation) navigation.outerHTML = phoneNavigation(source(), false);
       element.querySelector(".phone-diff-menu")?.remove();
@@ -2333,6 +2337,7 @@ export function createDetail({ element, engine, onClose, onUpdate, onSelect, onS
     changeLanding = position.waiting ? { path, direction, arriving: crossed || arriving } : undefined;
     render();
     restoreScroll(crossed ? scrollPages.get(scrollKey()) ?? 0 : scroll);
+    if (crossed) revealFileRow();
     paintChangeWalk(true);
     return true;
   }
@@ -2359,6 +2364,7 @@ export function createDetail({ element, engine, onClose, onUpdate, onSelect, onS
       fileFolds.set(match.path, false);
       render();
       restoreScroll(scrollPages.get(scrollKey()) ?? 0);
+      revealFileRow();
     } else applyDiffFind();
     if (!stream.jump(match.path, match.row)) element.querySelector(".diff-match.current-match")?.scrollIntoView({ block: "nearest", inline: "nearest" });
     return true;
@@ -3545,7 +3551,10 @@ ${escape(text)}</pre>` : "";
         if (tab !== "files") return;
         const delta = action === "nextFile" ? 1 : -1;
         const next = stepFile(fileList(), path, delta).path;
-        if (next && next !== path) return command("file", next);
+        if (next && next !== path) {
+          await command("file", next);
+          revealFileRow();
+        }
         return;
       }
       case "toggleMarkdownPreview": return tab === "files" ? command("toggleMarkdownPreview") : undefined;
