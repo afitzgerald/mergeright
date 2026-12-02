@@ -292,6 +292,9 @@ impl Engine {
         } else {
             HashMap::new()
         };
+        if let Some(app) = app.as_ref() {
+            apply_appearance(app, &stored.preferences.appearance);
+        }
         let linear_configured = !demo_mode
             && storage.read_error().is_none()
             && storage::secret(storage::LINEAR).is_some();
@@ -1564,6 +1567,8 @@ impl Engine {
                 serde_json::from_value(preferences).map_err(|error| error.to_string())?;
             preferences.normalize();
             let refresh = candidate.preferences.followed_repos != preferences.followed_repos;
+            let appearance = (candidate.preferences.appearance != preferences.appearance)
+                .then(|| preferences.appearance.clone());
             let previous_login = candidate.preferences.launch_at_login;
             let changed_login = previous_login != preferences.launch_at_login && !self.0.demo;
             if changed_login {
@@ -1578,6 +1583,9 @@ impl Engine {
                     })?;
                 }
                 return Err(error);
+            }
+            if let (Some(app), Some(appearance)) = (self.0.app.as_ref(), appearance) {
+                apply_appearance(app, &appearance);
             }
             refresh
         };
@@ -3815,6 +3823,17 @@ fn success(kind: &str, payload: &Value) -> &'static str {
         "requestReview" => "Requested review",
         _ => "Updated pull request",
     }
+}
+
+/// Forces every window, and each webview's `prefers-color-scheme`, to the chosen appearance.
+/// `None` follows the system again. Windows opened later (Settings) inherit it.
+fn apply_appearance(_app: &AppHandle, _appearance: &str) {
+    #[cfg(desktop)]
+    _app.set_theme(match _appearance {
+        "light" => Some(tauri::Theme::Light),
+        "dark" => Some(tauri::Theme::Dark),
+        _ => None,
+    });
 }
 
 #[cfg(test)]
@@ -6122,6 +6141,19 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn saves_appearance_and_rejects_unknown_values() {
+        let engine = fixture();
+        let settings = invoke(&engine, "settings", json!({})).await;
+        assert_eq!(settings["preferences"]["appearance"], "system");
+        let payload = json!({"preferences":{"appearance":"dark"}});
+        let dark = invoke(&engine, "saveSettings", payload).await;
+        assert_eq!(dark["preferences"]["appearance"], "dark");
+        let payload = json!({"preferences":{"appearance":"sepia"}});
+        let bogus = invoke(&engine, "saveSettings", payload).await;
+        assert_eq!(bogus["preferences"]["appearance"], "system");
+    }
+
+    #[tokio::test]
     async fn selects_and_searches_demo_pull_requests() {
         let engine = fixture();
         let inbox = invoke(&engine, "snapshot", json!({})).await;
@@ -6448,6 +6480,11 @@ mod tests {
                 .stored
                 .preferences
                 .wrap_long_lines
+        );
+        // Settings saved before the Appearance option existed follow the system.
+        assert_eq!(
+            reopened.0.state.lock().await.stored.preferences.appearance,
+            "system"
         );
         reopened.refresh().await.unwrap();
     }

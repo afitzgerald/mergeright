@@ -265,7 +265,9 @@ function desktopPane(pane, state, replaceLinear, mac) {
           toggle("Syntax highlighting", "syntaxHighlightingEnabled", prefs)) +
         group("Contents", toggle("Show whitespace-only changes", "showWhitespaceChanges", prefs));
     default:
-      return group("Sidebar",
+      return group("Appearance", picker("Appearance", "appearance",
+        [["system", "System"], ["light", "Light"], ["dark", "Dark"]], prefs)) +
+        group("Sidebar",
         picker("Sidebar", "compactSidebar", [[true, "Icons"], [false, "Full list"]], prefs) +
         toggle("Show the full list on hover", "sidebarShelf", prefs, !prefs.compactSidebar) +
         picker("Hover delay", "shelfDelayMs", [[0, "None"], [150, "150 ms"], [300, "300 ms"], [600, "600 ms"]],

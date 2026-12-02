@@ -292,6 +292,7 @@ pub struct Preferences {
     pub ticket_zoom: f64,
     pub first_detail_tab: String,
     pub re_request_stale_reviews: bool,
+    pub appearance: String,
 }
 
 impl Default for Preferences {
@@ -337,6 +338,7 @@ impl Default for Preferences {
             ticket_zoom: 1.0,
             first_detail_tab: "ticket".into(),
             re_request_stale_reviews: true,
+            appearance: "system".into(),
         }
     }
 }
@@ -344,6 +346,7 @@ impl Default for Preferences {
 impl Preferences {
     const MERGE_METHODS: [&str; 3] = ["merge", "squash", "rebase"];
     const DIFF_LAYOUTS: [&str; 2] = ["unified", "split"];
+    const APPEARANCES: [&str; 3] = ["system", "light", "dark"];
     const DETAIL_TABS: [&str; 5] = ["ticket", "conversation", "files", "checks", "stack"];
 
     pub(crate) fn decode_saved(value: serde_json::Value) -> Self {
@@ -417,6 +420,9 @@ impl Preferences {
         }
         if !Self::DIFF_LAYOUTS.contains(&self.diff_layout.as_str()) {
             self.diff_layout = "unified".to_owned();
+        }
+        if !Self::APPEARANCES.contains(&self.appearance.as_str()) {
+            self.appearance = "system".to_owned();
         }
     }
 }
