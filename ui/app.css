@@ -201,6 +201,8 @@ body.focus-mode:not(.mobile) { --toolbar-offset: 0px; --list-edge: 0px; }
 .layout-picker .tool-button { width: 37px; }
 .sync-status { display: flex; gap: 4px; align-items: center; justify-content: flex-end; color: var(--muted); white-space: nowrap; min-width: 31px; }
 .sync-status .ui-icon { font-size: 15px; }
+.sync-spinner { animation: spin 1s linear infinite; }
+@media (prefers-reduced-motion: reduce) { .sync-spinner { animation: none; } }
 @media (max-width: 990px) {
   body:not(.compact):not(.mobile) .toolbar-title { visibility: hidden; }
   .toolbar-center { width: min(36vw, 352px); }

@@ -584,11 +584,13 @@ function renderStatus() {
   $("refresh").disabled = syncing || Boolean(current.storageError);
   $("refresh").classList.toggle("spinning", syncing);
   const time = current.syncedAt ? escape(relativeTime(current.syncedAt)) : "Never";
-  const status = syncing ? "Updating…" : time;
+  const status = syncing && !desktop
+    ? `${icon("refresh", "sync-spinner")}<span class="sr-only">Updating…</span>`
+    : `<span>${syncing ? "Updating…" : time}</span>`;
   const error = visibleSyncError();
   const markup = !desktop && !syncing && error
     ? `<button type="button" class="sync-error" aria-label="Sync failed" data-action="showSyncError">${icon("warning")}</button>`
-    : `${desktop && !syncing ? icon("history") : ""}<span>${status}</span>`;
+    : `${desktop && !syncing ? icon("history") : ""}${status}`;
   setHTML("status", markup);
   $("status").title = error || (current.syncedAt ? new Date(current.syncedAt * 1000).toLocaleString() : "No sync has completed yet");
 }
