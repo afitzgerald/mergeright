@@ -236,6 +236,9 @@ impl PullRequest {
         self.requested = false;
         self.rerequested = false;
         self.review_pending = false;
+        // Your review involves you, and the followed search skips `involves:@me`: GitHub moves
+        // it to Watching once its index catches up, so move it now.
+        self.followed = false;
     }
 
     pub(crate) fn same_file_revision(&self, other: &Self) -> bool {
