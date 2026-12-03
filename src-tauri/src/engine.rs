@@ -1282,8 +1282,11 @@ impl Engine {
                         rows.iter()
                             .filter(|row| phone && row.bucket != *id && row.phone_tab() == *id),
                     )
+                    // Phone shows Following inside Watching, where an approved row stays.
                     .filter(|row| {
-                        row.bucket != "needsMyReview" || !held.contains(row.pr.id.as_str())
+                        !(row.bucket == *id
+                            && matches!(*id, "needsMyReview" | "following")
+                            && held.contains(row.pr.id.as_str()))
                     });
                 let counted = |row: &&triage::Rank<'_>| *id != "needsMyReview" || row.waiting_on_viewer();
                 let total = all.clone().filter(counted).count();
@@ -3458,8 +3461,8 @@ fn references(pr: &PullRequest, url: &Url) -> bool {
     pr.matches_page(url)
 }
 
-/// Pull requests whose approval waits behind Undo or is being sent. They leave the review queue
-/// at once; Undo or a failed send brings them back.
+/// Pull requests whose approval waits behind Undo or is being sent. They leave Needs my review
+/// and Following at once; Undo or a failed send brings them back.
 fn held_approvals(state: &State) -> HashSet<&str> {
     state
         .held
@@ -6944,6 +6947,32 @@ mod tests {
             assert_eq!(pr.review_pending, new_head);
             assert_eq!(pr.viewer_review_state, if new_head { "pending" } else { "approved" });
         }
+    }
+
+    #[tokio::test]
+    async fn approving_a_followed_pull_request_moves_it_to_watching() {
+        let engine = fixture();
+        let follow = json!({"preferences":{"followedRepos":["openkit/*"]}});
+        invoke(&engine, "saveSettings", follow).await;
+        let id = "demo:401".to_owned();
+        let approve = json!({"id":"demo:401","kind":"review","event":"APPROVE"});
+        invoke(&engine, "write", approve.clone()).await;
+        let held = invoke(&engine, "snapshot", json!({})).await;
+        assert!(!bucket_ids(&held, "following").contains(&id));
+        assert!(!bucket_ids(&held, "watching").contains(&id));
+        let phone = invoke(&engine, "snapshot", json!({"phone":true})).await;
+        assert!(bucket_ids(&phone, "watching").contains(&id));
+
+        invoke(&engine, "toastAction", json!({})).await;
+        engine.flush().await;
+        let undone = invoke(&engine, "snapshot", json!({})).await;
+        assert!(bucket_ids(&undone, "following").contains(&id));
+
+        invoke(&engine, "write", approve).await;
+        engine.flush().await;
+        let sent = invoke(&engine, "snapshot", json!({})).await;
+        assert!(!bucket_ids(&sent, "following").contains(&id));
+        assert!(bucket_ids(&sent, "watching").contains(&id));
     }
 
     #[tokio::test]
