@@ -205,7 +205,7 @@ jobs:
             Remove-Item -LiteralPath $pfx -ErrorAction SilentlyContinue
           }
           $null = New-Item -ItemType Directory -Force dist
-          $publicCert = Export-Certificate -Cert $certificate -FilePath dist/MergeRight-Windows-Test.cer
+          $publicCert = Export-Certificate -Cert $certificate -FilePath dist/MergeRight.cer
           $null = Import-Certificate -FilePath $publicCert.FullName -CertStoreLocation Cert:\LocalMachine\Root
           $config = @{bundle = @{windows = @{signCommand = @{
             cmd = 'pwsh.exe'
@@ -263,7 +263,7 @@ jobs:
         if: matrix.target == 'x86_64-pc-windows-msvc'
         with:
           name: MergeRight-Windows-Test-certificate
-          path: dist/MergeRight-Windows-Test.cer
+          path: dist/MergeRight.cer
           if-no-files-found: error
 
   desktop-publish:

@@ -161,7 +161,7 @@ with `pfx` (the base64-encoded, password-protected PKCS#12 containing the
 same certificate and private key) and `password`. The Windows runners use
 it to sign and verify both the installer and the installed executable.
 
-The Windows release assets include `MergeRight-Windows-Test.cer`. On each Windows test
+The Windows release assets include `MergeRight.cer`. On each Windows test
 machine, open the certificate and select **Install Certificate**, then
 **Current User**. Choose **Place all certificates in the following store**
 and select **Trusted Root Certification Authorities**. The test identity
