@@ -52,7 +52,7 @@ build_desktop_installer() (
             if [[ -s $signing_dir/tauri.json && -s $signing_dir/cert.pem ]]; then
                 signing_config="$signing_dir/tauri.json"
                 openssl x509 -in "$signing_dir/cert.pem" -outform DER \
-                    -out "$out/MergeRight-Windows-Test.cer"
+                    -out "$out/MergeRight.cer"
             fi
         fi
         if [[ -z $signing_config ]]; then
@@ -85,7 +85,7 @@ build_desktop_installers() {
 publish_desktop_installers() {
     local build=$1 version=$2 dir=$3 commit=$4 kind=${5:-both} assets=()
     if [[ $kind != ubuntu ]]; then
-        assets+=("$dir/MergeRight-${version}-"windows-{x64,arm64}-setup.exe "$dir/MergeRight-Windows-Test.cer")
+        assets+=("$dir/MergeRight-${version}-"windows-{x64,arm64}-setup.exe "$dir/MergeRight.cer")
     fi
     if [[ $kind != windows ]]; then assets+=("$dir/MergeRight-${version}-"ubuntu-{amd64,arm64}.deb); fi
     if gh release view "desktop-v$version" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
