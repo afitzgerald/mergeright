@@ -17,7 +17,7 @@ published creates it, and the other is added to it. Republishing a kind replaces
 Run `./desktop --help` for a reminder. The wrapper selects the sole Developer ID
 Application identity in your keychain. If you have several, set `MAC_SIGN_IDENTITY`.
 It uses the existing notarization profile and GitHub CLI login. It starts and stops
-Colima when the Ubuntu packages need it. The signing and cross-build toolchain setup is below.
+Colima, with 8 GB of memory and 4 CPUs, when the Ubuntu packages need it. The signing and cross-build toolchain setup is below.
 
 The three private releases use `mac-vX.Y.Z`, `desktop-vX.Y.Z` and `android-vX.Y.Z`.
 `./desktop publish` also uploads the iPhone and Mac apps to TestFlight, so every platform
