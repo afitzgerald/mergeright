@@ -585,7 +585,7 @@ function renderStatus() {
   $("refresh").classList.toggle("spinning", syncing);
   const time = current.syncedAt ? escape(relativeTime(current.syncedAt)) : "Never";
   const status = syncing && !desktop
-    ? `${icon("refresh", "sync-spinner")}<span class="sr-only">Updating…</span>`
+    ? '<span class="sync-spinner" aria-hidden="true"></span><span class="sr-only">Updating…</span>'
     : `<span>${syncing ? "Updating…" : time}</span>`;
   const error = visibleSyncError();
   const markup = !desktop && !syncing && error
