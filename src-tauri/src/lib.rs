@@ -11,6 +11,7 @@ mod provider_diagnostics;
 mod rebuilt_patch;
 mod storage;
 mod triage;
+mod ttl_cache;
 mod whats_new;
 
 #[cfg(target_os = "macos")]

@@ -333,6 +333,26 @@ impl Storage {
         }
     }
 
+    /// ETag-validated GitHub lists (see github::CachedPage). A missing or unreadable file
+    /// only costs full responses again.
+    pub fn load_conditional(&self) -> crate::github::ConditionalPages {
+        self.root
+            .as_ref()
+            .filter(|root| check_private_directory(root).is_ok())
+            .and_then(|root| fs::read(root.join(CONDITIONAL_FILE)).ok())
+            .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+            .unwrap_or_default()
+    }
+
+    pub fn save_conditional(&self, pages: &crate::github::ConditionalPages) -> Result<(), String> {
+        match &self.root {
+            Some(root) => private_directory(root)
+                .and_then(|_| write(&root.join(CONDITIONAL_FILE), pages, true))
+                .map_err(|error| error.to_string()),
+            None => Ok(()),
+        }
+    }
+
     pub fn prune_files(&self, accounts: &[Account]) {
         let Some(root) = &self.root else { return };
         let files = root.join("files");
@@ -389,6 +409,8 @@ fn file_name(pr: &PullRequest) -> Option<String> {
         digest(&[&pr.id, &pr.updated_sha, &pr.base_ref])
     ))
 }
+
+const CONDITIONAL_FILE: &str = "http-cache.json";
 
 fn expired(meta: &fs::Metadata) -> bool {
     meta.modified()

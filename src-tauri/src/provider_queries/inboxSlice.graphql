@@ -33,10 +33,10 @@ query InboxSlice($query: String!, $after: String, $first: Int!) {
             ... on ReadyForReviewEvent { createdAt }
           }
         }
-        reviews(last: 30) { totalCount nodes { id state submittedAt commit { oid } bodyText: body author { login avatarUrl __typename ... on User { name } } } }
+        reviews(last: 30) { totalCount nodes { id state submittedAt commit { oid } author { login avatarUrl __typename ... on User { name } } } }
         viewerLatestReview { state commit { oid } }
         comments { totalCount }
-        reviewThreads(last: 100) { totalCount nodes { isResolved isOutdated } }
+        reviewThreads(last: 100) { totalCount nodes { isResolved } }
         commits(last: 1) {
           nodes {
             commit {

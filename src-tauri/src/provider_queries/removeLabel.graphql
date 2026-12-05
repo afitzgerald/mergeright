@@ -1,5 +1,5 @@
 mutation RemoveLabel($pr: ID!, $label: ID!) {
   removeLabelsFromLabelable(input: { labelableId: $pr, labelIds: [$label] }) {
-    clientMutationId
+    labelable { labels(first: 100) { totalCount nodes { id name color } } }
   }
 }

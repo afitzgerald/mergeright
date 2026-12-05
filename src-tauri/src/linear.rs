@@ -7,6 +7,7 @@ use serde_json::{json, Value};
 use crate::{
     github::{authorization, client, nodes, response_json, text},
     model::PullRequest,
+    ttl_cache::{self, TtlCache},
 };
 
 const ENDPOINT: &str = "https://api.linear.app/graphql";
@@ -26,6 +27,43 @@ const LABEL_CHOICES: &str = r#"query($team: ID!, $after: String) {
 const RELEASE_CHOICES: &str = r#"query { releases(first: 100, filter: { stage: { type: { nin: [completed, canceled] } } }) {
     nodes { id name stage { color } }
 } }"#;
+
+// A team's states, members and labels change rarely and only feed the ticket editor, so every
+// ticket of the team reads them from here for a while. Releases are workspace-wide and a new
+// one must show up at once, so they are asked for on every ticket, alongside.
+const TEAM_CHOICES_TTL: Duration = Duration::from_secs(15 * 60);
+static TEAM_CHOICES: LazyLock<TtlCache<(String, String), Value>> = LazyLock::new(TtlCache::new);
+
+/// Drops the cached team choices, for a changed or removed Linear key.
+pub(crate) fn forget_team_choices() {
+    TEAM_CHOICES.retain(|_| false);
+}
+
+async fn team_choices(token: &str, team: &str) -> Result<Value, String> {
+    let key = (ttl_cache::scope(token), team.to_owned());
+    let cached = async {
+        if let Some(choices) = TEAM_CHOICES.fresh(&key) {
+            return Ok(choices);
+        }
+        let (team_result, labels) = tokio::join!(
+            post(token, TEAM, json!({ "id": team }), true),
+            label_choices(token, team),
+        );
+        let mut data = team_result?;
+        if let (true, Ok(labels)) = (data["team"].is_object(), &labels) {
+            data["team"]["labels"] = labels.clone();
+            TEAM_CHOICES.put(key.clone(), data.clone(), TEAM_CHOICES_TTL);
+        }
+        // Without labels the answer is shown but not kept, so the next ticket asks again.
+        Ok::<_, String>(data)
+    };
+    let (data, releases) = tokio::join!(cached, post(token, RELEASE_CHOICES, json!({}), false));
+    let mut data = data?;
+    if let (true, Ok(releases)) = (data["team"].is_object(), releases) {
+        data["team"]["releases"] = releases["releases"].clone();
+    }
+    Ok(data)
+}
 
 async fn label_choices(token: &str, team: &str) -> Result<Value, String> {
     let mut labels = Vec::new();
@@ -282,22 +320,7 @@ pub async fn lookup(token: &str, pr: &PullRequest) -> Result<Value, String> {
         if team.is_empty() {
             Ok(Value::Null)
         } else {
-            let (team_result, labels, releases) = tokio::join!(
-                post(token, TEAM, json!({ "id": team }), true),
-                label_choices(token, &team),
-                post(token, RELEASE_CHOICES, json!({}), false)
-            );
-            team_result.map(|mut data| {
-                if data["team"].is_object() {
-                    if let Ok(labels) = labels {
-                        data["team"]["labels"] = labels;
-                    }
-                    if let Ok(releases) = releases {
-                        data["team"]["releases"] = releases["releases"].clone();
-                    }
-                }
-                data
-            })
+            team_choices(token, &team).await
         }
     });
     match extras {

@@ -13,9 +13,10 @@ query Detail($owner: String!, $name: String!, $number: Int!) {
       reviewThreads(first: 100) {
         nodes {
           id isResolved isOutdated path line diffSide startLine
+          hunk: comments(first: 1) { nodes { diffHunk } }
           comments(first: 50) {
             nodes {
-              id url bodyText: body createdAt path line diffHunk
+              id url bodyText: body createdAt path line
               author { login avatarUrl __typename }
               pullRequestReview { id }
             }
