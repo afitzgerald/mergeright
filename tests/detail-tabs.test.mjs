@@ -141,6 +141,19 @@ test("Mac file stepping preserves focus and the selected range in the scoped fil
   assert.deepEqual(calls, [{preventScroll:true}, [1,3,"backward"]]);
 });
 
+test("the Mac file filter narrows the diff stream but keeps the open file", async () => {
+  const paths = ["keep-a.js", "omit-b.js", "keep-c.js", "omit-d.js"];
+  const open = detailScreen("desktop", "files", false, async action => action === "detail" ? {
+    pr:{id:"p"}, preferences:{firstDetailTab:"files"},
+    files:paths.map(path=>({path,patch:"@@ -1 +1 @@\n-old\n+new"})),
+  } : null);
+  assert.match(await open("p"), /class="diff-file-count">4 files</);
+  const matches = selector => selector.includes("[data-file-filter]");
+  assert.match(await open.dispatch("input", {target:{value:"keep", matches}}), /class="diff-file-count">2 files</);
+  await open.click("file", "omit-b.js");
+  assert.match(open.html(), /class="diff-file-count">3 files</);
+});
+
 test("an outdated anchored thread labels a Mac diff row and the iPhone line sheet", async () => {
   const file = {path:"status.rb", patch:"@@ -1 +1 @@\n-old\n+new"};
   const createdAt = new Date(Date.now() - 90_000).toISOString();
