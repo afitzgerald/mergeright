@@ -1,0 +1,25 @@
+name: Release notes
+
+on:
+  pull_request:
+    types: [opened, reopened, synchronize, labeled, unlabeled]
+
+permissions: {}
+
+concurrency:
+  group: release-note-label-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  check-label:
+    name: Check release note label
+    runs-on: ubuntu-latest
+    steps:
+      - name: Require one release note label
+        run: |
+          if ! jq -e '[.pull_request.labels[].name | select(
+            . == "enhancement" or . == "bug" or . == "internal" or . == "documentation"
+          )] | length == 1' "$GITHUB_EVENT_PATH" > /dev/null; then
+            echo "::error::Choose exactly one release note label: enhancement (New), bug (Fixed), internal or documentation (omitted). Other labels can stay."
+            exit 1
+          fi
