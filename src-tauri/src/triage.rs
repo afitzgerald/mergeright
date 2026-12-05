@@ -149,6 +149,17 @@ impl Rank<'_> {
         });
         summary["mergeQueueEnabled"] = json!(pr.merge_queue_enabled);
         summary["nativeStack"] = json!(pr.native_stack);
+        let stack_base = self.stack.first().filter(|base| {
+            self.mine
+                && self.stack_position > 0
+                && base
+                    .native_stack
+                    .as_ref()
+                    .is_none_or(|stack| stack.position == 1)
+        });
+        summary["stackBase"] = json!(stack_base.map(|base| json!({
+            "id":base.id,"number":base.number
+        })));
         summary["mergeRequest"] = if pr.in_merge_queue {
             json!({"status":"enqueued"})
         } else {
@@ -822,7 +833,7 @@ pub fn rank<'a>(
         if let Some(label) = urgency {
             reason.push_str(&format!(" · promoted to the top by the “{label}” label"));
             explanation.push(format!(
-                "Label “{label}” is marked urgent — promoted above every tier."
+                "Label “{label}” is marked urgent — prioritized within stack order."
             ));
         }
         if let Some(label) = depri {
@@ -872,7 +883,7 @@ pub fn rank<'a>(
                 stack.len()
             ));
             explanation.push(format!(
-                "Position {} of {} in its stack — sorts under the base PR, reviewing it first is wasted work.",
+                "Position {} of {} in its stack — {action} from the base up.",
                 stack_position + 1,
                 stack.len(),
             ));
@@ -1264,12 +1275,29 @@ pub fn toggle_filter(query: &str, filter: &str) -> String {
 pub fn sections<'a>(rows: impl Iterator<Item = &'a Rank<'a>>) -> Value {
     let mut grouped = BTreeMap::<i8, Vec<Value>>::new();
     let mut seen = HashSet::new();
+    let rows = rows.collect::<Vec<_>>();
+    let section_for = |item: &Rank<'_>| {
+        if item.urgency.is_some() {
+            -1
+        } else {
+            item.tier as i8
+        }
+    };
+    let review_sections: HashMap<_, _> = rows
+        .iter()
+        .filter(|item| item.bucket == "needsMyReview")
+        .map(|item| (item.pr.id.as_str(), section_for(item)))
+        .collect();
     for item in rows {
         if seen.insert(&item.pr.id) {
-            let section = if item.urgency.is_some() {
-                -1
+            let section = if item.bucket == "needsMyReview" {
+                // Only anchor to a PR displayed in this review list. Filters may hide the base.
+                item.stack
+                    .iter()
+                    .find_map(|pr| review_sections.get(pr.id.as_str()).copied())
+                    .unwrap_or_else(|| section_for(item))
             } else {
-                item.tier as i8
+                section_for(item)
             };
             grouped.entry(section).or_default().push(item.to_json());
         }
@@ -1490,6 +1518,44 @@ mod tests {
         assert!(parent.ready);
         assert_eq!(child.stack_position, 1);
         assert!(!child.ready);
+        assert_eq!(
+            child.to_json()["stackBase"],
+            json!({"id":parent.pr.id,"number":201})
+        );
+    }
+
+    #[test]
+    fn review_sections_keep_visible_stack_dependencies_in_order() {
+        let base = PullRequest {
+            id: "base".into(),
+            head_ref: "base".into(),
+            base_ref: "main".into(),
+            requested: true,
+            ..Default::default()
+        };
+        let child = PullRequest {
+            id: "child".into(),
+            head_ref: "child".into(),
+            base_ref: "base".into(),
+            labels: vec![Label {
+                name: "urgent".into(),
+                color: "ff0000".into(),
+            }],
+            ..base.clone()
+        };
+        let prefs = Preferences {
+            urgent_labels: vec!["urgent".into()],
+            ..Default::default()
+        };
+        let prs = [child, base];
+        let ranked = rank(&prs, &prefs, &[], now());
+        assert!(ranked.iter().all(|row| row.bucket == "needsMyReview"));
+        let grouped = sections(ranked.iter());
+        assert_eq!(grouped.as_array().unwrap().len(), 1);
+        assert_eq!(grouped[0]["rows"][0]["id"], "base");
+        assert_eq!(grouped[0]["rows"][1]["id"], "child");
+        let filtered = sections(ranked.iter().filter(|row| row.pr.id == "child"));
+        assert_eq!(filtered[0]["id"], "urgent");
     }
 
     #[test]
