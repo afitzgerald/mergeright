@@ -551,7 +551,7 @@ pub fn rank<'a>(
         .collect::<HashSet<_>>();
     let visible = prs
         .iter()
-        .filter(|pr| !muted(pr, prefs, &viewers))
+        .filter(|pr| pr.state != "merged" && !muted(pr, prefs, &viewers))
         .collect::<Vec<_>>();
     let stacks = stacks(&visible);
     let mut ranked = Vec::new();
@@ -1632,7 +1632,7 @@ mod tests {
         ];
         let rows = rank(&prs, &Preferences::default(), &[], 100);
         let row = |id| rows.iter().find(|row| row.pr.id == id).unwrap();
-        assert_eq!((row("merged").bucket, row("merged").tier), ("mine", 9));
+        assert!(rows.iter().all(|row| row.pr.id != "merged"));
         assert_eq!((row("base").stack.len(), row("base").ready), (3, true));
         assert_eq!(
             (row("middle").stack_position, row("middle").ready),
@@ -1877,8 +1877,9 @@ mod tests {
             ranked
                 .iter()
                 .filter(|row| query.admits(row, at, None))
-                .count(),
-            2
+                .map(|row| row.pr.number)
+                .collect::<Vec<_>>(),
+            [304]
         );
     }
 

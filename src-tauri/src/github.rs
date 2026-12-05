@@ -937,6 +937,7 @@ const INVOLVED: &str = "is:open is:pr involves:@me -author:@me archived:false";
 
 pub struct Inbox {
     pub pull_requests: Vec<PullRequest>,
+    pub merged_nodes: HashSet<String>,
     pub avatar_url: Option<String>,
     pub omissions: InboxOmissions,
     pub page_failure: Option<ProviderFailure>,
@@ -1617,6 +1618,15 @@ pub(crate) async fn fetch_inbox(
         .map(str::to_owned);
     Ok(Inbox {
         pull_requests: result,
+        merged_nodes: requested
+            .iter()
+            .chain([&authored, &involved, &followed, &team_slice])
+            .flat_map(|slice| nodes(&slice["search"]))
+            .filter(|node| node["state"] == "MERGED")
+            .filter_map(|node| node["id"].as_str())
+            .filter(|id| !id.is_empty())
+            .map(str::to_owned)
+            .collect(),
         avatar_url,
         omissions: InboxOmissions {
             review: omitted(&requested),
@@ -2520,7 +2530,7 @@ pub async fn detail(account: &Account, token: &str, pr: &PullRequest) -> Result<
             return Err("The pull request is no longer available on GitHub".to_owned());
         }
         // Older on-disk inbox rows do not necessarily contain a known revision.
-        if !pr.updated_sha.is_empty() && !pr.base_ref.is_empty() {
+        if detail["state"] != "MERGED" && !pr.updated_sha.is_empty() && !pr.base_ref.is_empty() {
             verify_revision(&detail["headRefOid"], &detail["baseRefName"], pr)?;
         }
         Ok(result)
@@ -2536,6 +2546,9 @@ pub async fn detail(account: &Account, token: &str, pr: &PullRequest) -> Result<
     let (result, alerts) = both?;
     let repository = &result["repository"];
     let detail = &repository["pullRequest"];
+    if detail["state"] == "MERGED" {
+        return Ok(json!({"state":"merged"}));
+    }
     let mut errors = serde_json::Map::new();
     let mut labels = nodes(&detail["labels"]).to_vec();
     if has_more_nodes(&detail["labels"], labels.len()) {

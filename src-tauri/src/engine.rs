@@ -253,6 +253,7 @@ struct Toast {
     text: String,
     undo: Option<Undo>,
     expires: tokio::time::Instant,
+    active_merge: Option<String>,
 }
 
 enum Undo {
@@ -525,37 +526,49 @@ impl Engine {
                 return None;
             }
         };
-        if state.syncing
-            || state.sync_epoch != request.sync_epoch
-            || state.selection_epoch != request.selection_epoch
-            || state.selected.as_deref() != Some(&request.pr.id)
+        let merged = checks.state.as_deref() == Some("merged");
+        // A terminal state is useful even after the viewer moves on to another PR.
+        if !merged
+            && (state.syncing
+                || state.sync_epoch != request.sync_epoch
+                || state.selection_epoch != request.selection_epoch
+                || state.selected.as_deref() != Some(&request.pr.id))
         {
             return None;
         }
-        let current = ensure_file_revision(&state.stored, &request.pr).ok()?;
-        if !current.same_checks(&request.pr) {
-            return None;
-        }
-        let mut updated = current.clone();
-        if let Some(pr_state) = checks.state {
-            updated.state = pr_state;
-        }
-        if checks.head_matches {
-            updated.check_runs = checks.runs;
-            updated.check_count = checks.count;
-            updated.checks = checks.rollup.into();
-        }
-        if updated.same_checks(current) {
-            return None;
-        }
-        let refresh = updated.checks != "pending" || updated.state != "open";
         let mut candidate = state.stored.clone();
-        let target = candidate
-            .pull_requests
-            .iter_mut()
-            .find(|pr| pr.id == updated.id)?;
-        let id = updated.id.clone();
-        *target = updated;
+        let id = request.pr.id.clone();
+        let refresh = if merged {
+            if state.stored.knows_merge(&request.pr) {
+                return None;
+            }
+            candidate.remember_merge(&request.pr);
+            true
+        } else {
+            let target = candidate
+                .pull_requests
+                .iter_mut()
+                .find(|pr| pr.same_file_revision(&request.pr))?;
+            if !target.same_checks(&request.pr) {
+                return None;
+            }
+            let mut updated = target.clone();
+            if let Some(pr_state) = checks.state {
+                updated.state = pr_state;
+            }
+            if checks.head_matches {
+                updated.check_runs = checks.runs;
+                updated.check_count = checks.count;
+                updated.checks = checks.rollup.into();
+            }
+            if updated.same_checks(target) {
+                return None;
+            }
+            let refresh = updated.checks != "pending" || updated.state != "open";
+            *target = updated;
+            refresh
+        };
+        candidate.apply_merge_requests();
         let notices = notifications(&state.stored, &mut candidate, now());
         if let Err(error) = self.0.storage.save(&candidate) {
             state.error = Some(error);
@@ -794,6 +807,12 @@ impl Engine {
                     Ok(inbox) => {
                         synced = true;
                         synced_accounts.insert(account.id.clone());
+                        candidate.merged_pulls.extend(
+                            inbox
+                                .merged_nodes
+                                .into_iter()
+                                .map(|node| (account.host.to_ascii_lowercase(), node)),
+                        );
                         if let Some(avatar_url) = inbox.avatar_url {
                             if let Some(saved) = candidate
                                 .accounts
@@ -910,6 +929,7 @@ impl Engine {
                         .any(|pr| pr.id == *id && mark.suppresses(&pr.updated_sha, epoch))
                 });
             }
+            candidate.apply_merge_requests();
             let retry_mergeability = synced
                 && mark_unknown_mergeability(
                     &mut state.retried_mergeability,
@@ -920,7 +940,6 @@ impl Engine {
                     || !synced_accounts.contains(&attempt.account_id)
                     || candidate.pull_requests.iter().any(|pr| &pr.id == id)
             });
-            candidate.apply_merge_requests();
             let notifications = notifications(&state.stored, &mut candidate, epoch);
             let persist_result = self.0.storage.save(&candidate);
             state.stored = candidate;
@@ -1267,6 +1286,11 @@ impl Engine {
                 }
                 let (account, token) = self.credentials(&pr).await?;
                 let preview = github::merge_preview(&account, &token, &pr).await?;
+                if preview["merged"] == true {
+                    let mut state = self.0.state.lock().await;
+                    self.confirm_merged(&mut state, &pr);
+                    return Ok(preview);
+                }
                 let current = self.pull_request(Some(&pr.id)).await?;
                 if !current.same_file_revision(&pr) {
                     return Err(github::REVISION_CHANGED.into());
@@ -1993,12 +2017,18 @@ impl Engine {
             )
         } else {
             let (detail, ticket, live) = self.live_detail(&pr).await?;
+            if detail.is_null() {
+                return Ok(Value::Null);
+            }
             pr = live;
             (detail, ticket)
         };
         // Ranked after the live load, which can sync the inbox first (see live_detail).
         let (ranked, stack) = {
             let state = self.0.state.lock().await;
+            if state.stored.knows_merge(&pr) {
+                return Ok(Value::Null);
+            }
             let rank = triage::rank(
                 &state.stored.pull_requests,
                 &state.stored.preferences,
@@ -2605,6 +2635,13 @@ impl Engine {
         if !state.has_account(&request.account, request.account_epoch) {
             return Err("The GitHub account changed while loading this pull request.".into());
         }
+        if remote.as_ref().is_ok_and(|detail| detail["state"] == "merged") {
+            self.confirm_merged(&mut state, pr);
+            return Ok(Value::Null);
+        }
+        if state.stored.knows_merge(pr) {
+            return Ok(Value::Null);
+        }
         let current = ensure_file_revision(&state.stored, pr)?;
         let still_current = current.updated == pr.updated
             && current.unresolved_threads == pr.unresolved_threads
@@ -3099,9 +3136,12 @@ impl Engine {
         }
         if kind == "merge" {
             let merge = github::prepare_merge(&account, &token, &pr, &payload).await?;
-            {
+            let attempt_id = {
                 // Save before sending so a crash or lost response cannot trigger a second submission.
                 let mut state = self.0.state.lock().await;
+                if state.stored.knows_merge(&pr) {
+                    return Ok(json!(MergeOutcome::Merged));
+                }
                 let mut candidate = state.stored.clone();
                 let affected = payload["stack"]["pulls"].as_array().map_or_else(
                     || vec![pr.number],
@@ -3133,11 +3173,27 @@ impl Engine {
                         other.number
                     ));
                 }
+                let attempt_id = attempt.attempt_id.clone();
                 candidate.merge_requests.insert(pr.id.clone(), attempt);
                 self.commit(&mut state, candidate)?;
-            }
+                attempt_id
+            };
             let outcome = merge.submit().await;
             let mut state = self.0.state.lock().await;
+            if state.stored.knows_merge(&pr) {
+                return Ok(json!(MergeOutcome::Merged));
+            }
+            if !state
+                .stored
+                .merge_requests
+                .get(&pr.id)
+                .is_some_and(|attempt| attempt.attempt_id == attempt_id)
+            {
+                return Ok(json!(outcome));
+            }
+            if outcome == MergeOutcome::Merged {
+                state.stored.remember_merge(&pr);
+            }
             apply_merge_outcome(&mut state, &pr.id, outcome.clone());
             self.0.storage.save(&state.stored)?;
             self.publish_home_snapshot(&state);
@@ -3286,6 +3342,18 @@ impl Engine {
         }
     }
 
+    fn confirm_merged(&self, state: &mut State, pr: &PullRequest) {
+        state.stored.remember_merge(pr);
+        reconcile(state);
+        if let Err(error) = self.0.storage.save(&state.stored) {
+            state.error = Some(error);
+        }
+        self.publish_home_snapshot(state);
+        if self.0.app.is_some() {
+            self.queue_refresh();
+        }
+    }
+
     async fn publish_tray(&self) {
         #[cfg(target_os = "macos")]
         {
@@ -3405,6 +3473,7 @@ fn show(state: &mut State, text: String, undo: Option<Undo>) -> tokio::time::Ins
         text,
         undo,
         expires,
+        active_merge: None,
     });
     expires
 }
@@ -3512,12 +3581,23 @@ fn apply_merge_outcome(state: &mut State, id: &str, outcome: MergeOutcome) {
         .map(|attempt| attempt.number);
     if outcome == MergeOutcome::Merged {
         record_recent_write(state, id);
-        state.stored.merge_requests.remove(id);
-        state
+        if let Some(pr) = state
             .stored
-            .suppressed
-            .insert(id.into(), now() + SEARCH_INDEX_GRACE);
-        state.stored.pull_requests.retain(|pr| pr.id != id);
+            .pull_requests
+            .iter()
+            .find(|pr| pr.id == id)
+            .cloned()
+        {
+            state.stored.remember_merge(&pr);
+        }
+        if let Some(attempt) = state.stored.merge_requests.remove(id) {
+            if !attempt.node_id.is_empty() {
+                state
+                    .stored
+                    .merged_pulls
+                    .insert((attempt.host.to_ascii_lowercase(), attempt.node_id));
+            }
+        }
     } else if let Some(request) = state.stored.merge_requests.get_mut(id) {
         request.outcome = outcome.clone();
     }
@@ -3527,11 +3607,27 @@ fn apply_merge_outcome(state: &mut State, id: &str, outcome: MergeOutcome) {
         None => outcome.message(),
     };
     show(state, message, None);
+    if let Some(toast) = state.toast.as_mut().filter(|_| outcome.active()) {
+        toast.active_merge = Some(id.to_owned());
+    }
     reconcile(state);
 }
 
 fn reconcile(state: &mut State) {
     state.stored.apply_merge_requests();
+    if state
+        .toast
+        .as_ref()
+        .and_then(|toast| toast.active_merge.as_ref())
+        .is_some_and(|id| !state.stored.merge_requests.contains_key(id))
+    {
+        state.toast = None;
+    }
+    if state.open_pr.as_ref().is_some_and(|id| {
+        !state.stored.pull_requests.iter().any(|pr| &pr.id == id)
+    }) {
+        state.open_pr = None;
+    }
     state
         .details
         .retain(|_, slot| ensure_file_revision(&state.stored, &slot.revision).is_ok());
@@ -4047,6 +4143,7 @@ mod tests {
         };
         let avatar_url = "https://avatars.example.test/account.png";
         let inbox = |rows| github::Inbox {
+            merged_nodes: Default::default(),
             pull_requests: rows,
             avatar_url: Some(avatar_url.into()),
             omissions: crate::model::InboxOmissions {
@@ -4176,6 +4273,7 @@ mod tests {
         };
         let retry_at = now() + 60;
         let inbox = github::Inbox {
+            merged_nodes: Default::default(),
             pull_requests: vec![fresh.clone(), extra.clone()],
             avatar_url: None,
             omissions: crate::model::InboxOmissions {
@@ -5109,17 +5207,78 @@ mod tests {
         };
         assert!(engine.finish_check_request(request, Ok(newer)).await.is_none());
         let request = engine.begin_check_request().await.unwrap();
-        let closed = github::Checks {
+        let merged = github::Checks {
             state: Some("merged".into()),
             head_matches: false,
             ..completed_checks()
         };
-        let (_, _, refresh) = engine.finish_check_request(request, Ok(closed)).await.unwrap();
+        let (_, _, refresh) = engine.finish_check_request(request, Ok(merged)).await.unwrap();
         assert!(refresh);
         let snapshot = invoke(engine, "snapshot", json!({})).await;
-        assert_eq!(snapshot["selectedChecks"]["state"], "merged");
-        assert_eq!(snapshot["selectedChecks"]["rollup"], "pending");
+        assert!(snapshot["selected"].is_null());
+        assert!(snapshot["selectedChecks"].is_null());
+        assert!(engine.pull_request(Some(&fixture.pr.id)).await.is_err());
         assert!(engine.begin_check_request().await.is_none());
+    }
+
+    #[tokio::test]
+    async fn a_merge_found_in_detail_stays_hidden_when_another_account_returns_a_stale_row() {
+        let fixture = OfflineFixture::new();
+        let engine = &fixture.engine;
+        invoke(engine, "select", fixture.payload()).await;
+        {
+            let mut state = engine.0.state.lock().await;
+            let pending = MergeOutcome::Pending {
+                uuid: uuid::Uuid::new_v4().to_string(),
+            };
+            state.stored.merge_requests.insert(
+                fixture.pr.id.clone(),
+                MergeAttempt {
+                    attempt_id: uuid::Uuid::new_v4().to_string(),
+                    host: fixture.account.host.clone(),
+                    account_id: fixture.account.id.clone(),
+                    repo: fixture.pr.repo.clone(),
+                    number: fixture.pr.number,
+                    node_id: fixture.pr.node_id.clone(),
+                    head: fixture.pr.updated_sha.clone(),
+                    outcome: pending.clone(),
+                    affected: vec![fixture.pr.number],
+                },
+            );
+            apply_merge_outcome(&mut state, &fixture.pr.id, pending);
+        }
+        assert!(fixture.fetch(json!({"state":"merged"}), vec![]).await.is_null());
+        let snapshot = invoke(engine, "snapshot", json!({"phone":true})).await;
+        assert!(snapshot["selected"].is_null());
+        assert!(snapshot["toast"].is_null());
+
+        let reopened = Engine::new(None, &fixture.root, false);
+        let other = Account {
+            id: "second-account".into(),
+            ..fixture.account.clone()
+        };
+        let stale = PullRequest {
+            id: "second-account:pr".into(),
+            account_id: other.id.clone(),
+            ..fixture.pr.clone()
+        };
+        reopened.0.state.lock().await.stored.accounts.push(other.clone());
+        reopened
+            .finish_refresh(vec![(
+                other,
+                0,
+                Ok(github::Inbox {
+                    merged_nodes: Default::default(),
+                    pull_requests: vec![stale.clone()],
+                    avatar_url: None,
+                    omissions: Default::default(),
+                    page_failure: None,
+                    rate_limit: None,
+                }),
+            )])
+            .await
+            .unwrap();
+        assert!(reopened.pull_request(Some(&stale.id)).await.is_err());
     }
 
     #[tokio::test]
@@ -5203,6 +5362,7 @@ mod tests {
                 fixture.account.clone(),
                 0,
                 Ok(github::Inbox {
+                    merged_nodes: Default::default(),
                     pull_requests: vec![pushed.clone(), other.clone()],
                     avatar_url: None,
                     omissions: Default::default(),
@@ -5841,6 +6001,7 @@ mod tests {
                 accounts[index].clone(),
                 epoch,
                 Ok(github::Inbox {
+                    merged_nodes: Default::default(),
                     pull_requests: vec![prs[index].clone()],
                     avatar_url: None,
                     omissions: Default::default(),
@@ -6052,6 +6213,7 @@ mod tests {
                 account,
                 0,
                 Ok(github::Inbox {
+                    merged_nodes: Default::default(),
                     pull_requests: prs.into(),
                     avatar_url: None,
                     omissions: Default::default(),
@@ -7223,6 +7385,7 @@ mod tests {
                 stale.updated_sha = "new-head".into();
             }
             let inbox = github::Inbox {
+                merged_nodes: Default::default(),
                 pull_requests: vec![stale.clone()],
                 avatar_url: None,
                 omissions: Default::default(),
@@ -7338,11 +7501,11 @@ mod tests {
                 MergeAttempt {
                     attempt_id: uuid::Uuid::new_v4().to_string(),
                     host: "localhost".into(),
-                    account_id: pr.account_id,
-                    repo: pr.repo,
-                    node_id: pr.node_id,
+                    account_id: pr.account_id.clone(),
+                    repo: pr.repo.clone(),
+                    node_id: pr.node_id.clone(),
                     number: pr.number,
-                    head: pr.updated_sha,
+                    head: pr.updated_sha.clone(),
                     outcome: pending.clone(),
                     affected: vec![pr.number],
                 },
@@ -7376,7 +7539,7 @@ mod tests {
         assert!(state.stored.pull_requests.iter().any(|pr| pr.id == id));
         assert!(!state.stored.suppressed.contains_key(id));
         apply_merge_outcome(&mut state, id, MergeOutcome::Merged);
-        assert!(state.stored.suppressed.contains_key(id));
+        assert!(state.stored.knows_merge(&pr));
         assert!(!state.stored.merge_requests.contains_key(id));
         assert!(!state.stored.pull_requests.iter().any(|pr| pr.id == id));
     }

@@ -47,8 +47,11 @@ pub struct Stored {
     pub synced_at: Option<i64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub whats_new_seen_build: Option<String>,
-    // Hide recently merged or closed requests while GitHub's search index catches up.
+    // Hide recently closed requests while GitHub's search index catches up.
     pub suppressed: BTreeMap<String, i64>,
+    // A merge is terminal, even if a later inbox response still says OPEN.
+    #[serde(skip_serializing_if = "BTreeSet::is_empty")]
+    pub merged_pulls: BTreeSet<(String, String)>,
     pub merge_requests: BTreeMap<String, MergeAttempt>,
     pub reviewed: BTreeMap<String, ReviewMark>,
     pub notified: Vec<String>,
@@ -68,7 +71,29 @@ impl MergeAttempt {
 }
 
 impl Stored {
+    pub fn knows_merge(&self, pr: &PullRequest) -> bool {
+        self.merged_pulls.contains(&merge_key(&self.accounts, pr))
+    }
+
+    pub fn remember_merge(&mut self, pr: &PullRequest) {
+        self.merged_pulls.insert(merge_key(&self.accounts, pr));
+    }
+
     pub fn apply_merge_requests(&mut self) {
+        self.merged_pulls.extend(
+            self.pull_requests
+                .iter()
+                .filter(|pr| pr.state == "merged")
+                .map(|pr| merge_key(&self.accounts, pr)),
+        );
+        self.pull_requests
+            .retain(|pr| !self.merged_pulls.contains(&merge_key(&self.accounts, pr)));
+        self.merge_requests.retain(|id, attempt| {
+            !self.merged_pulls.contains(&(
+                attempt.host.to_ascii_lowercase(),
+                if attempt.node_id.is_empty() { id.clone() } else { attempt.node_id.clone() },
+            ))
+        });
         for pr in &mut self.pull_requests {
             pr.merge_request = self
                 .merge_requests
@@ -110,6 +135,16 @@ impl Stored {
         }
         changed
     }
+}
+
+fn merge_key(accounts: &[Account], pr: &PullRequest) -> (String, String) {
+    let host = accounts
+        .iter()
+        .find(|account| account.id == pr.account_id)
+        .map(|account| account.host.to_ascii_lowercase())
+        .unwrap_or_default();
+    let id = if pr.node_id.is_empty() { &pr.id } else { &pr.node_id };
+    (host, id.clone())
 }
 
 fn decode_preferences<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Preferences, D::Error> {

@@ -606,6 +606,10 @@ export function createDetail({ element, engine, onClose, onUpdate, onSelect, onS
     try {
       const next = await engine("detail", { id });
       if (generation !== request) return;
+      if (next === null) {
+        await onUpdate();
+        return;
+      }
       if (next?.errors?.detail === revisionChanged && await resync(id)) return;
       // The engine moved the row to GitHub's newer head or base. Keep the view on it, and let
       // the list pick up the row from local state (no request).
@@ -3126,6 +3130,10 @@ ${escape(text)}</pre>` : "";
         if (selected !== id || source().updatedSha !== pr.updatedSha || source().baseRef !== pr.baseRef) return;
         const revision = { head: pr.updatedSha, base: pr.baseRef };
         const preview = await engine("mergePreview", {id});
+        if (preview?.merged) {
+          await onUpdate();
+          return;
+        }
         if (selected !== id || source().updatedSha !== revision.head || source().baseRef !== revision.base) return;
         const changedBlock = finalMergeBlock(source()) || stackMergeBlock(source());
         if (changedBlock) { showMessage(changedBlock); return; }
