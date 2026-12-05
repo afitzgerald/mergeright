@@ -33,8 +33,8 @@ use std::sync::{
 };
 use tauri::{Manager, RunEvent, State};
 
-#[cfg(target_os = "ios")]
-static IOS_ENGINE: std::sync::OnceLock<Engine> = std::sync::OnceLock::new();
+#[cfg(mobile)]
+static MOBILE_ENGINE: std::sync::OnceLock<Engine> = std::sync::OnceLock::new();
 
 #[cfg(target_os = "ios")]
 static IOS_ACTIVE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
@@ -50,30 +50,30 @@ static IOS_SUSPENDED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicB
 static IOS_REFRESH_EXPIRATION: std::sync::Mutex<Option<(u64, tokio::sync::oneshot::Sender<()>)>> =
     std::sync::Mutex::new(None);
 
-#[cfg(target_os = "ios")]
-struct IosLinks {
+#[cfg(mobile)]
+struct MobileLinks {
     waiting: std::collections::VecDeque<url::Url>,
     running: bool,
 }
 
-#[cfg(target_os = "ios")]
-static IOS_PENDING_LINKS: std::sync::Mutex<IosLinks> = std::sync::Mutex::new(IosLinks {
+#[cfg(mobile)]
+static MOBILE_PENDING_LINKS: std::sync::Mutex<MobileLinks> = std::sync::Mutex::new(MobileLinks {
     waiting: std::collections::VecDeque::new(),
     running: false,
 });
 
-#[cfg(target_os = "ios")]
-fn open_ios_link(url: url::Url) {
-    let Ok(mut waiting) = IOS_PENDING_LINKS.lock() else {
+#[cfg(mobile)]
+fn open_mobile_link(url: url::Url) {
+    let Ok(mut waiting) = MOBILE_PENDING_LINKS.lock() else {
         return;
     };
     waiting.waiting.push_back(url);
-    drain_ios_links(&mut waiting);
+    drain_mobile_links(&mut waiting);
 }
 
-#[cfg(target_os = "ios")]
-fn drain_ios_links(queue: &mut IosLinks) {
-    let Some(engine) = IOS_ENGINE.get().cloned() else {
+#[cfg(mobile)]
+fn drain_mobile_links(queue: &mut MobileLinks) {
+    let Some(engine) = MOBILE_ENGINE.get().cloned() else {
         return;
     };
     if queue.running || queue.waiting.is_empty() {
@@ -83,7 +83,7 @@ fn drain_ios_links(queue: &mut IosLinks) {
     tauri::async_runtime::spawn(async move {
         loop {
             let url = {
-                let Ok(mut queue) = IOS_PENDING_LINKS.lock() else {
+                let Ok(mut queue) = MOBILE_PENDING_LINKS.lock() else {
                     return;
                 };
                 let Some(url) = queue.waiting.pop_front() else {
@@ -97,10 +97,28 @@ fn drain_ios_links(queue: &mut IosLinks) {
     });
 }
 
+#[cfg(target_os = "android")]
+#[no_mangle]
+pub extern "system" fn Java_com_fitzgeraldweb_mergeright_MainActivity_openLink(
+    mut env: jni::JNIEnv<'_>,
+    _activity: jni::objects::JObject<'_>,
+    raw: jni::objects::JString<'_>,
+) {
+    let Ok(raw) = env.get_string(&raw) else {
+        return;
+    };
+    let Ok(url) = url::Url::parse(&raw.to_string_lossy()) else {
+        return;
+    };
+    if engine::is_merge_right_link(&url) && url.host_str() == Some("open") {
+        open_mobile_link(url);
+    }
+}
+
 #[cfg(target_os = "ios")]
 #[no_mangle]
 pub extern "C" fn mergeright_ios_refresh(generation: u64, complete: extern "C" fn(u64, bool)) {
-    if let Some(engine) = IOS_ENGINE.get().cloned() {
+    if let Some(engine) = MOBILE_ENGINE.get().cloned() {
         let (signal, expires) = tokio::sync::oneshot::channel();
         let Ok(mut current) = IOS_REFRESH_EXPIRATION.lock() else {
             complete(generation, false);
@@ -143,7 +161,7 @@ pub extern "C" fn mergeright_ios_expire_refresh(generation: u64) {
 #[no_mangle]
 pub extern "C" fn mergeright_ios_became_active() {
     IOS_ACTIVE.store(true, Ordering::Relaxed);
-    if let Some(engine) = IOS_ENGINE.get() {
+    if let Some(engine) = MOBILE_ENGINE.get() {
         engine.set_active(true);
         engine.announce_foreground();
     }
@@ -153,7 +171,7 @@ pub extern "C" fn mergeright_ios_became_active() {
 #[no_mangle]
 pub extern "C" fn mergeright_ios_resigned_active() {
     IOS_ACTIVE.store(false, Ordering::Relaxed);
-    if let Some(engine) = IOS_ENGINE.get() {
+    if let Some(engine) = MOBILE_ENGINE.get() {
         engine.set_active(false);
     }
 }
@@ -162,7 +180,7 @@ pub extern "C" fn mergeright_ios_resigned_active() {
 #[no_mangle]
 pub extern "C" fn mergeright_ios_set_suspended(suspended: bool) {
     IOS_SUSPENDED.store(suspended, Ordering::Relaxed);
-    if let Some(engine) = IOS_ENGINE.get() {
+    if let Some(engine) = MOBILE_ENGINE.get() {
         engine.set_suspended(suspended);
     }
 }
@@ -171,7 +189,7 @@ pub extern "C" fn mergeright_ios_set_suspended(suspended: bool) {
 #[no_mangle]
 pub extern "C" fn mergeright_ios_set_low_power(low_power: bool) {
     IOS_LOW_POWER.store(low_power, Ordering::Relaxed);
-    if let Some(engine) = IOS_ENGINE.get() {
+    if let Some(engine) = MOBILE_ENGINE.get() {
         engine.set_low_power(low_power);
     }
 }
@@ -179,7 +197,7 @@ pub extern "C" fn mergeright_ios_set_low_power(low_power: bool) {
 #[cfg(target_os = "ios")]
 #[no_mangle]
 pub extern "C" fn mergeright_ios_flush(generation: u64, complete: extern "C" fn(u64, bool)) {
-    if let Some(engine) = IOS_ENGINE.get().cloned() {
+    if let Some(engine) = MOBILE_ENGINE.get().cloned() {
         tauri::async_runtime::spawn(async move {
             engine.flush().await;
             complete(generation, true);
@@ -201,7 +219,7 @@ pub unsafe extern "C" fn mergeright_ios_link(url: *const std::ffi::c_char) {
     let Ok(url) = url::Url::parse(raw) else {
         return;
     };
-    open_ios_link(url);
+    open_mobile_link(url);
 }
 
 #[tauri::command]
@@ -276,13 +294,18 @@ pub fn run() {
             if let Some(window) = app.get_webview_window("main") {
                 platform::register_main_view(&window);
             }
-            let _ = IOS_ENGINE.set(engine.clone());
+        }
+        #[cfg(mobile)]
+        let _ = MOBILE_ENGINE.set(engine.clone());
+        #[cfg(target_os = "ios")]
+        {
             engine.set_active(IOS_ACTIVE.load(Ordering::Relaxed));
             engine.set_suspended(IOS_SUSPENDED.load(Ordering::Relaxed));
             engine.set_low_power(IOS_LOW_POWER.load(Ordering::Relaxed));
-            if let Ok(mut waiting) = IOS_PENDING_LINKS.lock() {
-                drain_ios_links(&mut waiting);
-            }
+        }
+        #[cfg(mobile)]
+        if let Ok(mut waiting) = MOBILE_PENDING_LINKS.lock() {
+            drain_mobile_links(&mut waiting);
         }
         app.manage(engine.clone());
         #[cfg(target_os = "windows")]
@@ -398,7 +421,7 @@ pub fn run() {
         #[cfg(target_os = "ios")]
         if let RunEvent::Opened { urls, .. } = event {
             for url in urls {
-                open_ios_link(url);
+                open_mobile_link(url);
             }
         }
     });

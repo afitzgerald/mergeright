@@ -1022,7 +1022,7 @@ if (desktop) {
     listen("desktop://deep-link", () => openLinks().catch(report)).then(openLinks).catch(report);
   }
 } else {
-  listen("ios://deep-link", () => refreshView().catch(report)).catch(report);
+  listen("mobile://deep-link", () => refreshView().catch(report)).catch(report);
   listen("ios://accounts-changed", () => refreshView().catch(report)).catch(report);
   let pullStart;
   rows.addEventListener("touchstart", (event) => {

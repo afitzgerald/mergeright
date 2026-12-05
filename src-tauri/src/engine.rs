@@ -1000,6 +1000,10 @@ impl Engine {
                 }),
             Some("open") => {
                 let target = external_link_target(&url);
+                #[cfg(target_os = "android")]
+                if !target.as_ref().is_some_and(is_android_link_target) {
+                    return;
+                }
                 let found = target.as_ref().and_then(|url| {
                     linear::url_issue_key(url)
                         .and_then(|key| {
@@ -1042,10 +1046,10 @@ impl Engine {
                 self.queue_refresh();
             }
         }
-        #[cfg(target_os = "ios")]
+        #[cfg(mobile)]
         if let Some(app) = self.0.app.as_ref() {
             use tauri::Emitter;
-            let _ = app.emit("ios://deep-link", ());
+            let _ = app.emit("mobile://deep-link", ());
         }
     }
 
@@ -3569,6 +3573,44 @@ fn external_link_target(link: &Url) -> Option<Url> {
         .find(|(key, _)| key == "url")
         .and_then(|(_, value)| Url::parse(&value).ok())
         .filter(|url| url.scheme() == "https")
+}
+
+#[cfg(any(target_os = "android", test))]
+fn is_android_link_target(url: &Url) -> bool {
+    if url.port().is_some() || !url.username().is_empty() || url.password().is_some() {
+        return false;
+    }
+    let Some(segments) = url.path_segments() else {
+        return false;
+    };
+    let mut segments: Vec<_> = segments.collect();
+    if segments.last() == Some(&"") {
+        segments.pop();
+    }
+    let numeric = |part: &str| !part.is_empty() && part.bytes().all(|byte| byte.is_ascii_digit());
+    match (url.host_str(), segments.as_slice()) {
+        (Some("github.com"), [owner, repo, "pull", number]) => {
+            !owner.is_empty()
+                && owner
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b == b'-')
+                && !repo.is_empty()
+                && repo
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
+                && numeric(number)
+        }
+        (Some("app.asana.com"), ["0", project, task] | ["0", project, task, "f"]) => {
+            numeric(project) && numeric(task)
+        }
+        (Some("app.asana.com"), ["1", workspace, "project", project, "task", task]) => {
+            numeric(workspace) && numeric(project) && numeric(task)
+        }
+        (Some("app.asana.com"), ["1", workspace, "task", task]) => {
+            numeric(workspace) && numeric(task)
+        }
+        _ => false,
+    }
 }
 
 fn references(pr: &PullRequest, url: &Url) -> bool {
@@ -6848,6 +6890,42 @@ mod tests {
         let link = format!("mergeright://pr/{}", fixture.pr.id);
         invoke(engine, "deepLink", json!({"url":link})).await;
         assert_eq!(engine.0.state.lock().await.pending_links.len(), 1);
+    }
+
+    #[test]
+    fn android_open_links_allow_only_github_pull_requests_and_asana_tasks() {
+        let link = Url::parse("mergeright://open?url=https%3A%2F%2Fgithub.com%2Fowner%2Frepo%2Fpull%2F1%3Fsearch%3Da%2Bb%26encoded%3Dx%252By").unwrap();
+        let target = external_link_target(&link).unwrap();
+        assert!(is_android_link_target(&target));
+        assert_eq!(
+            target.as_str(),
+            "https://github.com/owner/repo/pull/1?search=a+b&encoded=x%2By"
+        );
+        for target in [
+            "https://app.asana.com/0/0/123",
+            "https://app.asana.com/0/12/123/f",
+            "https://app.asana.com/1/12/project/34/task/56",
+            "https://app.asana.com/1/12/task/56",
+        ] {
+            let link = format!("mergeright://open?url={target}");
+            let target = external_link_target(&Url::parse(&link).unwrap()).unwrap();
+            assert!(is_android_link_target(&target));
+        }
+        for target in [
+            "http://github.com/owner/repo/pull/1",
+            "https://github.com/owner/repo/issues/1",
+            "https://github.com/owner/repo/pull/new",
+            "https://github.com/owner/repo/pull/1/extra",
+            "https://github.com.example.test/owner/repo/pull/1",
+            "https://github.com:8443/owner/repo/pull/1",
+            "https://app.asana.com/0/123/list",
+            "https://app.asana.com/1/12/project/34",
+        ] {
+            let link = format!("mergeright://open?url={target}");
+            assert!(!external_link_target(&Url::parse(&link).unwrap())
+                .as_ref()
+                .is_some_and(is_android_link_target));
+        }
     }
 
     #[test]

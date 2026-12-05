@@ -2466,6 +2466,7 @@ dependencies = [
  "futures-util",
  "gtk",
  "hunkwork",
+ "jni 0.21.1",
  "keyring",
  "libsecret",
  "objc2",
