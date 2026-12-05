@@ -84,7 +84,9 @@ not change a published release.
   - `bug` goes under **Fixed**.
   - `internal` is for anything a user cannot notice, such as CI or refactors. It is left out.
   - `documentation` is for docs. It is left out.
-  - An unlabelled pull request ships under **Other changes**. That is a sign a label was missed.
+  - Choose the label when opening the PR (for example, `gh pr create --label bug`). The
+    **Check release note label** check fails if the category is missing or ambiguous, and
+    runs again when labels change. Unrelated labels such as `accessibility` are fine alongside it.
 
 ## Code and comments
 
