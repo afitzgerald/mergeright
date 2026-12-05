@@ -17,6 +17,7 @@ import { countFileThreads, fileScopes, filesNamedByChecks, filterFileList, newFi
 import { observeAttachments } from "./attachment.js";
 import { createReadingZoom, zoomKeyStep } from "./reading-zoom.js";
 import { fileListDivider, installFileListResizing } from "./pane-resize.js";
+import { mountSplitScroll, splitScrollbars } from "./split-scroll.js";
 
 import {lineTarget, lineLabel, macInlineComposer} from "./diff-comment.js";
 import {captureIphoneInlineSheet, iphoneInlineComposer, openIphoneInlineSheet} from "./iphone-inline.js";
@@ -298,6 +299,8 @@ export function createDetail({ element, engine, onClose, onUpdate, onSelect, onS
   const empty = element.innerHTML;
   let streamTimer;
   let streamItems = [];
+  let splitScroll;
+  let splitScope;
   let contextRenderPending = false;
   const contextInteraction = "form :focus, dialog[open], .pull-diff-options[open]";
   let fileMenuPath;
@@ -319,7 +322,7 @@ export function createDetail({ element, engine, onClose, onUpdate, onSelect, onS
     updateVisible(items) {
       filePreview.setVisible(source(), items.flatMap(item => item.image ? [item.image] : []));
     },
-    didMount() { applyDiffFind(); paintChangeWalk(); },
+    didMount() { splitScroll?.measure(); applyDiffFind(); paintChangeWalk(); },
   });
   const diffContext = createDiffContext({
     readText: request => engine("fileText", request),
@@ -1028,6 +1031,8 @@ export function createDetail({ element, engine, onClose, onUpdate, onSelect, onS
     contextRenderPending = false;
     fileMenuPath = undefined;
     mentions.clear();
+    const splitOffsets = splitScroll?.offsets();
+    splitScroll = undefined;
     stream.suspend();
     streamItems = [];
     if (!selected || tab !== "files" || !path) {
@@ -1106,12 +1111,16 @@ export function createDetail({ element, engine, onClose, onUpdate, onSelect, onS
     if (host) {
       const fontSize = Number(settings.diffFontSize ?? 12);
       const scope = streamScope();
-      const columns = wrap ? 0 : searchableFiles().reduce((widest, file) =>
-        Math.max(widest, patchColumns(file, hideWhitespace), contextColumns(diffContext.state(scope, file, hideWhitespace)?.expansion)), 0);
-      const gutterColumns = mobile || split ? 6 : 10;
-      const paneWidth = (columns + gutterColumns) * fontSize * 0.61 + 32;
-      host.style.setProperty("--diff-page-width", columns ? `${split ? paneWidth * 2 : paneWidth}px` : "100%");
-      stream.attach(host, streamScope(), streamItems, path, JSON.stringify([host.clientWidth, split, wrap, hideWhitespace, settings.diffFontSize]));
+      if (!wrap && split) {
+        splitScroll = mountSplitScroll(host, splitScope === scope ? splitOffsets : undefined);
+        splitScope = scope;
+      } else if (!wrap) {
+        const columns = searchableFiles().reduce((widest, file) =>
+          Math.max(widest, patchColumns(file, hideWhitespace), contextColumns(diffContext.state(scope, file, hideWhitespace)?.expansion)), 0);
+        const paneWidth = (columns + (mobile ? 6 : 10)) * fontSize * 0.61 + 32;
+        if (columns) host.style.setProperty("--diff-page-width", `${paneWidth}px`);
+      }
+      stream.attach(host, scope, streamItems, path, JSON.stringify([host.clientWidth, split, wrap, hideWhitespace, settings.diffFontSize]));
       updateStreamFile(path, host.scrollLeft > 0);
       if (focusedDiff) host.focus({ preventScroll: true });
     }
@@ -1965,7 +1974,10 @@ export function createDetail({ element, engine, onClose, onUpdate, onSelect, onS
       ${!mobile && chosen ? '<div class="pane-resize file-list-divider" data-pane-resize="files" role="separator" aria-label="File list width" aria-orientation="vertical" aria-controls="mac-files-pane" tabindex="0"></div>' : ""}
       ${continuous ? `<section class="diff-stream" aria-label="Changed file diffs">
         ${diffTools}
-        <div class="diff-stream-body"><div class="diff-stream-sticky" hidden></div><div class="diff-stream-scroll" tabindex="0" aria-label="Scroll through file diffs"><div class="diff-stream-canvas"></div></div></div></section>`
+        <div class="diff-stream-body"><div class="diff-stream-sticky" hidden></div>
+          <div class="diff-stream-scroll${split ? " split-stream" : ""}" tabindex="0" aria-label="Scroll through file diffs">
+            <div class="diff-stream-canvas"></div>${split && !wrap ? splitScrollbars() : ""}
+          </div></div></section>`
         : chosen ? `<section>${diffTools}${filePanel(chosen, bookmarks)}</section>` : files.length ? '<p class="muted file-hint">Select a file to see its diff.</p>' : ""}
     </div>`;
   }

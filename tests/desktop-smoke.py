@@ -140,6 +140,13 @@ def smoke(app, mac):
         app.see(button + '[aria-selected="true"]')
     app.click('#diff-layout [data-layout="split"]')
     app.see('#diff-layout [data-layout="split"][aria-pressed="true"]')
+    app.see('[aria-label="Scroll new code horizontally"]')
+    assert app.js("""
+        const host = document.querySelector(".diff-stream-scroll");
+        const sides = host.querySelector(".split-row").children;
+        return host.scrollWidth === host.clientWidth && [...sides].every(side =>
+            Math.abs(side.getBoundingClientRect().width - host.clientWidth / 2) <= 1);
+    """), "A split diff must keep both sides within the viewport"
     app.click('#diff-layout [data-layout="unified"]')
     app.see('#diff-layout [data-layout="unified"][aria-pressed="true"]')
     app.click('.file-list [data-detail="file"]')
