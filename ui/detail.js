@@ -1666,6 +1666,13 @@ export function createDetail({ element, engine, onClose, onUpdate, onSelect, onS
     return files.filter((file) => !bookmarkFilter || marked.includes(file.path));
   }
 
+  // The diff stream follows the file list's filter and scope, but keeps the open file.
+  function streamFiles(files = scopedFiles()) {
+    if (mobile) return files;
+    const listed = new Set(fileList(files).map(file => file.path));
+    return files.filter(file => listed.has(file.path) || file.path === path);
+  }
+
   function fileListButton(filePath) {
     return [...element.querySelectorAll(".mac-file-row [data-detail=file]")].find(row => row.dataset.value === filePath);
   }
@@ -1944,7 +1951,7 @@ export function createDetail({ element, engine, onClose, onUpdate, onSelect, onS
     const continuous = chosen && typeof document.createElement === "function";
     if (continuous) {
       prepareStreamFile(chosen, 400);
-      streamItems = buildStreamItems(files, bookmarks);
+      streamItems = buildStreamItems(streamFiles(files), bookmarks);
     }
     const diffTools = !mobile && chosen ? `<div data-change-walk-slot>${changeWalkBar()}</div>${diffFind ? diffFindBar() : ""}` : "";
     return `${reviewingChanges() ? `<div class="diff-file-cap"><span>${reviewScopeTitle}</span> ${button("Show full diff", "fullDiff")}</div>` :
@@ -2037,7 +2044,7 @@ export function createDetail({ element, engine, onClose, onUpdate, onSelect, onS
   }
 
   function searchableFiles() {
-    return scopedFiles().map(file => {
+    return streamFiles().map(file => {
       if (file.patch) return file;
       const result = rebuilt.state(source(), file, {commit});
       return effectiveFile(file, result);
@@ -2050,7 +2057,7 @@ export function createDetail({ element, engine, onClose, onUpdate, onSelect, onS
   }
 
   function initialStreamPath() {
-    const files = scopedFiles();
+    const files = streamFiles();
     const remembered = stream.pathFor(streamScope());
     return files.some(item => item.path === remembered) ? remembered : files[0]?.path;
   }
@@ -2277,7 +2284,7 @@ export function createDetail({ element, engine, onClose, onUpdate, onSelect, onS
     const index = current?.ids ? `${current.index + 1} of ${current.count}` : "";
     const edge = current?.edge ? `${current.edge > 0 ? "Last" : "First"} change in this ${where}` : "";
     const status = current?.waiting ? "Loading changes…" : [index, edge].filter(Boolean).join(" · ");
-    const files = scopedFiles();
+    const files = streamFiles();
     const count = files.length;
     const currentFile = files.find(file => file.path === path);
     return `<div class="diff-change-walk" aria-label="Change navigation" role="group">
@@ -2306,7 +2313,7 @@ export function createDetail({ element, engine, onClose, onUpdate, onSelect, onS
 
   function stepChange(direction, arriving = false) {
     if (mobile || tab !== "files" || !path || visiblePreviewKind()) return false;
-    const files = new Map(scopedFiles().map(file => [file.path, file]));
+    const files = new Map(streamFiles().map(file => [file.path, file]));
     const pr = source();
     const position = walkChange([...files.keys()], path, direction, filePath => {
       const file = files.get(filePath);
