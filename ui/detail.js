@@ -384,6 +384,10 @@ export function createDetail({ element, engine, onClose, onUpdate, onSelect, onS
       const changedBase = row?.baseRef && current?.baseRef && row.baseRef !== current.baseRef;
       if (!id) return;
       if (!changedHead && !changedBase) {
+        if (route?.ticket) {
+          changeTab("ticket");
+          render();
+        }
         const changedTicket = row && row.ticketUrl !== loadedSummary?.ticketUrl;
         const changedBucket = mobile && row?.bucket && row.bucket !== loadedSummary?.bucket;
         const changedConflict = typeof row?.conflicted === "boolean" && row.conflicted !== current?.conflicted;
@@ -483,7 +487,7 @@ export function createDetail({ element, engine, onClose, onUpdate, onSelect, onS
     syncInboxConflict();
     settings = {...next.preferences, ...diffPreferences, ...readingPreferences};
     applyReadingPreferences();
-    if (firstLoad) {
+    if (firstLoad && !route?.ticket) {
       const initial = document.body.classList.contains("focus-mode") ? "files"
         : rememberedTabs.get(selected) ?? settings.firstDetailTab;
       if (!mobile && ["conversation", "files", "checks", "ticket", "stack"].includes(initial)) {

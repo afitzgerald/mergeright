@@ -202,7 +202,7 @@ async function refreshView() {
           phonePush = snapshot.selected ? { id: snapshot.selected, tab, announced: Boolean(resumedNotice) } : undefined;
         }
       }
-      render();
+      render(linked && snapshot.openTicket);
       if (desktop && linked && snapshot.selected) {
         rows.querySelector(`[data-pr="${CSS.escape(snapshot.selected)}"]`)?.scrollIntoView({block:"nearest"});
       }
@@ -302,7 +302,7 @@ function renderPhoneTabs() {
   }
 }
 
-function render() {
+function render(openTicket = false) {
   inboxSearch.refresh();
   const group = current.buckets.find((item) => item.id === bucket);
   $("title").textContent = group?.title ?? "Pull requests";
@@ -373,7 +373,7 @@ function render() {
     title="${layout === "unified" ? "Unified diff" : "Split diff"}">${icon(layout)}</button>`).join(""));
   renderRows();
   renderStatus();
-  renderSurface();
+  renderSurface(openTicket);
   renderToast();
   if (mac && !current.storageError) updateTray();
 }
@@ -621,14 +621,14 @@ function renderToast() {
   $("toast").hidden = false;
 }
 
-function renderSurface() {
+function renderSurface(openTicket) {
   const id = current?.selected;
   const row = current?.selectedRow ?? findRow(id);
   detailView.setDiffPreferences(current?.diffPreferences);
   detailView.setViewerLogins((current.accountRows ?? []).map(account => account.login).filter(Boolean));
   const route = pendingPhoneRoute?.id === id ? pendingPhoneRoute : undefined;
   if (route) pendingPhoneRoute = undefined;
-  const opened = detailView.open(id, row, route);
+  const opened = detailView.open(id, row, openTicket ? { ticket: true } : route);
   detailView.applyChecks(current?.selectedChecks, row);
   opened.then(() => {
     if (current?.selected) return;
@@ -992,6 +992,9 @@ scopeControl.addEventListener("keydown", (event) => {
   }
 });
 
+if (!mac) {
+  listen("native://deep-link", () => refreshView().catch(report)).catch(report);
+}
 if (desktop) {
   function scheduleShelf(open) {
     clearTimeout(shelfTimer);
@@ -1022,7 +1025,6 @@ if (desktop) {
     listen("desktop://deep-link", () => openLinks().catch(report)).then(openLinks).catch(report);
   }
 } else {
-  listen("mobile://deep-link", () => refreshView().catch(report)).catch(report);
   listen("ios://accounts-changed", () => refreshView().catch(report)).catch(report);
   let pullStart;
   rows.addEventListener("touchstart", (event) => {

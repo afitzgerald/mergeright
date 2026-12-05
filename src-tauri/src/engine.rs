@@ -80,6 +80,7 @@ struct State {
     recent_writes: HashMap<String, i64>,
     selected_bucket: String,
     open_pr: Option<String>,
+    open_ticket: bool,
     open_serial: u64,
     pending_links: Vec<Url>,
     refreshed: bool,
@@ -312,6 +313,7 @@ impl Engine {
                 recent_writes: HashMap::new(),
                 selected_bucket: "needsMyReview".into(),
                 open_pr: None,
+                open_ticket: false,
                 open_serial: 0,
                 pending_links: vec![],
                 refreshed: demo_mode,
@@ -982,6 +984,7 @@ impl Engine {
             now(),
         );
         let mut browser = None;
+        let mut open_ticket = false;
         let target = match url.host_str() {
             // One scheme carries two link shapes. The native app's links name the account and
             // node (`github|host|login#node`). This app's own links carry the pull request id.
@@ -1000,22 +1003,35 @@ impl Engine {
                 }),
             Some("open") => {
                 let target = external_link_target(&url);
-                #[cfg(target_os = "android")]
-                if !target.as_ref().is_some_and(is_android_link_target) {
+                #[cfg(any(target_os = "android", target_os = "linux", target_os = "windows"))]
+                if !target.as_ref().is_some_and(is_supported_link_target) {
                     return;
                 }
                 let found = target.as_ref().and_then(|url| {
-                    linear::url_issue_key(url)
-                        .and_then(|key| {
+                    let Some((workspace, key)) = linear::url_issue_ref(url) else {
+                        return rows.iter().find(|row| row.pr.matches_page(url));
+                    };
+                    open_ticket = true;
+                    rows.iter()
+                        .find(|row| {
+                            state
+                                .ticket_url(&row.pr.id, &row.pr.url)
+                                .and_then(|url| Url::parse(url).ok())
+                                .is_some_and(|linked| {
+                                    linear::url_issue_ref(&linked).is_some_and(
+                                        |(linked_workspace, linked_key)| {
+                                            linked_workspace.eq_ignore_ascii_case(workspace)
+                                                && linked_key == key
+                                        },
+                                    )
+                                })
+                        })
+                        .or_else(|| {
                             rows.iter().find(|row| {
-                                state
-                                    .ticket_url(&row.pr.id, &row.pr.url)
-                                    .and_then(|url| Url::parse(url).ok())
-                                    .and_then(|url| linear::url_issue_key(&url))
-                                    .is_some_and(|linked| linked == key)
+                                state.ticket_url(&row.pr.id, &row.pr.url).is_none()
+                                    && linear::references_issue(row.pr, &key)
                             })
                         })
-                        .or_else(|| rows.iter().find(|row| references(row.pr, url)))
                 });
                 if found.is_none() {
                     browser = target;
@@ -1030,6 +1046,7 @@ impl Engine {
             state.select(Some(id.clone()));
             state.selected_bucket = bucket;
             state.open_pr = Some(id);
+            state.open_ticket = open_ticket;
             state.open_serial = state.open_serial.wrapping_add(1);
         } else if browser.is_none() {
             show(
@@ -1040,16 +1057,22 @@ impl Engine {
         }
         let may_refresh = configured && !state.low_budget;
         drop(state);
+        #[cfg(any(target_os = "linux", target_os = "windows"))]
+        if browser.is_none() {
+            if let Some(app) = self.0.app.as_ref() {
+                platform::show_main_window(app);
+            }
+        }
         if let (Some(app), Some(url)) = (self.0.app.as_ref(), browser) {
             let _ = platform::open_url(app, &url);
             if may_refresh {
                 self.queue_refresh();
             }
         }
-        #[cfg(mobile)]
+        #[cfg(any(mobile, target_os = "linux", target_os = "windows"))]
         if let Some(app) = self.0.app.as_ref() {
             use tauri::Emitter;
-            let _ = app.emit("mobile://deep-link", ());
+            let _ = app.emit("native://deep-link", ());
         }
     }
 
@@ -1456,6 +1479,7 @@ impl Engine {
                 json!({"id":toast.id,"text":toast.text,"action":toast.undo.as_ref().map(|_| "Undo")})),
         });
         result["heldApprovals"] = json!(held);
+        result["openTicket"] = json!(state.open_pr.is_some() && state.open_ticket);
         if let Some(next_selection) = next_selection {
             state.select(next_selection);
         }
@@ -3575,8 +3599,16 @@ fn external_link_target(link: &Url) -> Option<Url> {
         .filter(|url| url.scheme() == "https")
 }
 
-#[cfg(any(target_os = "android", test))]
-fn is_android_link_target(url: &Url) -> bool {
+#[cfg(any(
+    target_os = "android",
+    target_os = "linux",
+    target_os = "windows",
+    test
+))]
+fn is_supported_link_target(url: &Url) -> bool {
+    if url.host_str() == Some("linear.app") {
+        return linear::url_issue_ref(url).is_some();
+    }
     if url.port().is_some() || !url.username().is_empty() || url.password().is_some() {
         return false;
     }
@@ -3600,29 +3632,8 @@ fn is_android_link_target(url: &Url) -> bool {
                     .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
                 && numeric(number)
         }
-        (Some("app.asana.com"), ["0", project, task] | ["0", project, task, "f"]) => {
-            numeric(project) && numeric(task)
-        }
-        (Some("app.asana.com"), ["1", workspace, "project", project, "task", task]) => {
-            numeric(workspace) && numeric(project) && numeric(task)
-        }
-        (Some("app.asana.com"), ["1", workspace, "task", task]) => {
-            numeric(workspace) && numeric(task)
-        }
         _ => false,
     }
-}
-
-fn references(pr: &PullRequest, url: &Url) -> bool {
-    if url.host_str() == Some("linear.app")
-        && Url::parse(&pr.url).is_ok_and(|pr_url| pr_url.origin() != url.origin())
-    {
-        return url
-            .path_segments()
-            .and_then(|parts| parts.skip_while(|part| *part != "issue").nth(1))
-            .is_some_and(|issue| pr.title.contains(issue) || pr.body.contains(issue));
-    }
-    pr.matches_page(url)
 }
 
 /// Pull requests whose approval waits behind Undo or is being sent. They leave Needs my review
@@ -6874,12 +6885,12 @@ mod tests {
             state.stored.pull_requests.clear();
             state.syncing = true;
         }
-        let link = "mergeright://open?url=https://example.test/widgets/pull/42/files?search%3Da+b%26path%3Dx%252By%23discussion_r1";
+        let link = "mergeright://open?url=https://github.com/owner/widgets/pull/42?search%3Da+b%26path%3Dx%252By%23discussion_r1";
         assert_eq!(
             external_link_target(&Url::parse(link).unwrap())
                 .unwrap()
                 .as_str(),
-            "https://example.test/widgets/pull/42/files?search=a+b&path=x%2By#discussion_r1"
+            "https://github.com/owner/widgets/pull/42?search=a+b&path=x%2By#discussion_r1"
         );
         invoke(engine, "deepLink", json!({"url":link})).await;
         assert!(engine.0.state.lock().await.pending_links.is_empty());
@@ -6893,23 +6904,22 @@ mod tests {
     }
 
     #[test]
-    fn android_open_links_allow_only_github_pull_requests_and_asana_tasks() {
+    fn open_links_allow_only_github_pull_requests_and_linear_issues() {
         let link = Url::parse("mergeright://open?url=https%3A%2F%2Fgithub.com%2Fowner%2Frepo%2Fpull%2F1%3Fsearch%3Da%2Bb%26encoded%3Dx%252By").unwrap();
         let target = external_link_target(&link).unwrap();
-        assert!(is_android_link_target(&target));
+        assert!(is_supported_link_target(&target));
         assert_eq!(
             target.as_str(),
             "https://github.com/owner/repo/pull/1?search=a+b&encoded=x%2By"
         );
         for target in [
-            "https://app.asana.com/0/0/123",
-            "https://app.asana.com/0/12/123/f",
-            "https://app.asana.com/1/12/project/34/task/56",
-            "https://app.asana.com/1/12/task/56",
+            "https://linear.app/example/issue/APP-42",
+            "https://linear.app/example/issue/app-42/example-title?view=detail#comment-123",
+            "https://linear.app/example/issue/0f1629c2-5eff-4059-86f7-eb089c06cd73",
         ] {
             let link = format!("mergeright://open?url={target}");
             let target = external_link_target(&Url::parse(&link).unwrap()).unwrap();
-            assert!(is_android_link_target(&target));
+            assert!(is_supported_link_target(&target));
         }
         for target in [
             "http://github.com/owner/repo/pull/1",
@@ -6918,14 +6928,42 @@ mod tests {
             "https://github.com/owner/repo/pull/1/extra",
             "https://github.com.example.test/owner/repo/pull/1",
             "https://github.com:8443/owner/repo/pull/1",
-            "https://app.asana.com/0/123/list",
-            "https://app.asana.com/1/12/project/34",
+            "https://app.asana.com/0/0/123",
+            "https://linear.app/example/project/example-title",
+            "https://linear.app/example/issue/not-an-identifier",
+            "https://linear.app/example/issue/APP-42/title/extra",
+            "https://linear.app.example.test/example/issue/APP-42",
         ] {
             let link = format!("mergeright://open?url={target}");
             assert!(!external_link_target(&Url::parse(&link).unwrap())
                 .as_ref()
-                .is_some_and(is_android_link_target));
+                .is_some_and(is_supported_link_target));
         }
+    }
+
+    #[tokio::test]
+    async fn a_linear_issue_link_opens_the_ticket_on_its_linked_pull_request() {
+        let engine = fixture();
+        invoke(
+            &engine,
+            "deepLink",
+            json!({"url":"mergeright://open?url=https%3A%2F%2Flinear.app%2Facme%2Fissue%2Fauth-42%2Fissue-title"}),
+        )
+        .await;
+        let linked = invoke(&engine, "snapshot", json!({})).await;
+        assert_eq!(linked["openPR"], "demo:101");
+        assert_eq!(linked["openTicket"], true);
+
+        invoke(&engine, "ackLink", json!({"serial":linked["openSerial"]})).await;
+        invoke(
+            &engine,
+            "deepLink",
+            json!({"url":"mergeright://open?url=https%3A%2F%2Flinear.app%2Fother%2Fissue%2FAUTH-42"}),
+        )
+        .await;
+        let unmatched = invoke(&engine, "snapshot", json!({})).await;
+        assert!(unmatched["openPR"].is_null());
+        assert_eq!(unmatched["openTicket"], false);
     }
 
     #[test]
@@ -6934,14 +6972,11 @@ mod tests {
             url: "https://github.com/acme/widgets/pull/12".into(),
             ..Default::default()
         };
-        assert!(references(
-            &pr,
+        assert!(pr.matches_page(
             &Url::parse("https://github.com/Acme/WIDGETS/pull/12/files#discussion_r1").unwrap()
         ));
-        assert!(!references(
-            &pr,
-            &Url::parse("https://github.com/Acme/WIDGETS/pull/123/files").unwrap()
-        ));
+        assert!(!pr
+            .matches_page(&Url::parse("https://github.com/Acme/WIDGETS/pull/123/files").unwrap()));
     }
 
     #[tokio::test]

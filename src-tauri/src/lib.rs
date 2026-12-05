@@ -275,13 +275,39 @@ async fn close_settings_window(window: tauri::WebviewWindow) -> Result<(), Strin
     Ok(())
 }
 
+#[cfg(any(target_os = "linux", target_os = "windows", test))]
+fn desktop_link(args: impl IntoIterator<Item = impl AsRef<std::ffi::OsStr>>) -> Option<url::Url> {
+    let mut args = args.into_iter();
+    args.next()?;
+    let arg = args.next()?;
+    let url = url::Url::parse(arg.as_ref().to_str()?).ok()?;
+    (args.next().is_none() && engine::is_merge_right_link(&url) && url.host_str() == Some("open"))
+        .then_some(url)
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     // An Android app gets no arguments, so the smoke test bakes demo mode into its own debug build.
     let demo = std::env::args_os().any(|arg| arg == "--demo")
         || cfg!(all(target_os = "android", debug_assertions))
             && option_env!("MERGERIGHT_ANDROID_DEMO").is_some();
-    let builder = tauri::Builder::default().setup(move |app| {
+    let builder = tauri::Builder::default();
+    #[cfg(any(target_os = "linux", target_os = "windows"))]
+    let (builder, mut desktop_links) = {
+        let (links, receiver) = tokio::sync::mpsc::unbounded_channel();
+        if let Some(url) = desktop_link(std::env::args_os()) {
+            let _ = links.send(url);
+        }
+        let builder = builder.plugin(tauri_plugin_single_instance::init(move |app, args, _| {
+            if args.len() == 1 {
+                platform::show_main_window(app);
+            } else if let Some(url) = desktop_link(args) {
+                let _ = links.send(url);
+            }
+        }));
+        (builder, receiver)
+    };
+    let builder = builder.setup(move |app| {
         let path = app.path().app_data_dir()?;
         if let Ok(log_directory) = app.path().app_log_dir() {
             provider_diagnostics::init(log_directory);
@@ -327,6 +353,12 @@ pub fn run() {
             }
         }
         engine.start();
+        #[cfg(any(target_os = "linux", target_os = "windows"))]
+        tauri::async_runtime::spawn(async move {
+            while let Some(url) = desktop_links.recv().await {
+                engine.resolve_link(url).await;
+            }
+        });
         Ok(())
     });
 
@@ -425,4 +457,20 @@ pub fn run() {
             }
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::desktop_link;
+
+    #[test]
+    fn desktop_launch_accepts_a_single_open_link_without_decoding_it() {
+        let link =
+            "mergeright://open?url=https%3A%2F%2Fgithub.com%2Fowner%2Frepo%2Fpull%2F1%3Fq%3Da%2Bb";
+        assert_eq!(desktop_link(["mergeright", link]).unwrap().as_str(), link);
+        assert!(desktop_link(["mergeright"]).is_none());
+        assert!(desktop_link(["mergeright", link, "--demo"]).is_none());
+        assert!(desktop_link(["mergeright", "https://github.com/owner/repo/pull/1"]).is_none());
+        assert!(desktop_link(["mergeright", "mergeright://pr/1"]).is_none());
+    }
 }
