@@ -1,8 +1,11 @@
 use std::{
     borrow::Cow,
     collections::{HashMap, HashSet},
-    sync::{LazyLock, Mutex},
-    time::{Duration, Instant},
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        LazyLock, Mutex,
+    },
+    time::Duration,
 };
 
 use chrono::DateTime;
@@ -18,6 +21,7 @@ use url::Url;
 use crate::{
     model::{Account, InboxOmissions, Label, Mergeability, PullRequest},
     provider_diagnostics,
+    ttl_cache::{self, TtlCache},
 };
 
 macro_rules! query {
@@ -412,10 +416,13 @@ struct GitHub<'a> {
     graphql: Url,
     token: &'a str,
     authorization: HeaderValue,
+    /// Groups this client's cache entries so they can be dropped together: the account's,
+    /// or the token's before an account exists.
+    scope: String,
 }
 
 impl<'a> GitHub<'a> {
-    fn new(host: &str, token: &'a str) -> Result<Self, String> {
+    fn build(host: &str, token: &'a str, scope: Option<String>) -> Result<Self, String> {
         let host = host.trim();
         let normalized = if host.contains("://") {
             host.to_owned()
@@ -449,11 +456,20 @@ impl<'a> GitHub<'a> {
             (root, graphql)
         };
         Ok(Self {
+            scope: scope.unwrap_or_else(|| ttl_cache::scope(&format!("{rest}\n{token}"))),
             rest,
             graphql,
             token,
             authorization: authorization(&format!("Bearer {token}"))?,
         })
+    }
+
+    fn new(host: &str, token: &'a str) -> Result<Self, String> {
+        Self::build(host, token, None)
+    }
+
+    fn for_account(account: &Account, token: &'a str) -> Result<Self, String> {
+        Self::build(&account.host, token, Some(ttl_cache::scope(&account.id)))
     }
 
     fn endpoint(&self, segments: &[&str]) -> Result<Url, String> {
@@ -545,8 +561,55 @@ impl<'a> GitHub<'a> {
         self.rest(Method::GET, self.endpoint(segments)?, None).await
     }
 
+    /// GET with the cached ETag. A 304 comes back as the cached 200 reply.
+    async fn conditional_get(
+        &self,
+        operation: &'static str,
+        url: Url,
+    ) -> Result<JsonReply, ProviderFailure> {
+        let key = format!("{}:{url}", self.scope);
+        let cached = CONDITIONAL.lock().ok().and_then(|cache| cache.get(&key).cloned());
+        let mut request = self.request(Method::GET, url)?;
+        if let Some(etag) = cached.as_ref().and_then(|page| HeaderValue::from_str(&page.etag).ok()) {
+            request = request.header(header::IF_NONE_MATCH, etag);
+        }
+        let reply = json_request(operation, request, true).await?;
+        if reply.status == StatusCode::NOT_MODIFIED {
+            if let Some(page) = cached {
+                let mut headers = HeaderMap::new();
+                if let Some(link) = page.link.as_deref().and_then(|link| HeaderValue::from_str(link).ok()) {
+                    headers.insert(header::LINK, link);
+                }
+                return Ok(JsonReply { status: StatusCode::OK, headers, body: Ok(page.body) });
+            }
+        }
+        if let (true, Some(etag), Ok(body)) = (reply.status == StatusCode::OK, reply.header("etag"), &reply.body) {
+            let page = CachedPage {
+                etag: etag.to_owned(),
+                link: reply.header("link").map(str::to_owned),
+                body: body.clone(),
+            };
+            if let Ok(mut cache) = CONDITIONAL.lock() {
+                if cache.len() >= CONDITIONAL_CAP && !cache.contains_key(&key) {
+                    // Make room by dropping an arbitrary quarter; the rest stay conditional.
+                    let evicted: Vec<_> = cache.keys().take(CONDITIONAL_CAP / 4).cloned().collect();
+                    for old in evicted {
+                        cache.remove(&old);
+                    }
+                }
+                if cache.get(&key) != Some(&page) {
+                    cache.insert(key, page);
+                    CONDITIONAL_CHANGED.store(true, Ordering::Release);
+                }
+            }
+        }
+        Ok(reply)
+    }
+
+    /// `Paging::Cached` is for lists that rarely change: each page is revalidated with its ETag.
     async fn pages(
         &self,
+        paging: Paging,
         operation: &'static str,
         mut url: Url,
         max_pages: usize,
@@ -559,8 +622,11 @@ impl<'a> GitHub<'a> {
             if !visited.insert(url.clone()) {
                 return Err("GitHub repeated a pagination link".to_owned().into());
             }
-            let request = self.request(Method::GET, url.clone())?;
-            let reply = json_request(operation, request, true).await?;
+            let reply = if paging == Paging::Cached {
+                self.conditional_get(operation, url.clone()).await?
+            } else {
+                json_request(operation, self.request(Method::GET, url.clone())?, true).await?
+            };
             let next_url = reply.header("link").and_then(|link| next_page(link, &url));
             let mut page = reply.checked(self.token)?;
             rows.append(
@@ -585,19 +651,20 @@ impl<'a> GitHub<'a> {
         repo: &str,
         number: &str,
     ) -> Result<Vec<RestLabel>, ProviderFailure> {
-        self.labels(
-            "github.applied_labels",
-            self.endpoint(&["repos", owner, repo, "issues", number, "labels"])?,
-        )
-        .await
+        // Per PR and changed by every toggle, so not worth an entry in the ETag cache.
+        let url = self.endpoint(&["repos", owner, repo, "issues", number, "labels"])?;
+        let labels = self.pages(Paging::Fresh, "github.applied_labels", url, usize::MAX, usize::MAX).await?;
+        serde_json::from_value(Value::Array(labels))
+            .map_err(|_| "GitHub returned invalid labels".to_owned().into())
     }
 
+    /// A repository's labels, revalidated with their ETag.
     async fn labels(
         &self,
         operation: &'static str,
         url: Url,
     ) -> Result<Vec<RestLabel>, ProviderFailure> {
-        let labels = self.pages(operation, url, usize::MAX, usize::MAX).await?;
+        let labels = self.pages(Paging::Cached, operation, url, usize::MAX, usize::MAX).await?;
         serde_json::from_value(Value::Array(labels))
             .map_err(|_| "GitHub returned invalid labels".to_owned().into())
     }
@@ -619,15 +686,62 @@ impl<'a> GitHub<'a> {
         Ok(merge_label_choices(available, applied))
     }
 
-    async fn set_label(&self, pr_id: &str, label_id: &str, applied: bool) -> Result<(), String> {
-        let mutation = if applied {
-            query!("addLabel")
+    /// Returns the labels applied after the write, or None when the PR has more than the
+    /// mutation returns.
+    async fn set_label(
+        &self,
+        pr_id: &str,
+        label_id: &str,
+        applied: bool,
+    ) -> Result<Option<Vec<RestLabel>>, String> {
+        let (mutation, field) = if applied {
+            (query!("addLabel"), "addLabelsToLabelable")
         } else {
-            query!("removeLabel")
+            (query!("removeLabel"), "removeLabelsFromLabelable")
         };
-        self.graphql(mutation, json!({ "pr": pr_id, "label": label_id }))
+        let data = self
+            .graphql(mutation, json!({ "pr": pr_id, "label": label_id }))
             .await?;
-        Ok(())
+        let labels = &data[field]["labelable"]["labels"];
+        let nodes = nodes(labels);
+        if !labels.is_object() || has_more_nodes(labels, nodes.len()) {
+            return Ok(None);
+        }
+        Ok(Some(
+            nodes
+                .iter()
+                .map(|label| RestLabel {
+                    id: text(&label["id"]).to_owned(),
+                    name: text(&label["name"]).to_owned(),
+                    color: text(&label["color"]).to_owned(),
+                    archived_at: None,
+                })
+                .collect(),
+        ))
+    }
+
+    /// Applies or removes a label in one round trip: the mutation returns the applied labels,
+    /// and the repository's labels (usually a 304) load at the same time.
+    async fn toggle_label(
+        &self,
+        pr_id: &str,
+        label_id: &str,
+        applied: bool,
+        (owner, repo, number): (&str, &str, &str),
+    ) -> Result<Vec<LabelChoice>, String> {
+        let available = self.endpoint(&["repos", owner, repo, "labels"])?;
+        let (written, available) = tokio::join!(
+            self.set_label(pr_id, label_id, applied),
+            self.labels("github.repository_labels", available)
+        );
+        let applied = match written? {
+            Some(applied) => applied,
+            None => self
+                .applied_labels(owner, repo, number)
+                .await
+                .map_err(|error| error.message)?,
+        };
+        Ok(merge_label_choices(available.map_err(|error| error.message)?, applied))
     }
 
     async fn create_and_apply_label(
@@ -649,7 +763,7 @@ impl<'a> GitHub<'a> {
                 .await?;
             let label: RestLabel =
                 serde_json::from_value(label).map_err(|_| "GitHub returned an invalid label")?;
-            self.set_label(pr_id, &label.id, true).await
+            self.set_label(pr_id, &label.id, true).await.map(|_| ())
         }
         .await;
         // A lost response can leave either write committed. Re-read both lists before reporting failure.
@@ -999,13 +1113,112 @@ fn mergeability(node: &Value) -> Option<Mergeability> {
     }
 }
 
+// Every cache below is keyed by the account's scope first (see `GitHub::scope`), so removing
+// the account drops all of it.
 type RuleKey = (String, String, String, String);
-type CachedRules = HashMap<RuleKey, (Instant, Option<Rules>)>;
-static RULES: LazyLock<Mutex<CachedRules>> = LazyLock::new(|| Mutex::new(HashMap::new()));
-type CachedBypass = HashMap<RuleKey, (Instant, bool)>;
-static BYPASS: LazyLock<Mutex<CachedBypass>> = LazyLock::new(|| Mutex::new(HashMap::new()));
-type CachedTeams = HashMap<(String, String), (Instant, Value)>;
-static TEAMS: LazyLock<Mutex<CachedTeams>> = LazyLock::new(|| Mutex::new(HashMap::new()));
+// Rules and teams fall back to their previous answer when a refresh fails.
+static RULES: LazyLock<TtlCache<RuleKey, Option<Rules>>> = LazyLock::new(TtlCache::keeping_expired);
+static BYPASS: LazyLock<TtlCache<RuleKey, bool>> = LazyLock::new(TtlCache::new);
+static TEAMS: LazyLock<TtlCache<String, Value>> = LazyLock::new(TtlCache::keeping_expired);
+type RepoKey = (String, String, String);
+static ALERTS: LazyLock<TtlCache<RepoKey, Vec<Value>>> = LazyLock::new(TtlCache::new);
+// A finished Actions job's log never changes; the day bounds memory, not correctness.
+type JobKey = (String, String, String, String);
+static LOG_REPORTS: LazyLock<TtlCache<JobKey, Value>> = LazyLock::new(TtlCache::new);
+
+/// REST lists that rarely change (branch rules, rulesets, labels, teams), revalidated with
+/// their ETag. GitHub answers an unchanged list with 304, which does not count against the
+/// rate limit. The engine saves the entries so they survive a restart.
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
+pub(crate) struct CachedPage {
+    etag: String,
+    link: Option<String>,
+    body: Value,
+}
+pub(crate) type ConditionalPages = HashMap<String, CachedPage>;
+#[derive(Clone, Copy, PartialEq)]
+enum Paging {
+    Fresh,
+    Cached,
+}
+static CONDITIONAL: LazyLock<Mutex<ConditionalPages>> =
+    LazyLock::new(|| Mutex::new(HashMap::new()));
+static CONDITIONAL_CHANGED: AtomicBool = AtomicBool::new(false);
+// Full, it drops an arbitrary quarter; an LRU only matters with far more repositories.
+const CONDITIONAL_CAP: usize = 512;
+
+/// Loads saved entries without replacing newer ones fetched since launch. Only these
+/// accounts' entries come back: a removed account's can survive in a file written before the
+/// removal reached disk.
+pub(crate) fn restore_conditional(saved: ConditionalPages, account_ids: &[String]) {
+    let scopes: HashSet<String> = account_ids.iter().map(|id| ttl_cache::scope(id)).collect();
+    let current = |key: &String| key.split_once(':').is_some_and(|(scope, _)| scopes.contains(scope));
+    let saved_len = saved.len();
+    let kept: Vec<_> = saved.into_iter().filter(|(key, _)| current(key)).take(CONDITIONAL_CAP).collect();
+    if kept.len() != saved_len {
+        // Rewrite the file at the next sync so the skipped entries leave the disk too.
+        CONDITIONAL_CHANGED.store(true, Ordering::Release);
+    }
+    if let Ok(mut cache) = CONDITIONAL.lock() {
+        for (key, page) in kept {
+            cache.entry(key).or_insert(page);
+        }
+    }
+}
+
+/// Drops everything cached for this account, whichever token wrote it, so a removed account
+/// leaves no repository data behind. The next sync writes the file without it.
+pub(crate) fn forget_account(account_id: &str) {
+    let scope = ttl_cache::scope(account_id);
+    retain_scopes(|candidate| candidate != scope);
+    if let Ok(mut forgotten) = FORGOTTEN.lock() {
+        forgotten.insert(scope);
+    }
+}
+
+/// Runs after each sync, before the cache file is written. Requests still in flight when an
+/// account was removed (a sync, a detail, a merge preview) can cache for it again at any later
+/// point, so removed scopes are kept for the life of the process. A re-added account gets a
+/// new id, so its scope is never one of them.
+pub(crate) fn purge_forgotten() {
+    let Some(forgotten) = FORGOTTEN.lock().ok().map(|set| set.clone()) else {
+        return;
+    };
+    if !forgotten.is_empty() {
+        retain_scopes(|scope| !forgotten.contains(scope));
+    }
+}
+
+static FORGOTTEN: LazyLock<Mutex<HashSet<String>>> = LazyLock::new(|| Mutex::new(HashSet::new()));
+
+fn retain_scopes(keep: impl Fn(&str) -> bool) {
+    RULES.retain(|key| keep(&key.0));
+    BYPASS.retain(|key| keep(&key.0));
+    TEAMS.retain(|key| keep(key));
+    ALERTS.retain(|key| keep(&key.0));
+    LOG_REPORTS.retain(|key| keep(&key.0));
+    if let Ok(mut cache) = CONDITIONAL.lock() {
+        let before = cache.len();
+        cache.retain(|key, _| key.split_once(':').is_some_and(|(scope, _)| keep(scope)));
+        if cache.len() != before {
+            CONDITIONAL_CHANGED.store(true, Ordering::Release);
+        }
+    }
+}
+
+/// A save of `conditional_changes` failed: the next sync tries again.
+pub(crate) fn conditional_unsaved() {
+    CONDITIONAL_CHANGED.store(true, Ordering::Release);
+}
+
+/// The entries to save, or None when nothing changed since the last call.
+pub(crate) fn conditional_changes() -> Option<ConditionalPages> {
+    if !CONDITIONAL_CHANGED.swap(false, Ordering::AcqRel) {
+        return None;
+    }
+    CONDITIONAL.lock().ok().map(|cache| cache.clone())
+}
+
 
 fn security_alert(alert: &Value, pr: &PullRequest) -> Option<Value> {
     if alert["dependabotUpdate"]["pullRequest"]["number"] != pr.number {
@@ -1034,12 +1247,13 @@ fn security_alert(alert: &Value, pr: &PullRequest) -> Option<Value> {
 }
 
 impl GitHub<'_> {
-    async fn security_alerts(
-        &self,
-        owner: &str,
-        repo: &str,
-        pr: &PullRequest,
-    ) -> Result<Vec<Value>, String> {
+    /// The repository's open Dependabot alerts, unfiltered. Every Dependabot PR in a repository
+    /// reads the same list, so it is kept for a few minutes per token and repository.
+    async fn security_alerts(&self, owner: &str, repo: &str) -> Result<Vec<Value>, String> {
+        let key = (self.scope.clone(), owner.to_ascii_lowercase(), repo.to_ascii_lowercase());
+        if let Some(alerts) = ALERTS.fresh(&key) {
+            return Ok(alerts);
+        }
         let mut alerts = Vec::new();
         let mut seen = HashSet::new();
         let mut after = None;
@@ -1053,11 +1267,7 @@ impl GitHub<'_> {
                 )
                 .await?;
             let list = &response["repository"]["vulnerabilityAlerts"];
-            alerts.extend(
-                nodes(list)
-                    .iter()
-                    .filter_map(|alert| security_alert(alert, pr)),
-            );
+            alerts.extend(nodes(list).iter().cloned());
             if !flag(&list["pageInfo"]["hasNextPage"]) {
                 break;
             }
@@ -1069,6 +1279,7 @@ impl GitHub<'_> {
             }
             after = Some(cursor.to_owned());
         }
+        ALERTS.put(key, alerts.clone(), Duration::from_secs(300));
         Ok(alerts)
     }
 
@@ -1107,13 +1318,14 @@ impl GitHub<'_> {
         Ok(data)
     }
 
+    /// The last teams answer for this account, fresh or not.
+    fn known_viewer_teams(&self) -> Option<Value> {
+        TEAMS.last(&self.scope)
+    }
+
     async fn viewer_teams(&self, account: &Account) -> Result<Value, ProviderFailure> {
-        let key = (self.rest.to_string(), account.id.clone());
-        let previous = TEAMS.lock().ok().and_then(|cache| cache.get(&key).cloned());
-        if let Some((expires, teams)) = &previous {
-            if Instant::now() < *expires {
-                return Ok(teams.clone());
-            }
+        if let Some(teams) = TEAMS.fresh(&self.scope) {
+            return Ok(teams);
         }
         let result = self
             .graphql_request(
@@ -1124,14 +1336,9 @@ impl GitHub<'_> {
             .await;
         let (teams, ttl) = match optional_inbox_data(result)? {
             Some(teams) => (teams, 3_600),
-            None => (previous.map(|(_, teams)| teams).unwrap_or_default(), 120),
+            None => (TEAMS.last(&self.scope).unwrap_or_default(), 120),
         };
-        if let Ok(mut cache) = TEAMS.lock() {
-            cache.insert(
-                key,
-                (Instant::now() + Duration::from_secs(ttl), teams.clone()),
-            );
-        }
+        TEAMS.put(self.scope.clone(), teams.clone(), Duration::from_secs(ttl));
         Ok(teams)
     }
 
@@ -1143,8 +1350,7 @@ impl GitHub<'_> {
         segments: &[&str],
     ) -> Result<Option<Value>, ProviderFailure> {
         let result = async {
-            let request = self.request(Method::GET, self.endpoint(segments)?)?;
-            let reply = json_request(operation, request, true).await?;
+            let reply = self.conditional_get(operation, self.endpoint(segments)?).await?;
             if matches!(reply.status, StatusCode::NOT_FOUND | StatusCode::FORBIDDEN) {
                 return Ok(Value::Null);
             }
@@ -1156,24 +1362,19 @@ impl GitHub<'_> {
 
     async fn ruleset_bypass(
         &self,
-        account: &Account,
         owner: &str,
         repo: &str,
         id: u64,
     ) -> Result<Option<bool>, ProviderFailure> {
         let id = id.to_string();
         let key = (
-            format!("{}:{}", self.rest, account.id),
+            self.scope.clone(),
             owner.to_ascii_lowercase(),
             repo.to_ascii_lowercase(),
             id.clone(),
         );
-        if let Ok(cache) = BYPASS.lock() {
-            if let Some(&(expires, allowed)) = cache.get(&key) {
-                if Instant::now() < expires {
-                    return Ok(Some(allowed));
-                }
-            }
+        if let Some(allowed) = BYPASS.fresh(&key) {
+            return Ok(Some(allowed));
         }
         let Some(rule) = self
             .rule_resource(
@@ -1187,32 +1388,24 @@ impl GitHub<'_> {
         let Some(allowed) = bypass_permission(&rule) else {
             return Ok(None);
         };
-        if let Ok(mut cache) = BYPASS.lock() {
-            let now = Instant::now();
-            cache.retain(|_, (expires, _)| *expires > now);
-            cache.insert(key, (now + Duration::from_secs(3600), allowed));
-        }
+        BYPASS.put(key, allowed, Duration::from_secs(3600));
         Ok(Some(allowed))
     }
 
     async fn branch_rules(
         &self,
-        account: &Account,
         owner: &str,
         repo: &str,
         branch: &str,
     ) -> Result<Option<Rules>, ProviderFailure> {
         let key = (
-            format!("{}:{}", self.rest, account.id),
+            self.scope.clone(),
             owner.to_owned(),
             repo.to_owned(),
             branch.to_owned(),
         );
-        let previous = RULES.lock().ok().and_then(|cache| cache.get(&key).cloned());
-        if let Some((expires, rules)) = &previous {
-            if Instant::now() < *expires {
-                return Ok(rules.clone());
-            }
+        if let Some(rules) = RULES.fresh(&key) {
+            return Ok(rules);
         }
         let mut path = vec!["repos", owner, repo, "rules", "branches"];
         path.extend(branch.split('/'));
@@ -1278,7 +1471,7 @@ impl GitHub<'_> {
                 .collect();
             rules.viewer_can_bypass = Some(!ids.is_empty());
             for id in ids {
-                match self.ruleset_bypass(account, owner, repo, id).await? {
+                match self.ruleset_bypass(owner, repo, id).await? {
                     Some(true) => {}
                     Some(false) => {
                         rules.viewer_can_bypass = Some(false);
@@ -1290,21 +1483,9 @@ impl GitHub<'_> {
             retry = rules.viewer_can_bypass.is_none();
         } else {
             retry = true;
-            rules = previous.and_then(|(_, rules)| rules);
+            rules = RULES.last(&key).flatten();
         }
-        if let Ok(mut cache) = RULES.lock() {
-            let now = Instant::now();
-            cache.retain(|_, (expires, _)| {
-                now.saturating_duration_since(*expires) < Duration::from_secs(86_400)
-            });
-            cache.insert(
-                key,
-                (
-                    now + Duration::from_secs(if retry { 300 } else { 3600 }),
-                    rules.clone(),
-                ),
-            );
-        }
+        RULES.put(key, rules.clone(), Duration::from_secs(if retry { 300 } else { 3600 }));
         Ok(rules)
     }
 }
@@ -1315,7 +1496,7 @@ pub(crate) async fn fetch_inbox(
     following: &[String],
     refresh: InboxRefresh,
 ) -> Result<Inbox, ProviderFailure> {
-    let github = GitHub::new(&account.host, token)?;
+    let github = GitHub::for_account(account, token)?;
     let follow_terms = following
         .iter()
         .filter_map(|pattern| qualifier(pattern))
@@ -1328,7 +1509,26 @@ pub(crate) async fn fetch_inbox(
     let fields = github.pull_fields().await?;
     let document = query!("inboxSlice").replace("# membership", &fields.membership());
     let fetch = |operation, term: String| github.inbox_page(operation, &document, term, None);
-    let (requested, authored, involved, followed, teams) = tokio::try_join!(
+    // The team search needs only the viewer's organizations, which rarely change. With any
+    // cached copy it runs alongside the other searches; the teams refresh in the same join
+    // keeps that copy current for the next sync.
+    let team_query = |teams: &Value| {
+        let org_terms = nodes(&teams["viewer"]["organizations"])
+            .iter()
+            .filter_map(|org| org["login"].as_str())
+            .map(|org| format!("org:{org}"))
+            .collect::<Vec<_>>();
+        (!org_terms.is_empty()).then(|| format!("is:open is:pr draft:false archived:false -author:@me -reviewed-by:@me -review:approved sort:updated-desc {}", org_terms.join(" ")))
+    };
+    let early_query = github.known_viewer_teams().map(|teams| team_query(&teams));
+    let team_search = |query: Option<String>| async {
+        match query {
+            Some(query) => Ok(optional_inbox_data(fetch("github.inbox.team_search", query).await)?
+                .unwrap_or_default()),
+            None => Ok(Value::Null),
+        }
+    };
+    let (requested, authored, involved, followed, teams, early_slice) = tokio::try_join!(
         fetch("github.inbox.requested", REQUESTED.to_owned()),
         fetch("github.inbox.authored", AUTHORED.to_owned()),
         fetch("github.inbox.involved", INVOLVED.to_owned()),
@@ -1340,18 +1540,16 @@ pub(crate) async fn fetch_inbox(
             }
         },
         github.viewer_teams(account),
+        team_search(early_query.clone().flatten()),
     )?;
     let orgs = nodes(&teams["viewer"]["organizations"]);
-    let org_terms = orgs
-        .iter()
-        .filter_map(|org| org["login"].as_str())
-        .map(|org| format!("org:{org}"))
-        .collect::<Vec<_>>();
-    let team_slice = if org_terms.is_empty() {
-        Value::Null
+    // The cached organizations were current: keep the early answer. Otherwise (none cached,
+    // or the viewer joined or left an organization) search the fresh list now.
+    let fresh_query = team_query(&teams);
+    let team_slice = if early_query.as_ref() == Some(&fresh_query) {
+        early_slice
     } else {
-        let query = format!("is:open is:pr draft:false archived:false -author:@me -reviewed-by:@me -review:approved sort:updated-desc {}", org_terms.join(" "));
-        optional_inbox_data(fetch("github.inbox.team_search", query).await)?.unwrap_or_default()
+        team_search(fresh_query).await?
     };
     let team_members: HashMap<u64, HashSet<String>> = orgs
         .iter()
@@ -1482,7 +1680,7 @@ async fn load_inbox_rows(
         .map(|key| async move {
             let [owner, repo, branch] = &key;
             github
-                .branch_rules(account, owner, repo, branch)
+                .branch_rules(owner, repo, branch)
                 .await
                 .map(|rule| (key, rule))
         })
@@ -1974,6 +2172,21 @@ fn repository(pr: &PullRequest) -> Result<(&str, &str), String> {
         .ok_or_else(|| "The pull request repository is missing".into())
 }
 
+// The UI shows only the opening comment's hunk, so the query asks for that one alone.
+fn thread_comments(thread: &Value) -> Vec<Value> {
+    let mut comments = nodes(&thread["comments"])
+        .iter()
+        .filter(|comment| comment.is_object())
+        .map(activity)
+        .collect::<Vec<_>>();
+    if let Some(first) = comments.first_mut() {
+        first["diffHunk"] = nodes(&thread["hunk"])
+            .first()
+            .map_or(Value::Null, |node| node["diffHunk"].clone());
+    }
+    comments
+}
+
 fn actor(node: &Value) -> Value {
     json!({ "id": node["id"], "login": node["login"].as_str().or_else(|| node["slug"].as_str()),
         "name": node["name"].as_str().or_else(|| node["teamName"].as_str()), "avatarUrl": node["avatarUrl"].as_str().or_else(|| node["avatar_url"].as_str()),
@@ -2040,7 +2253,7 @@ pub async fn file_revisions(
     pr: &PullRequest,
     revisions: crate::rebuilt_patch::FileRevisions<'_>,
 ) -> Result<(RevisionContents, RevisionContents), String> {
-    let github = GitHub::new(&account.host, token)?;
+    let github = GitHub::for_account(account, token)?;
     let (owner, repo) = repository(pr)?;
     async fn load(
         github: &GitHub<'_>,
@@ -2237,7 +2450,7 @@ pub(crate) async fn fetch_checks(
     token: &str,
     pr: &PullRequest,
 ) -> Result<Checks, ProviderFailure> {
-    let github = GitHub::new(&account.host, token)?;
+    let github = GitHub::for_account(account, token)?;
     github.checks_for(pr, &account.host).await
 }
 
@@ -2257,7 +2470,7 @@ fn verify_revision(head: &Value, base: &Value, pr: &PullRequest) -> Result<(), S
 }
 
 pub async fn files(account: &Account, token: &str, pr: &PullRequest) -> Result<Vec<Value>, String> {
-    let github = GitHub::new(&account.host, token)?;
+    let github = GitHub::for_account(account, token)?;
     let (owner, repo) = repository(pr)?;
     let number = pr.number.to_string();
     let pull = github.endpoint(&["repos", owner, repo, "pulls", &number])?;
@@ -2265,40 +2478,64 @@ pub async fn files(account: &Account, token: &str, pr: &PullRequest) -> Result<V
         let data = github.rest(Method::GET, pull.clone(), None).await?;
         verify_revision(&data["head"]["sha"], &data["base"]["ref"], pr)
     };
-    // The REST files route points at the live PR, not a particular head or base.
-    verify().await?;
-    let files = github
-        .pages(
-            "github.pull_files",
-            github.endpoint(&["repos", owner, repo, "pulls", &number, "files"])?,
-            usize::MAX,
-            FILE_CAP,
-        )
-        .await
-        .map_err(|error| error.message)?;
+    // The REST files route points at the live PR, not a particular head or base. The first
+    // check runs alongside the download: a stale row fails as soon as it answers, which
+    // cancels the pages still loading. The second catches a push during the download.
+    let pages = async {
+        github
+            .pages(
+                Paging::Fresh,
+                "github.pull_files",
+                github.endpoint(&["repos", owner, repo, "pulls", &number, "files"])?,
+                usize::MAX,
+                FILE_CAP,
+            )
+            .await
+            .map_err(|error| error.message)
+    };
+    let files = match tokio::try_join!(verify(), pages) {
+        Ok(((), files)) => files,
+        // A download error can land before the first check: a moved PR still reports the
+        // move, which is what makes the view resync.
+        Err(error) => {
+            verify().await?;
+            return Err(error);
+        }
+    };
     verify().await?;
     Ok(files.iter().map(file).collect())
 }
 
 pub async fn detail(account: &Account, token: &str, pr: &PullRequest) -> Result<Value, String> {
-    let github = GitHub::new(&account.host, token)?;
+    let github = GitHub::for_account(account, token)?;
     let (owner, repo) = repository(pr)?;
     let number = pr.number.to_string();
     let vars = json!({ "owner": owner, "name": repo, "number": pr.number });
-    let (result, checks) = tokio::join!(
-        github.graphql(query!("detail"), vars),
+    let dependabot = pr.author.eq_ignore_ascii_case("dependabot[bot]")
+        || pr.author.eq_ignore_ascii_case("dependabot");
+    let conversation = async {
+        let result = github.graphql(query!("detail"), vars).await?;
+        let detail = &result["repository"]["pullRequest"];
+        if !detail.is_object() {
+            return Err("The pull request is no longer available on GitHub".to_owned());
+        }
+        // Older on-disk inbox rows do not necessarily contain a known revision.
+        if !pr.updated_sha.is_empty() && !pr.base_ref.is_empty() {
+            verify_revision(&detail["headRefOid"], &detail["baseRefName"], pr)?;
+        }
+        Ok(result)
+    };
+    // Alerts load alongside the conversation, and a failed conversation cancels them.
+    let alerts = async {
+        Ok(if dependabot { github.security_alerts(owner, repo).await.unwrap_or_default() } else { Vec::new() })
+    };
+    let (both, checks) = tokio::join!(
+        async { tokio::try_join!(conversation, alerts) },
         github.graphql(query!("checks"), json!({ "id": pr.node_id })),
     );
-    let result = result?;
+    let (result, alerts) = both?;
     let repository = &result["repository"];
     let detail = &repository["pullRequest"];
-    if !detail.is_object() {
-        return Err("The pull request is no longer available on GitHub".into());
-    }
-    // Older on-disk inbox rows do not necessarily contain a known revision.
-    if !pr.updated_sha.is_empty() && !pr.base_ref.is_empty() {
-        verify_revision(&detail["headRefOid"], &detail["baseRefName"], pr)?;
-    }
     let mut errors = serde_json::Map::new();
     let mut labels = nodes(&detail["labels"]).to_vec();
     if has_more_nodes(&detail["labels"], labels.len()) {
@@ -2337,7 +2574,7 @@ pub async fn detail(account: &Account, token: &str, pr: &PullRequest) -> Result<
     let threads = nodes(&detail["reviewThreads"]).iter().filter(|thread| thread.is_object()).map(|thread| {
         json!({ "id": thread["id"], "path": thread["path"], "line": thread["line"], "side": thread["diffSide"], "startLine": thread["startLine"],
             "resolved": thread["isResolved"], "outdated": thread["isOutdated"],
-            "comments": nodes(&thread["comments"]).iter().filter(|comment| comment.is_object()).map(activity).collect::<Vec<_>>() })
+            "comments": thread_comments(thread) })
     }).collect::<Vec<_>>();
     let commits = nodes(&detail["commits"]).iter().filter_map(|node| node["commit"].as_object()).map(|commit| {
         json!({ "sha": commit.get("oid"), "message": commit.get("message"), "createdAt": commit.get("committedDate"), "author": commit.get("author") })
@@ -2349,16 +2586,10 @@ pub async fn detail(account: &Account, token: &str, pr: &PullRequest) -> Result<
         .map(actor)
         .collect::<Vec<_>>();
     let merge_methods = merge_methods(repository);
-    let alerts = if pr.author.eq_ignore_ascii_case("dependabot[bot]")
-        || pr.author.eq_ignore_ascii_case("dependabot")
-    {
-        github
-            .security_alerts(owner, repo, pr)
-            .await
-            .unwrap_or_default()
-    } else {
-        Vec::new()
-    };
+    let alerts = alerts
+        .iter()
+        .filter_map(|alert| security_alert(alert, pr))
+        .collect::<Vec<_>>();
     Ok(
         json!({ "body": detail["bodyText"], "author": detail["author"]["login"], "authorAvatar": detail["author"]["avatarUrl"],
         "state": text(&detail["state"]).to_ascii_lowercase(), "draft": detail["isDraft"], "canUpdate": detail["viewerCanUpdate"],
@@ -2444,7 +2675,7 @@ impl GitHub<'_> {
                 .as_ref()
                 .map_or(pr.base_ref.as_str(), |stack| &stack.base_ref);
             let rules = self
-                .branch_rules(account, owner, name, branch)
+                .branch_rules(owner, name, branch)
                 .await
                 .map_err(|error| error.message)?;
             fresh.viewer_can_bypass = rules.as_ref().and_then(|rules| rules.viewer_can_bypass);
@@ -2765,7 +2996,7 @@ pub async fn request_stale_reviews(
     pr: &PullRequest,
     reviewers: &[String],
 ) -> Result<(), String> {
-    let github = GitHub::new(&account.host, token)?;
+    let github = GitHub::for_account(account, token)?;
     let (owner, repo) = repository(pr)?;
     let number = pr.number.to_string();
     let url = github.endpoint(&[
@@ -2789,7 +3020,7 @@ pub async fn action(
     name: &str,
     payload: Value,
 ) -> Result<Value, String> {
-    let github = GitHub::new(&account.host, token)?;
+    let github = GitHub::for_account(account, token)?;
     let (owner, repo) = repository(pr)?;
     let number = pr.number.to_string();
     let id = json!({ "pullRequestId": pr.node_id });
@@ -2822,7 +3053,7 @@ pub async fn action(
             let mut teams = payload["teams"].as_array().into_iter().flatten().filter_map(Value::as_str).map(str::to_owned).collect::<Vec<_>>();
             if !legacy_handles.is_empty() {
                 let endpoint = github.endpoint(&["repos", owner, repo, "teams"])?;
-                let repo_teams = github.pages("github.repository_teams", endpoint, 3, usize::MAX)
+                let repo_teams = github.pages(Paging::Fresh, "github.repository_teams", endpoint, 3, usize::MAX)
                     .await.unwrap_or_default();
                 for handle in legacy_handles {
                     if repo_teams.iter().any(|team| text(&team["slug"]).eq_ignore_ascii_case(&handle)) {
@@ -2843,7 +3074,7 @@ pub async fn action(
                 let endpoint = github.endpoint(&["repos", owner, repo, "teams"])?;
                 let (users, teams) = tokio::join!(
                     github.graphql(query!("assignableUsers"), variables),
-                    github.pages("github.repository_teams", endpoint, 3, usize::MAX)
+                    github.pages(Paging::Cached, "github.repository_teams", endpoint, 3, usize::MAX)
                 );
                 (users?, teams.unwrap_or_default())
             } else {
@@ -2868,8 +3099,7 @@ pub async fn action(
         "setLabel" => {
             let label = required(&payload, "labelId")?.trim();
             let applied = payload["applied"].as_bool().ok_or("Missing label application state")?;
-            github.set_label(&pr.node_id, label, applied).await?;
-            Ok(json!(github.label_choices(owner, repo, &number).await?))
+            Ok(json!(github.toggle_label(&pr.node_id, label, applied, (owner, repo, &number)).await?))
         }
         "labels" => github.rest(Method::PUT, github.endpoint(&["repos", owner, repo, "issues", &number, "labels"])?,
             Some(json!({ "labels": payload["labels"].as_array().ok_or("Missing labels")? }))).await,
@@ -2976,7 +3206,7 @@ pub async fn base_changed_paths(
     token: &str,
     pr: &PullRequest,
 ) -> Result<Vec<String>, String> {
-    let github = GitHub::new(&account.host, token)?;
+    let github = GitHub::for_account(account, token)?;
     let (owner, repo) = repository(pr)?;
     base_paths(&github, owner, repo, pr).await
 }
@@ -3014,7 +3244,7 @@ pub async fn failure_excerpts(
     pr: &PullRequest,
     checks: &[Value],
 ) -> Result<Vec<Value>, String> {
-    let github = GitHub::new(&account.host, token)?;
+    let github = GitHub::for_account(account, token)?;
     let (owner, repo) = repository(pr)?;
     Ok(check_excerpts(&github, owner, repo, checks).await)
 }
@@ -3030,10 +3260,31 @@ async fn check_excerpts(
     let mut pending = stream::FuturesOrdered::new();
     for check in checks.iter().take(TRIAGED_CHECK_LIMIT) {
         pending.push_back(async move {
-            let report = check_log(github, owner, repo, check).await.unwrap_or_else(|error| {
+            // A finished Actions job's log never changes, so its excerpt is read once. Checks
+            // without a job read their output, which the app may still edit, so they are not
+            // kept.
+            let finished = text(&check["completedAt"]);
+            let key = positive_id(check, "jobId")
+                .ok()
+                .filter(|_| !finished.is_empty())
+                .map(|job| (github.scope.clone(), format!("{owner}/{repo}"), job, finished.to_owned()));
+            if let Some(report) = key.as_ref().and_then(|key| LOG_REPORTS.fresh(key)) {
+                return failure_report(check, &report);
+            }
+            let report = check_log(github, owner, repo, check).await;
+            // An unrecognised log can be one GitHub had not finished writing; read it again.
+            let keep = report.as_ref().ok().filter(|report| report["category"] != "unknown");
+            if let (Some(key), Some(report)) = (key, keep) {
+                // Only failure_report's fields are read again; the log tail can be 200 KB.
+                let mut kept = report.clone();
+                kept.as_object_mut().map(|fields| fields.remove("log"));
+                LOG_REPORTS.put(key, kept, Duration::from_secs(86_400));
+            }
+            let report = report.unwrap_or_else(|error| {
                 json!({
                     "category":"unknown", "headline":format!("{} failed — log unavailable", text(&check["name"])),
-                    "excerpt":["Could not read the log for this check.", error.as_str()], "stepName":null
+                    "excerpt":["Could not read the log for this check.", error.as_str()], "stepName":null,
+                    "retry":true
                 })
             });
             failure_report(check, &report)
@@ -3059,6 +3310,7 @@ pub(crate) fn failure_report(check: &Value, report: &Value) -> Value {
         "checkId": check["id"], "checkName": check["name"], "logUrl": check["url"],
         "category": report["category"], "headline": report["headline"], "excerpt": report["excerpt"],
         "stepName": report["stepName"],
+        "retry": report["retry"].as_bool().unwrap_or(false),
     })
 }
 
@@ -3205,6 +3457,7 @@ pub async fn poll_device_code(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::time::Instant;
 
     #[tokio::test]
     #[ignore = "binds a local HTTP fixture server"]
@@ -3277,6 +3530,8 @@ mod tests {
             graphql: base.join("graphql").unwrap(),
             token: "fixture",
             authorization: authorization("Bearer fixture").unwrap(),
+            // Fixture servers reuse localhost ports; a fresh scope keeps each one's caches apart.
+            scope: uuid::Uuid::new_v4().to_string(),
         };
         let pr = PullRequest {
             updated_sha: "branch-head".into(),
@@ -3529,6 +3784,17 @@ mod tests {
         GitHub<'static>,
         std::thread::JoinHandle<Vec<(String, Value)>>,
     ) {
+        replay_routed(responses.into_iter().map(|reply| ("", reply)).collect())
+    }
+
+    /// `replay` for requests that run concurrently: each request takes the first unused reply
+    /// whose key appears in its request line or body. An empty key matches any request.
+    pub(super) fn replay_routed(
+        responses: Vec<(&'static str, (u16, &'static str, String))>,
+    ) -> (
+        GitHub<'static>,
+        std::thread::JoinHandle<Vec<(String, Value)>>,
+    ) {
         use std::io::{BufRead, BufReader, Read, Write};
         use std::net::{Ipv4Addr, TcpListener};
         let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
@@ -3536,7 +3802,8 @@ mod tests {
         listener.set_nonblocking(true).unwrap();
         let server = std::thread::spawn(move || {
             let mut requests = Vec::new();
-            for (status, headers, body) in responses {
+            let mut unused: Vec<_> = responses.into_iter().map(Some).collect();
+            for _ in 0..unused.len() {
                 let start = Instant::now();
                 let mut stream = loop {
                     match listener.accept() {
@@ -3557,7 +3824,7 @@ mod tests {
                 let mut request = BufReader::new(&stream);
                 let mut line = String::new();
                 request.read_line(&mut line).unwrap();
-                let first_line = line.trim_end().to_owned();
+                let mut first_line = line.trim_end().to_owned();
                 let mut size = 0;
                 loop {
                     line.clear();
@@ -3568,13 +3835,20 @@ mod tests {
                     if let Some(raw) = line.to_ascii_lowercase().strip_prefix("content-length:") {
                         size = raw.trim().parse().unwrap();
                     }
+                    if let Some(raw) = line.to_ascii_lowercase().strip_prefix("if-none-match:") {
+                        first_line.push_str(&format!(" [if-none-match {}]", raw.trim()));
+                    }
                 }
                 let mut payload = vec![0; size];
                 request.read_exact(&mut payload).unwrap();
-                requests.push((
-                    first_line,
-                    serde_json::from_slice::<Value>(&payload).unwrap_or_default(),
-                ));
+                let payload = serde_json::from_slice::<Value>(&payload).unwrap_or_default();
+                let request_text = format!("{first_line} {payload}");
+                let (_, (status, headers, body)) = unused
+                    .iter_mut()
+                    .find(|entry| entry.as_ref().is_some_and(|(key, _)| request_text.contains(key)))
+                    .and_then(Option::take)
+                    .unwrap_or_else(|| panic!("no scripted reply for {first_line}"));
+                requests.push((first_line, payload));
                 let content_type = if headers.starts_with("Content-Type:") {
                     ""
                 } else {
@@ -3585,11 +3859,14 @@ mod tests {
             requests
         });
         let base = Url::parse(&format!("http://{address}/")).unwrap();
+        merge::forget_pull_fields(&base.join("graphql").unwrap());
         let github = GitHub {
             rest: base.clone(),
             graphql: base.join("graphql").unwrap(),
             token: "fixture",
             authorization: authorization("Bearer fixture").unwrap(),
+            // Fixture servers reuse localhost ports; a fresh scope keeps each one's caches apart.
+            scope: uuid::Uuid::new_v4().to_string(),
         };
         (github, server)
     }
@@ -3897,6 +4174,7 @@ mod tests {
 
         let files = github
             .pages(
+                Paging::Fresh,
                 "github.pull_files",
                 github.rest.join("files").unwrap(),
                 usize::MAX,
@@ -3908,6 +4186,7 @@ mod tests {
         assert_eq!(files[299], "third");
         let files = github
             .pages(
+                Paging::Fresh,
                 "github.pull_files",
                 github.rest.join("foreign").unwrap(),
                 usize::MAX,
@@ -4889,4 +5168,108 @@ mod tests {
         }
         .is_low(budget.reset_at - 1));
     }
+    #[tokio::test]
+    #[ignore = "binds a local HTTP fixture server"]
+    async fn unchanged_lists_are_revalidated_with_their_etag() {
+        let labels = r#"[{"node_id":"L1","name":"bug","color":"d73a4a","archived_at":null}]"#;
+        let (github, server) = replay(vec![
+            (200, "ETag: W/\"v1\"\r\n", labels.into()),
+            (304, "ETag: W/\"v1\"\r\n", String::new()),
+        ]);
+        let url = github.endpoint(&["repos", "o", "r", "labels"]).unwrap();
+        let first = github.labels("test.labels", url.clone()).await.unwrap();
+        let prefix = format!("{}:{url}", github.scope);
+        let etags: Vec<_> = CONDITIONAL.lock().unwrap().iter()
+            .filter(|(key, _)| key.starts_with(&prefix))
+            .map(|(_, page)| page.etag.clone())
+            .collect();
+        assert_eq!(etags, ["W/\"v1\""], "the first reply is kept with its ETag");
+        let second = github.labels("test.labels", url).await.unwrap();
+        assert_eq!(first.len(), 1);
+        assert_eq!(second[0].id, "L1", "a 304 serves the cached list");
+        let requests = server.join().unwrap();
+        assert!(!requests[0].0.contains("if-none-match"));
+        assert!(requests[1].0.ends_with(r#"[if-none-match w/"v1"]"#), "{}", requests[1].0);
+    }
+
+    #[tokio::test]
+    #[ignore = "binds a local HTTP fixture server"]
+    async fn a_label_write_returns_the_applied_labels() {
+        let applied = |total: u32| {
+            format!(r#"{{"data":{{"addLabelsToLabelable":{{"labelable":{{"labels":{{"totalCount":{total},"nodes":[{{"id":"L1","name":"bug","color":"d73a4a"}}]}}}}}}}}}}"#)
+        };
+        let (github, server) = replay(vec![(200, "", applied(1)), (200, "", applied(101))]);
+        let labels = github.set_label("PR", "L1", true).await.unwrap().unwrap();
+        assert_eq!((labels[0].id.as_str(), labels[0].name.as_str()), ("L1", "bug"));
+        assert!(
+            github.set_label("PR", "L1", true).await.unwrap().is_none(),
+            "more labels than the mutation returns falls back to a full read"
+        );
+        server.join().unwrap();
+    }
+
+    #[test]
+    fn only_the_opening_comment_carries_the_thread_hunk() {
+        let thread = json!({
+            "hunk": {"nodes": [{"diffHunk": "@@ -1 +1 @@"}]},
+            "comments": {"nodes": [{"id": "a"}, {"id": "b"}]}
+        });
+        let comments = thread_comments(&thread);
+        assert_eq!(comments[0]["diffHunk"], "@@ -1 +1 @@");
+        assert!(comments[1]["diffHunk"].is_null());
+        assert!(thread_comments(&json!({"comments": {"nodes": []}})).is_empty());
+    }
+
+    #[tokio::test]
+    #[ignore = "binds a local HTTP fixture server"]
+    async fn a_finished_jobs_log_is_read_once() {
+        let log = "##[group]Run cargo test\nerror[E0308]: mismatched types\n --> src/lib.rs:4:5\n##[error]Process completed with exit code 101.\n";
+        let (github, server) = replay(vec![(200, "Content-Type: text/plain\r\n", log.into())]);
+        let check = json!({"id": "run", "name": "CI", "jobId": 4242, "completedAt": "2026-12-04T23:00:00Z"});
+        let first = check_excerpts(&github, "o", "r", std::slice::from_ref(&check)).await;
+        let second = check_excerpts(&github, "o", "r", std::slice::from_ref(&check)).await;
+        assert_ne!(first[0]["category"], "unknown", "{first:?}");
+        assert_eq!(first, second, "the second read comes from the cache");
+        assert_eq!(server.join().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn a_removed_account_leaves_no_cached_lists() {
+        let account = |id: &str| Account { id: id.into(), host: "github.com".into(), ..Default::default() };
+        // Written under an earlier token: removal still finds it through the account.
+        let old = GitHub::for_account(&account("removed-account"), "old-token").unwrap();
+        let other = GitHub::for_account(&account("kept-account"), "token").unwrap();
+        let page = || CachedPage { etag: "W/\"1\"".into(), link: None, body: json!([]) };
+        let url = "https://api.github.com/repos/o/r/labels";
+        let removed = format!("{}:{url}", old.scope);
+        let kept = format!("{}:{url}", other.scope);
+        restore_conditional(
+            HashMap::from([(removed.clone(), page()), (kept.clone(), page())]),
+            &["removed-account".into(), "kept-account".into()],
+        );
+        let rule = |github: &GitHub| (github.scope.clone(), "o".into(), "r".into(), "main".into());
+        RULES.put(rule(&old), None, Duration::from_secs(60));
+        RULES.put(rule(&other), None, Duration::from_secs(60));
+        TEAMS.put(old.scope.clone(), json!({}), Duration::from_secs(60));
+        forget_account("removed-account");
+        let left = CONDITIONAL.lock().unwrap().clone();
+        assert!(!left.contains_key(&removed));
+        assert!(left.contains_key(&kept));
+        assert!(RULES.last(&rule(&old)).is_none() && TEAMS.last(&old.scope).is_none());
+        assert!(RULES.last(&rule(&other)).is_some());
+        // A request in flight at removal writes again; the purge after the sync drops it.
+        RULES.put(rule(&old), None, Duration::from_secs(60));
+        purge_forgotten();
+        assert!(RULES.last(&rule(&old)).is_none());
+        // A file written before the removal reached disk: startup skips the removed account.
+        let ghost = format!("{}:https://api.github.com/repos/o/ghost/labels", old.scope);
+        restore_conditional(HashMap::from([(ghost.clone(), page())]), &["kept-account".into()]);
+        assert!(!CONDITIONAL.lock().unwrap().contains_key(&ghost));
+        // A detail or merge preview that finishes after that purge is dropped by the next one.
+        RULES.put(rule(&old), None, Duration::from_secs(60));
+        purge_forgotten();
+        assert!(RULES.last(&rule(&old)).is_none());
+        assert!(RULES.last(&rule(&other)).is_some());
+    }
+
 }

@@ -32,6 +32,8 @@ const tierNames = [
 const failingCheck = /failure|error|action_required|timed_out/i;
 const runningCheck = /running|pending|queued|in_progress|waiting/i;
 const checkState = (item) => item.state ?? item.conclusion ?? item.status ?? "";
+// Matches github::REVISION_CHANGED: the pull request moved while it was loading.
+const revisionChanged = "The pull request revision changed. Sync the inbox and try again.";
 const failureTitles = {
   testFailure: "Test failure", compileError: "Build error", typeError: "Type error",
   lintError: "Lint", dependency: "Dependency", timeout: "Timeout",
@@ -226,6 +228,7 @@ export function createDetail({ element, engine, onClose, onUpdate, onSelect, onS
   let loadTimer;
   let retryRoute;
   let request = 0;
+  let resynced;
   let tab = "ticket";
   let path;
   let fileListState = newFileListMemory();
@@ -413,6 +416,7 @@ export function createDetail({ element, engine, onClose, onUpdate, onSelect, onS
     filePreview.clear();
     renderedMarkdown.clear();
     ticketView.reset();
+    if (selected !== id) resynced = undefined;
     selected = id;
     summary = row;
     data = undefined;
@@ -588,15 +592,28 @@ export function createDetail({ element, engine, onClose, onUpdate, onSelect, onS
         if (resumed) restoreScroll(route.position);
       }).catch(() => {}); // The network request handles cache misses and read failures.
     }
+    // Files and the ticket don't depend on the conversation, so all three start together.
+    // The early files request answers null when this revision's files are cached: the
+    // conversation then carries them. An unknown head waits for the conversation's.
+    const {updatedSha: head, baseRef: base} = source();
+    const early = { head, base,
+      files: head && base ? settle(engine("detailFiles", {...filesRevision(id, head, base), onlyMissing: true})) : undefined,
+      ticket: settle(engine("detailTicket", { id })) };
     try {
       const next = await engine("detail", { id });
       if (generation !== request) return;
+      if (next?.errors?.detail === revisionChanged && await resync(id)) return;
+      // The engine moved the row to GitHub's newer head or base. Keep the view on it, and let
+      // the list pick up the row from local state (no request).
+      const moved = next?.pr?.updatedSha && summary?.updatedSha && (next.pr.updatedSha !== summary.updatedSha || next.pr.baseRef !== summary.baseRef);
+      if (moved) summary = {...summary, updatedSha: next.pr.updatedSha, baseRef: next.pr.baseRef};
       if (data) scroll = scrollPosition();
       // A refresh keeps the ticket on screen while `detailTicket` fetches it again.
       if (next?.ticketPending && data?.pr?.id === id && data.linear) next.linear ??= data.linear;
       if (displayData(next, route)) scroll = route.position;
       error = undefined;
-      loadPending(id, next);
+      loadPending(id, next, early);
+      if (moved) void onUpdate();
       const pr = source();
       const followComparison = mobile && followsComparison(route) &&
         (route.head !== pr.updatedSha || route.base !== pr.baseRef) && initialScopeRequest === scopeRequest;
@@ -636,8 +653,31 @@ export function createDetail({ element, engine, onClose, onUpdate, onSelect, onS
     }
   }
 
+  // The pull request moved between two requests (say, a push between the conversation and
+  // the file list). Load once more per revision: the engine moves the row from that same
+  // response. A row that fails twice shows the error. Returns false when it did nothing.
+  async function resync(id) {
+    const {updatedSha: head, baseRef: base} = source();
+    const key = JSON.stringify([id, head, base]);
+    if (resynced === key) return false;
+    resynced = key;
+    await onUpdate(); // Local state only: a sync may already hold a newer row, which re-opens.
+    if (selected === id && source().updatedSha === head && source().baseRef === base) await load();
+    return true;
+  }
+
+  // The revision the view shows, so the engine can catch the inbox up before loading files.
+  function filesRevision(id, headSha, baseRef) {
+    return headSha && baseRef ? {id, headSha, baseRef} : {id};
+  }
+
+  // Resolves to {value} or {error}, so a result nobody reads never rejects unhandled.
+  function settle(promise) {
+    return promise.then(value => ({value}), error => ({error}));
+  }
+
   // The engine returns the conversation first; files and the Linear ticket follow on their own.
-  function loadPending(id, loaded) {
+  function loadPending(id, loaded, early) {
     const sameDetail = () => selected === id && data?.pr?.updatedSha === loaded.pr?.updatedSha;
     const fill = (apply) => {
       if (!sameDetail()) return;
@@ -646,12 +686,26 @@ export function createDetail({ element, engine, onClose, onUpdate, onSelect, onS
       render();
       restoreScroll(scroll);
     };
-    if (loaded.filesPending) engine("detailFiles", { id }).then(
-      (files) => fill(() => { data.files = files; delete data.filesPending; if (!mobile && tab === "files" && !path) path = initialStreamPath(); }),
-      (cause) => fill(() => { delete data.filesPending; data.errors = {...data.errors, files: String(cause)}; }));
-    if (loaded.ticketPending) engine("detailTicket", { id }).then(
-      (ticket) => fill(() => { data.linear = ticket; delete data.ticketPending; }),
-      (cause) => fill(() => { data.linearError = String(cause); delete data.ticketPending; }));
+    // The early file request ran against the old row when the conversation moved it.
+    // The early request is reused only for exactly the revision the conversation came back
+    // with: a newer one (the engine synced the inbox first) or an unknown early head asks again.
+    const sameRevision = early?.files && early.head === loaded.pr?.updatedSha && early.base === loaded.pr?.baseRef;
+    if (loaded.filesPending) {
+      const ask = () => settle(engine("detailFiles", filesRevision(id, loaded.pr?.updatedSha, loaded.pr?.baseRef)));
+      // A null early answer means the files were cached then; they are not in this reply.
+      const request = sameRevision ? early.files.then(result => result.value === null ? ask() : result) : ask();
+      request.then(async ({value: files, error: cause}) => {
+        if (cause === undefined) return fill(() => { data.files = files; delete data.filesPending; if (!mobile && tab === "files" && !path) path = initialStreamPath(); });
+        if (String(cause) === revisionChanged && sameDetail() && await resync(id)) return;
+        fill(() => { delete data.filesPending; data.errors = {...data.errors, files: String(cause)}; });
+      });
+    }
+    if (loaded.ticketPending) (early?.ticket ?? settle(engine("detailTicket", { id }))).then(({value: ticket, error: cause}) =>
+      fill(() => {
+        if (cause === undefined) data.linear = ticket;
+        else data.linearError = String(cause);
+        delete data.ticketPending;
+      }));
   }
 
   function source() {
@@ -1653,7 +1707,7 @@ export function createDetail({ element, engine, onClose, onUpdate, onSelect, onS
       toggledFailures.clear();
     }
     fileIndicators.select({...pr, conflicted: includeBase && pr.conflicted},
-      checks.filter(check => failingCheck.test(checkState(check))), data.checkRevision ?? 0);
+      checks.filter(check => failingCheck.test(checkState(check))));
   }
 
   function refreshFailureAndFileIndicators() {
@@ -2800,7 +2854,9 @@ ${escape(text)}</pre>` : "";
     let jumpFile;
     switch (action) {
       case "back": return onClose();
-      case "reload": return load();
+      case "reload":
+        resynced = undefined;
+        return load();
       case "fullDiff": return selectDiffScope("", path);
       case "failingRun": {
         const failed = data?.checks?.find(item => failingCheck.test(checkState(item)));

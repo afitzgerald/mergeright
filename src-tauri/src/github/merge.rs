@@ -3,6 +3,7 @@ use crate::model::{MergeOutcome, NativeStack};
 use crate::storage::MergeAttempt;
 use std::collections::BTreeMap;
 
+#[derive(Clone, Copy)]
 pub(super) struct PullFields {
     stacks: bool,
     queue: bool,
@@ -22,6 +23,15 @@ impl PullFields {
     }
 }
 
+// Per host, not per account: a schema says nothing about anyone's repositories.
+static PULL_FIELDS: LazyLock<TtlCache<String, PullFields>> = LazyLock::new(TtlCache::new);
+
+/// Fixture servers reuse localhost ports, so each one starts without a cached schema.
+#[cfg(test)]
+pub(super) fn forget_pull_fields(graphql: &Url) {
+    PULL_FIELDS.remove(&graphql.to_string());
+}
+
 impl GitHub<'_> {
     pub(super) async fn pull_fields(&self) -> Result<PullFields, ProviderFailure> {
         if self.rest.host_str() == Some("api.github.com") {
@@ -30,6 +40,11 @@ impl GitHub<'_> {
                 queue: true,
                 legacy_merge: false,
             });
+        }
+        // A host's schema changes only with a server upgrade.
+        let key = self.graphql.to_string();
+        if let Some(fields) = PULL_FIELDS.fresh(&key) {
+            return Ok(fields);
         }
         let request = self
             .request(Method::POST, self.graphql.clone())?
@@ -53,11 +68,13 @@ impl GitHub<'_> {
             .ok_or_else(|| "GitHub did not return the pull request schema".to_string())?;
         let has = |name: &str| fields.iter().any(|f| f["name"] == name);
         let stacks = has("stack") && has("stackEntry");
-        Ok(PullFields {
+        let fields = PullFields {
             legacy_merge: enterprise_version.map_or(!stacks, |version| version <= (3, 23)),
             stacks,
             queue: has("isInMergeQueue") && has("isMergeQueueEnabled"),
-        })
+        };
+        PULL_FIELDS.put(key, fields, Duration::from_secs(3600));
+        Ok(fields)
     }
 }
 
@@ -209,16 +226,58 @@ pub(crate) async fn merge_preview(
     token: &str,
     pr: &PullRequest,
 ) -> Result<Value, String> {
-    let github = GitHub::new(&account.host, token)?;
-    let (fresh, _) = github.merge_preflight(pr, account).await?;
+    let github = GitHub::for_account(account, token)?;
+    let (preflight, early) = github.preflight_and_scope(pr, account).await;
+    let (fresh, _) = preflight?;
     let status = crate::triage::merge_status(&fresh);
     let mut preview = if status["final"] == true || status["computing"] == true {
         json!({})
     } else {
-        github.merge_scope(pr).await?.preview
+        github.scope_after(pr, early).await?.preview
     };
     preview["mergeStatus"] = status;
     Ok(preview)
+}
+
+impl GitHub<'_> {
+    /// The scope `preflight_and_scope` read early, or a fresh read when it did not.
+    async fn scope_after(
+        &self,
+        pr: &PullRequest,
+        early: Option<Result<MergeScope, String>>,
+    ) -> Result<MergeScope, String> {
+        match early {
+            Some(scope) => scope,
+            None => self.merge_scope(pr).await,
+        }
+    }
+
+    /// The preflight, plus the merge scope alongside it when the inbox row suggests the merge
+    /// can go ahead. A row that is closed, draft, conflicted, still computing, queued or
+    /// already merging usually ends at the preflight, so its scope waits until the preflight
+    /// says it is needed.
+    async fn preflight_and_scope(
+        &self,
+        pr: &PullRequest,
+        account: &Account,
+    ) -> (
+        Result<(PullRequest, Vec<&'static str>), String>,
+        Option<Result<MergeScope, String>>,
+    ) {
+        let likely = pr.state == "open"
+            && !pr.draft
+            && !pr.conflicted
+            && pr.mergeability != Some(Mergeability::Computing)
+            && !pr.in_merge_queue
+            && !pr.merge_request.as_ref().is_some_and(|request| request.active());
+        if likely {
+            let (preflight, scope) =
+                tokio::join!(self.merge_preflight(pr, account), self.merge_scope(pr));
+            (preflight, Some(scope))
+        } else {
+            (self.merge_preflight(pr, account).await, None)
+        }
+    }
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -243,7 +302,7 @@ pub(crate) async fn prepare_merge<'a>(
     pr: &PullRequest,
     payload: &Value,
 ) -> Result<PreparedMerge<'a>, String> {
-    let github = GitHub::new(&account.host, token)?;
+    let github = GitHub::for_account(account, token)?;
     prepare(github, account, pr, payload).await
 }
 
@@ -253,11 +312,12 @@ async fn prepare<'a>(
     pr: &PullRequest,
     payload: &Value,
 ) -> Result<PreparedMerge<'a>, String> {
-    let (fresh, methods) = github.merge_preflight(pr, account).await?;
+    let (preflight, early) = github.preflight_and_scope(pr, account).await;
+    let (fresh, methods) = preflight?;
     if fresh.state == "merged" {
         return Ok(PreparedMerge::Complete(MergeOutcome::Merged));
     }
-    let scope = github.merge_scope(pr).await?;
+    let scope = github.scope_after(pr, early).await?;
     if scope.enqueued {
         return Ok(PreparedMerge::Complete(MergeOutcome::Enqueued));
     }
@@ -431,7 +491,7 @@ pub(crate) async fn poll_merge(
     token: &str,
     attempt: &MergeAttempt,
 ) -> Result<Option<MergeOutcome>, ProviderFailure> {
-    let github = GitHub::new(&account.host, token)?;
+    let github = GitHub::for_account(account, token)?;
     optional_inbox_data(poll(&github, attempt).await)
 }
 
@@ -503,7 +563,7 @@ async fn poll(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::github::tests::replay;
+    use crate::github::tests::{replay, replay_routed};
 
     const UUID: &str = "630b9d5e-3f2a-4f7e-8b0c-2d5f9a8c1e42";
     type Reply = (u16, &'static str, String);
@@ -545,6 +605,12 @@ mod tests {
     fn preflight() -> Reply {
         gql(preflight_data())
     }
+
+    // Keys for `replay_routed`: the preflight and the merge scope run concurrently.
+    const PREFLIGHT: &str = "MergePreflight";
+    const FIELDS: &str = "PullFields";
+    const SCOPE: &str = "MergeScope";
+    const STACK: &str = "StackEntries";
 
     fn schema() -> Reply {
         gql(
@@ -604,6 +670,19 @@ mod tests {
 
     #[tokio::test]
     #[ignore = "binds a local HTTP fixture server"]
+    async fn a_conflicted_row_asks_only_the_preflight() {
+        let mut conflicting = preflight_data();
+        conflicting["repository"]["pullRequest"]["mergeable"] = json!("CONFLICTING");
+        let (github, server) = replay_routed(vec![(PREFLIGHT, gql(conflicting))]);
+        let pr = PullRequest { conflicted: true, ..fixture() };
+        let (preflight, scope) = github.preflight_and_scope(&pr, &account()).await;
+        assert!(preflight.unwrap().0.conflicted);
+        assert!(scope.is_none());
+        assert_eq!(server.join().unwrap().len(), 1);
+    }
+
+    #[tokio::test]
+    #[ignore = "binds a local HTTP fixture server"]
     async fn bypass_http_replay() {
         let mut blocked = preflight_data();
         blocked["repository"]["pullRequest"]["mergeStateStatus"] = json!("BLOCKED");
@@ -614,24 +693,30 @@ mod tests {
             ("never", false, Some(false)),
         ] {
             let mut responses = vec![
-                gql(blocked.clone()),
+                (PREFLIGHT, gql(blocked.clone())),
                 (
-                    200,
-                    "",
-                    json!([{"type":"required_signatures","ruleset_id":7}]).to_string(),
+                    "rules/branches",
+                    (
+                        200,
+                        "",
+                        json!([{"type":"required_signatures","ruleset_id":7}]).to_string(),
+                    ),
                 ),
                 (
-                    200,
-                    "",
-                    json!({"current_user_can_bypass":permission}).to_string(),
+                    "rulesets/7",
+                    (
+                        200,
+                        "",
+                        json!({"current_user_can_bypass":permission}).to_string(),
+                    ),
                 ),
-                schema(),
-                scope(false),
+                (FIELDS, schema()),
+                (SCOPE, scope(false)),
             ];
             if expected_bypass.is_some() {
-                responses.push((200, "", json!({"status":"merged"}).to_string()));
+                responses.push(("PUT ", (200, "", json!({"status":"merged"}).to_string())));
             }
-            let (github, server) = replay(responses);
+            let (github, server) = replay_routed(responses);
             let mut payload = json!({"method":"squash"});
             if confirmed {
                 payload["bypassReasons"] = reasons.clone();
@@ -647,14 +732,10 @@ mod tests {
                 assert!(result.err().unwrap().contains("confirm bypassing the rules"));
             }
             let requests = server.join().unwrap();
-            assert_eq!(
-                requests[1].0,
-                "GET /repos/example/widgets/rules/branches/feature HTTP/1.1"
-            );
-            assert_eq!(
-                requests[2].0,
-                "GET /repos/example/widgets/rulesets/7 HTTP/1.1"
-            );
+            let at = |line: &str| requests.iter().position(|(request, _)| request == line);
+            let rules = at("GET /repos/example/widgets/rules/branches/feature HTTP/1.1");
+            let ruleset = at("GET /repos/example/widgets/rulesets/7 HTTP/1.1");
+            assert!(rules.is_some() && rules < ruleset, "{requests:?}");
             match expected_bypass {
                 Some(true) => assert_eq!(requests.last().unwrap().1["bypass_rules"], true),
                 Some(false) => {
@@ -673,21 +754,18 @@ mod tests {
             let pending =
                 json!({"status":"pending","details":{"uuid":UUID,"expected_head_sha":"head"}})
                     .to_string();
-            let (github, server) = replay(vec![
-                schema(),
-                scope(true),
-                stack_page(),
-                preflight(),
-                schema(),
-                scope(true),
-                stack_page(),
-                (code, "", pending.clone()),
-                (200, "", pending),
-                schema(),
-                gql(json!({"node":{"state":"OPEN","headRefOid":"head","isInMergeQueue":false}})),
-                (200, "", json!({"status":"enqueued"}).to_string()),
-                schema(),
-                gql(json!({"node":{"state":"MERGED"}})),
+            let (github, server) = replay_routed(vec![
+                (FIELDS, schema()),
+                (SCOPE, scope(true)),
+                (STACK, stack_page()),
+                (PREFLIGHT, preflight()),
+                (SCOPE, scope(true)),
+                (STACK, stack_page()),
+                ("", (code, "", pending.clone())),
+                ("", (200, "", pending)),
+                ("", gql(json!({"node":{"state":"OPEN","headRefOid":"head","isInMergeQueue":false}}))),
+                ("", (200, "", json!({"status":"enqueued"}).to_string())),
+                ("", gql(json!({"node":{"state":"MERGED"}}))),
             ]);
             let pr = fixture();
             let preview = github.merge_scope(&pr).await.unwrap().preview;
@@ -736,7 +814,12 @@ mod tests {
     #[ignore = "binds a local HTTP fixture server"]
     async fn merge_safeguards_http_replay() {
         let pr = fixture();
-        let (github, server) = replay(vec![preflight(), schema(), scope(true), stack_page()]);
+        let (github, server) = replay_routed(vec![
+            (PREFLIGHT, preflight()),
+            (FIELDS, schema()),
+            (SCOPE, scope(true)),
+            (STACK, stack_page()),
+        ]);
         let stale = json!({"method":"squash","stack":{"pulls":[]}});
         assert!(prepare(github, &account(), &pr, &stale).await.is_err());
         assert!(server
@@ -758,11 +841,11 @@ mod tests {
             (202, json!({}), MergeOutcome::Unknown),
             (502, json!({}), MergeOutcome::Unknown),
         ] {
-            let (github, server) = replay(vec![
-                preflight(),
-                schema(),
-                scope(false),
-                (status, "", body.to_string()),
+            let (github, server) = replay_routed(vec![
+                (PREFLIGHT, preflight()),
+                (FIELDS, schema()),
+                (SCOPE, scope(false)),
+                ("PUT ", (status, "", body.to_string())),
             ]);
             let merge = prepare(github, &account(), &pr, &json!({"method":"squash"}))
                 .await
@@ -789,11 +872,12 @@ mod tests {
         ] {
             let mut response: Value = serde_json::from_str(&preflight().2).unwrap();
             response["data"]["repository"]["pullRequest"][field] = value;
-            let mut reads = vec![(200, "", response.to_string())];
-            if field != "headRefOid" {
-                reads.extend([schema(), scope(false)]);
-            }
-            let (github, server) = replay(reads);
+            // The scope is read alongside the preflight even when the preflight then fails.
+            let (github, server) = replay_routed(vec![
+                (PREFLIGHT, (200, "", response.to_string())),
+                (FIELDS, schema()),
+                (SCOPE, scope(false)),
+            ]);
             assert!(
                 prepare(github, &account(), &pr, &json!({"method":"squash"}))
                     .await
@@ -808,20 +892,24 @@ mod tests {
 
         let mut old_schema = gql(json!({"__type":{"fields":[{"name":"state"}]}}));
         old_schema.1 = "X-GitHub-Enterprise-Version: 3.20.1\r\n";
-        let (github, server) = replay(vec![
-            preflight(),
-            old_schema,
-            scope(false),
-            (200, "", json!({"merged":true}).to_string()),
+        let (github, server) = replay_routed(vec![
+            (PREFLIGHT, preflight()),
+            (FIELDS, old_schema),
+            (SCOPE, scope(false)),
+            ("PUT ", (200, "", json!({"merged":true}).to_string())),
         ]);
         let merge = prepare(github, &account(), &pr, &json!({"method":"squash"}))
             .await
             .unwrap();
         assert_eq!(merge.submit().await, MergeOutcome::Merged);
         let requests = server.join().unwrap();
-        assert!(!text(&requests[2].1["query"]).contains("stackEntry"));
+        let scope_query = requests
+            .iter()
+            .find(|(_, body)| text(&body["query"]).contains(SCOPE))
+            .unwrap();
+        assert!(!text(&scope_query.1["query"]).contains("stackEntry"));
         assert_eq!(
-            requests[3],
+            *requests.last().unwrap(),
             (
                 "PUT /repos/example/widgets/pulls/17/merge HTTP/1.1".into(),
                 json!({"sha":"head","merge_method":"squash"})
@@ -836,21 +924,22 @@ mod tests {
         fields.1 = "X-GitHub-Enterprise-Version: 3.22.1\r\n";
         let mut member: Value = serde_json::from_str(&scope(false).2).unwrap();
         member["data"]["node"]["isMergeQueueEnabled"] = json!(true);
-        let (github, server) = replay(vec![
-            preflight(),
-            fields,
-            (200, "", member.to_string()),
-            gql(json!({"enqueuePullRequest":{"mergeQueueEntry":{"id":"entry"}}})),
+        let (github, server) = replay_routed(vec![
+            (PREFLIGHT, preflight()),
+            (FIELDS, fields),
+            (SCOPE, (200, "", member.to_string())),
+            ("enqueuePullRequest", gql(json!({"enqueuePullRequest":{"mergeQueueEntry":{"id":"entry"}}}))),
         ]);
         let merge = prepare(github, &account(), &fixture(), &json!({"queue":true}))
             .await
             .unwrap();
         assert_eq!(merge.submit().await, MergeOutcome::Enqueued);
         let requests = server.join().unwrap();
-        assert_eq!(requests[3].0, "POST /graphql HTTP/1.1");
-        assert!(text(&requests[3].1["query"]).contains("expectedHeadOid: $head"));
+        let enqueue = requests.last().unwrap();
+        assert_eq!(enqueue.0, "POST /graphql HTTP/1.1");
+        assert!(text(&enqueue.1["query"]).contains("expectedHeadOid: $head"));
         assert_eq!(
-            requests[3].1["variables"],
+            enqueue.1["variables"],
             json!({"id":"top","head":"head"})
         );
     }
@@ -868,7 +957,7 @@ mod tests {
             (404, "", "{}".into()),
             schema(),
             gql(json!({"node":{"state":"OPEN","headRefOid":"head","isInMergeQueue":false}})),
-            schema(),
+            // The host's schema is cached after the first read.
             gql(json!({"node":{"state":"OPEN","headRefOid":"head","isInMergeQueue":true}})),
         ]);
         let pending = attempt(MergeOutcome::Pending { uuid: UUID.into() });

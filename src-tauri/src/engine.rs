@@ -4,7 +4,7 @@ use crate::{
     storage::{self, MergeAttempt, ReviewMark, Storage, Stored},
     triage,
 };
-use futures_util::FutureExt;
+use futures_util::{FutureExt, StreamExt};
 use serde_json::{json, Map, Value};
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap, HashSet},
@@ -66,6 +66,8 @@ struct Core {
     // OS Low Power Mode: stretches the poll and check-watch intervals.
     low_power: AtomicBool,
     poll_wake: Notify,
+    /// The saved ETag pages are read at the first sync, off the startup path.
+    conditional_restored: AtomicBool,
     checks_watch: std::sync::Mutex<Option<tauri::async_runtime::JoinHandle<()>>>,
 }
 
@@ -123,6 +125,8 @@ struct DetailSlot {
     serial: u64,
     revision: PullRequest,
     revision_rejected: bool,
+    /// When a REVISION_CHANGED detail last forced a sync for this revision.
+    resynced_at: Option<Instant>,
     files: Option<Vec<Value>>,
     data: Option<Value>,
 }
@@ -348,6 +352,7 @@ impl Engine {
             suspended: AtomicBool::new(false),
             low_power: AtomicBool::new(false),
             poll_wake: Notify::new(),
+            conditional_restored: AtomicBool::new(false),
             checks_watch: std::sync::Mutex::default(),
         }))
     }
@@ -613,6 +618,7 @@ impl Engine {
             self.publish_tray().await;
             return Ok(());
         }
+        self.restore_conditional().await;
         let (accounts, followed, attempts) = {
             let mut state = tokio::select! {
                 biased;
@@ -686,6 +692,7 @@ impl Engine {
                 biased;
                 _ = refresh_expired(&mut expires) => {
                     tasks.abort_all();
+                    github::purge_forgotten();
                     return self.cancel_refresh().await;
                 }
                 result = tasks.join_next() => result,
@@ -703,7 +710,30 @@ impl Engine {
                 results.push(result);
             }
         }
-        self.finish_refresh_until(results, expires).await
+        let finished = self.finish_refresh_until(results, expires).await;
+        github::purge_forgotten();
+        if let Some(pages) = github::conditional_changes() {
+            // A whole-file write: kept off the async workers.
+            let core = self.0.clone();
+            let saved = tokio::task::spawn_blocking(move || core.storage.save_conditional(&pages)).await;
+            if !matches!(saved, Ok(Ok(()))) {
+                github::conditional_unsaved();
+            }
+        }
+        finished
+    }
+
+    async fn restore_conditional(&self) {
+        if self.0.conditional_restored.swap(true, Ordering::AcqRel) || self.0.storage.read_error().is_some() {
+            return;
+        }
+        let accounts: Vec<String> =
+            self.0.state.lock().await.stored.accounts.iter().map(|account| account.id.clone()).collect();
+        let core = self.0.clone();
+        // A whole-file read: kept off the async workers.
+        if let Ok(pages) = tokio::task::spawn_blocking(move || core.storage.load_conditional()).await {
+            github::restore_conditional(pages, &accounts);
+        }
     }
 
     async fn cancel_refresh(&self) -> Result<(), String> {
@@ -1763,6 +1793,11 @@ impl Engine {
                 self.0.storage.remove_files(&account)?;
             }
             self.commit(&mut state, candidate)?;
+            if action == "removeAccount" {
+                // Only once the removal is saved: a failed one keeps the account and its cache.
+                // The sync queued after this change writes the cache file without it.
+                github::forget_account(id);
+            }
             state.invalidate_account(id);
             self.publish_account_configuration(&state);
             self.publish_home_snapshot(&state);
@@ -1772,6 +1807,7 @@ impl Engine {
 
     async fn configure_linear(&self, token: &str) -> Result<Value, String> {
         self.real_mode()?;
+        linear::forget_team_choices();
         let token = token.trim();
         if !token.is_empty() {
             linear::verify(token).await?;
@@ -1833,8 +1869,19 @@ impl Engine {
         let Some(token) = storage::secret(storage::LINEAR) else {
             return;
         };
-        for chunk in pulls.chunks(10) {
-            let result = linear::lookup_references(&token, chunk).await;
+        // Up to three chunks in flight; results still apply in order, and a failure stops
+        // the rest (dropping the stream cancels them).
+        let chunks: Vec<Vec<PullRequest>> = pulls.chunks(10).map(<[_]>::to_vec).collect();
+        let mut lookups = futures_util::stream::iter(chunks)
+            .map(|chunk| {
+                let token = token.clone();
+                async move {
+                    let result = linear::lookup_references(&token, &chunk).await;
+                    (chunk, result)
+                }
+            })
+            .buffered(3);
+        while let Some((chunk, result)) = lookups.next().await {
             let mut state = self.0.state.lock().await;
             if state.linear_epoch != generation {
                 return;
@@ -1882,42 +1929,14 @@ impl Engine {
     }
 
     async fn detail(&self, payload: &Value, cache_only: bool) -> Result<Value, String> {
-        let pr = match self.pull_request(payload["id"].as_str()).await {
+        let mut pr = match self.pull_request(payload["id"].as_str()).await {
             Ok(pr) => pr,
             Err(_) if cache_only => return Ok(Value::Null),
             Err(error) => return Err(error),
         };
-        let (ranked, stack, bookmarks, comments, preferences, linear_configured) = {
+        let (bookmarks, comments, preferences, linear_configured) = {
             let state = self.0.state.lock().await;
-            let rank = triage::rank(
-                &state.stored.pull_requests,
-                &state.stored.preferences,
-                &state.stored.accounts,
-                now(),
-            );
-            let stack =
-                rank.iter()
-                    .find(|entry| entry.pr.id == pr.id)
-                    .map(|entry| {
-                        if entry.stack.len() < 2 && pr.native_stack.is_none() {
-                            vec![]
-                        } else {
-                            entry.stack.iter().map(|pr| json!({
-                        "id":pr.id,"title":pr.title,"number":pr.number,"repo":pr.repo,
-                        "headRef":pr.head_ref,"baseRef":pr.base_ref,"position":pr.native_stack.as_ref().map(|s| s.position)
-                    })).collect::<Vec<_>>()
-                        }
-                    })
-                    .unwrap_or_default();
             (
-                rank.iter().find(|entry| entry.pr.id == pr.id).map(|entry| {
-                    let mut summary = entry.to_json();
-                    if let Some(url) = state.ticket_url(&pr.id, &pr.url) {
-                        summary["ticketUrl"] = json!(url);
-                    }
-                    summary
-                }),
-                stack,
                 state
                     .stored
                     .bookmarks
@@ -1945,7 +1964,40 @@ impl Engine {
                 issue.map(Ok).unwrap_or(Ok(Value::Null)),
             )
         } else {
-            self.live_detail(&pr).await?
+            let (detail, ticket, live) = self.live_detail(&pr).await?;
+            pr = live;
+            (detail, ticket)
+        };
+        // Ranked after the live load, which can sync the inbox first (see live_detail).
+        let (ranked, stack) = {
+            let state = self.0.state.lock().await;
+            let rank = triage::rank(
+                &state.stored.pull_requests,
+                &state.stored.preferences,
+                &state.stored.accounts,
+                now(),
+            );
+            let entry = rank.iter().find(|entry| entry.pr.id == pr.id);
+            let stack = entry
+                .map(|entry| {
+                    if entry.stack.len() < 2 && pr.native_stack.is_none() {
+                        vec![]
+                    } else {
+                        entry.stack.iter().map(|pr| json!({
+                            "id":pr.id,"title":pr.title,"number":pr.number,"repo":pr.repo,
+                            "headRef":pr.head_ref,"baseRef":pr.base_ref,"position":pr.native_stack.as_ref().map(|s| s.position)
+                        })).collect::<Vec<_>>()
+                    }
+                })
+                .unwrap_or_default();
+            let ranked = entry.map(|entry| {
+                let mut summary = entry.to_json();
+                if let Some(url) = state.ticket_url(&pr.id, &pr.url) {
+                    summary["ticketUrl"] = json!(url);
+                }
+                summary
+            });
+            (ranked, stack)
         };
         let displayed_for_ticket = pr.clone();
         let mut displayed = pr;
@@ -2003,10 +2055,7 @@ impl Engine {
         if slot.is_some_and(|slot| slot.revision_rejected) {
             return None;
         }
-        let files = slot
-            .and_then(|slot| slot.files.clone())
-            .or_else(|| self.0.storage.load_files(account, current))
-            .filter(|files| accepts_files(files, current));
+        let files = self.revision_files(slot, account, current);
         let mut detail = match slot.and_then(|slot| slot.data.clone()) {
             Some(detail) => detail,
             None if files.is_some() => inbox_detail(current),
@@ -2357,14 +2406,7 @@ impl Engine {
             };
         }
         slot.serial = request.serial;
-        let files = if slot.revision_rejected {
-            None
-        } else {
-            slot.files
-                .clone()
-                .or_else(|| self.0.storage.load_files(&request.account, pr))
-                .filter(|files| accepts_files(files, pr))
-        };
+        let files = self.revision_files(Some(slot), &request.account, pr);
         if files.is_some() {
             slot.files = files.clone();
         }
@@ -2374,32 +2416,80 @@ impl Engine {
     // The conversation, the file list and the Linear ticket load separately, so the pane
     // never waits on the slowest of the three. Files not cached yet come from `detailFiles`, the ticket from
     // `detailTicket`; the response marks each with `filesPending` / `ticketPending`.
+    /// Also returns the row the detail belongs to. When GitHub is ahead of the inbox row, one
+    /// sync brings the row there and the detail loads again for it: rows change only in syncs,
+    /// and the view never shows a revision the inbox does not hold.
     async fn live_detail(
         &self,
         pr: &PullRequest,
-    ) -> Result<(Value, Result<Value, String>), String> {
-        let (request, cached_files) = self.begin_detail(pr).await?;
-        let pending = cached_files.is_none();
-        let (remote, files) = match storage::secret(&request.account.id) {
-            Some(token) => (
-                github::detail(&request.account, &token, pr).await,
-                cached_files.ok_or_else(|| FILES_PENDING.to_owned()),
-            ),
-            None => {
-                let error = "Reconnect this GitHub account in Settings.".to_owned();
-                (Err(error.clone()), cached_files.ok_or(error))
+    ) -> Result<(Value, Result<Value, String>, PullRequest), String> {
+        let mut pr = pr.clone();
+        let mut synced = false;
+        loop {
+            let (request, cached_files) = self.begin_detail(&pr).await?;
+            let pending = cached_files.is_none();
+            let (remote, files) = match storage::secret(&request.account.id) {
+                Some(token) => (
+                    github::detail(&request.account, &token, &pr).await,
+                    cached_files.ok_or_else(|| FILES_PENDING.to_owned()),
+                ),
+                None => {
+                    let error = "Reconnect this GitHub account in Settings.".to_owned();
+                    (Err(error.clone()), cached_files.ok_or(error))
+                }
+            };
+            if !synced
+                && remote.as_ref().is_err_and(|error| error == github::REVISION_CHANGED)
+                && self.claim_resync(&pr).await
+            {
+                synced = true;
+                let _ = self.refresh().await;
+                // A row that left the inbox meanwhile keeps the inline REVISION_CHANGED error.
+                if let Ok(current) = self.pull_request(Some(&pr.id)).await {
+                    if !current.same_file_revision(&pr) {
+                        pr = current;
+                        continue;
+                    }
+                }
             }
-        };
-        let mut detail = self.finish_detail(pr, request, remote, files, false).await?;
-        if pending && detail["errors"]["files"] == FILES_PENDING {
-            detail["errors"].as_object_mut().map(|errors| errors.remove("files"));
-            detail["filesPending"] = json!(true);
+            let mut detail = self.finish_detail(&pr, request, remote, files, false).await?;
+            if pending && detail["errors"]["files"] == FILES_PENDING {
+                detail["errors"].as_object_mut().map(|errors| errors.remove("files"));
+                detail["filesPending"] = json!(true);
+            }
+            return Ok((detail, Ok(Value::Null), pr));
         }
-        Ok((detail, Ok(Value::Null)))
+    }
+
+    /// One forced sync per revision per half minute. GitHub's search can lag a push, so a sync
+    /// may leave the row where it was; the UI's reload and a quick Retry then show the error
+    /// rather than syncing every account again.
+    async fn claim_resync(&self, pr: &PullRequest) -> bool {
+        let mut state = self.0.state.lock().await;
+        let Some(slot) = state.details.get_mut(&pr.id).filter(|slot| slot.revision.same_file_revision(pr)) else {
+            return true;
+        };
+        if slot.resynced_at.is_some_and(|at| at.elapsed() < Duration::from_secs(30)) {
+            return false;
+        }
+        slot.resynced_at = Some(Instant::now());
+        true
     }
 
     async fn detail_files(&self, payload: &Value) -> Result<Value, String> {
         let pr = self.pull_request(payload["id"].as_str()).await?;
+        // Never serve one revision's files for another: the view names the one it shows.
+        let wanted = payload["headSha"].as_str().zip(payload["baseRef"].as_str());
+        if wanted.is_some_and(|(head, base)| pr.updated_sha != head || pr.base_ref != base) {
+            return Err(github::REVISION_CHANGED.into());
+        }
+        // The UI asks for files alongside the conversation, so answer from this revision's
+        // cache without a request when it has them.
+        // `onlyMissing` (the request sent alongside the conversation) gets null instead: the
+        // detail reply already carries cached files.
+        if let Some(files) = self.cached_files(&pr).await {
+            return Ok(if payload["onlyMissing"] == true { Value::Null } else { json!(files) });
+        }
         let (account, token) = self.credentials(&pr).await?;
         let epoch = self.0.state.lock().await.account_epoch(&account.id);
         let files = github::files(&account, &token, &pr).await;
@@ -2432,6 +2522,36 @@ impl Engine {
                 Ok(json!(files))
             }
         }
+    }
+
+    async fn cached_files(&self, pr: &PullRequest) -> Option<Vec<Value>> {
+        let state = self.0.state.lock().await;
+        let slot = state
+            .details
+            .get(&pr.id)
+            .filter(|slot| slot.revision.same_file_revision(pr));
+        let account = state
+            .stored
+            .accounts
+            .iter()
+            .find(|account| account.id == pr.account_id && account.enabled)?;
+        self.revision_files(slot, account, pr)
+    }
+
+    /// This revision's files from its detail slot or the disk cache, unless GitHub rejected
+    /// the revision. `slot` must already belong to `pr`'s revision.
+    fn revision_files(
+        &self,
+        slot: Option<&DetailSlot>,
+        account: &Account,
+        pr: &PullRequest,
+    ) -> Option<Vec<Value>> {
+        if slot.is_some_and(|slot| slot.revision_rejected) {
+            return None;
+        }
+        slot.and_then(|slot| slot.files.clone())
+            .or_else(|| self.0.storage.load_files(account, pr))
+            .filter(|files| accepts_files(files, pr))
     }
 
     async fn detail_ticket(&self, payload: &Value) -> Result<Value, String> {
@@ -3082,6 +3202,8 @@ impl Engine {
             };
             show(&mut state, message, None);
             drop(state);
+            // A reply changes nothing the inbox shows. Everything else here can move counts,
+            // activity, mergeability or triage order.
             if kind != "reply" {
                 self.queue_refresh();
             }
@@ -5335,8 +5457,61 @@ mod tests {
             .is_null());
     }
 
+    #[tokio::test]
+    async fn detail_files_answers_from_the_revision_cache_without_a_request() {
+        let fixture = OfflineFixture::new();
+        // The offline fixture has no token, so any request would fail.
+        fixture.fetch(json!({"errors":{}}), sample_files()).await;
+        assert_eq!(
+            invoke(&fixture.engine, "detailFiles", fixture.payload()).await,
+            json!(sample_files())
+        );
+        let reopened = Engine::new(None, &fixture.root, false);
+        assert_eq!(
+            invoke(&reopened, "detailFiles", fixture.payload()).await,
+            json!(sample_files()),
+            "the disk cache answers after a restart"
+        );
+        // The view names this revision: no sync, the cache answers.
+        let mut current = fixture.payload();
+        current["headSha"] = json!(fixture.pr.updated_sha);
+        current["baseRef"] = json!(fixture.pr.base_ref);
+        assert_eq!(invoke(&reopened, "detailFiles", current.clone()).await, json!(sample_files()));
+        current["onlyMissing"] = json!(true);
+        assert_eq!(invoke(&reopened, "detailFiles", current).await, Value::Null, "the detail carries cached files");
+        // The view is ahead and a sync cannot catch the inbox up (no token here): the stored
+        // row's files are never served for the newer revision.
+        let mut ahead = fixture.payload();
+        ahead["headSha"] = json!("pushed");
+        ahead["baseRef"] = json!(fixture.pr.base_ref);
+        assert_eq!(
+            reopened.dispatch("detailFiles", ahead).await.unwrap_err(),
+            github::REVISION_CHANGED
+        );
+        let pages: github::ConditionalPages = serde_json::from_value(json!({
+            "scope:https://api.example.test/repos/o/r/labels":
+                {"etag": "W/\"v1\"", "link": null, "body": [{"name": "bug"}]}
+        }))
+        .unwrap();
+        reopened.0.storage.save_conditional(&pages).unwrap();
+        assert_eq!(reopened.0.storage.load_conditional(), pages);
+    }
+
     fn fixture() -> Engine {
         Engine::new(None, Path::new("."), true)
+    }
+
+    #[tokio::test]
+    async fn a_revision_forces_one_sync_per_half_minute() {
+        let engine = fixture();
+        let pr = engine.0.state.lock().await.stored.pull_requests[0].clone();
+        engine.begin_detail(&pr).await.unwrap();
+        assert!(engine.claim_resync(&pr).await);
+        assert!(!engine.claim_resync(&pr).await, "the UI's reload does not sync again");
+        let mut pushed = pr.clone();
+        pushed.updated_sha = "pushed".into();
+        engine.begin_detail(&pushed).await.ok();
+        assert!(engine.claim_resync(&pushed).await, "a new revision may sync");
     }
 
     #[tokio::test]

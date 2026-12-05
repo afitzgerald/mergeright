@@ -483,7 +483,7 @@ test("selected CI repaints the existing check panel and a late detail cannot res
   });
   const open = detailScreen("desktop", "checks", false, (action) => {
     if (action === "cachedDetail") return Promise.resolve(initial());
-    liveRequests++;
+    if (action === "detail") liveRequests++;
     return new Promise(resolve => { finishLive = resolve; });
   });
   const pending = open("selected");
@@ -645,7 +645,7 @@ test("a selected PR reloads when its head or base changes", async () => {
   let loads = 0;
   const open = detailScreen("desktop", "conversation", false, async (action, { id }) => {
     if (action === "cachedDetail") return null;
-    loads++;
+    if (action === "detail") loads++;
     return {
       pr: { id, ...revision, title: "Review", author: "person" },
       body: `Diff at ${revision.updatedSha} on ${revision.baseRef}`,
@@ -901,7 +901,7 @@ for (const platform of ["desktop", "mobile"]) {
       mergeStatus:{final:false, computing:true, reasons:["GitHub is still checking mergeability"]}};
     const open = detailScreen(platform, "conversation", false, async action => {
       if (action === "detail") return {pr, mergeMethods:["merge"]};
-      if (action === "cachedDetail") return null;
+      if (action === "cachedDetail" || action.startsWith("detail")) return null;
       calls.push(action);
       if (action === "settings") return {preferences:{confirmBeforeMerge:false}};
       if (action === "mergePreview") return {mergeStatus:{final:true, reasons:["Conflicts to resolve"]}};
@@ -1470,7 +1470,7 @@ for (const [platform, index] of [["desktop", 0], ["mobile", 1]]) {
           {id: "other", name: "Passing", state: "success", workflow: "Other"},
           {id: "run", name, state: "failure", workflow: "CI", url, startedAt: "2026-01-01T00:00:00Z", completedAt: "2026-01-01T00:01:00Z"},
         ]};
-      if (action === "cachedDetail") return null;
+      if (action === "cachedDetail" || action.startsWith("detail")) return null;
       calls.push([action, payload]);
       return [{checkId: "run", checkName: name, headline, category, excerpt, stepName, logUrl: url}];
     });
@@ -1568,13 +1568,14 @@ test("the conversation shows before the files and ticket, which load on their ow
     calls.push(action);
     if (action === "cachedDetail") return null;
     if (action === "detail") return {
-      pr: { id, title: "Split", changedFiles: 1, updatedSha: "abc" }, body: "Body",
+      pr: { id, title: "Split", changedFiles: 1, updatedSha: "abc", baseRef: "main" }, body: "Body",
       preferences: { firstDetailTab: "files" }, files: null, filesPending: true, ticketPending: true,
     };
     return new Promise(resolve => { later[action] = resolve; });
   });
-  assert.match(await open("split", { title: "Split" }), /Loading files…/);
-  assert.deepEqual(calls.slice(-2), ["detailFiles", "detailTicket"]);
+  assert.match(await open("split", { title: "Split", updatedSha: "abc", baseRef: "main" }), /Loading files…/);
+  assert.deepEqual(calls.filter(action => action !== "cachedDetail"), ["detailFiles", "detailTicket", "detail"],
+    "files and the ticket start with the conversation, not after it");
   later.detailFiles([{ path: "src/one.rs", additions: 1, deletions: 0 }]);
   await new Promise(resolve => setImmediate(resolve));
   assert.doesNotMatch(open.html(), /Loading files…/);
@@ -1870,4 +1871,83 @@ test("stepping changes into the next file scrolls the Mac file list to that file
   await open.shortcut("nextChange");
   assert.match(open.html(), /data-value="b.js" title="b.js" aria-current="true"/);
   assert.equal(rows.scrollTop, 460);
+});
+
+test("a moved pull request loads its new revision without a sync, and retries a race once", async () => {
+  const revisionChanged = readFileSync(new URL("../src-tauri/src/github.rs", import.meta.url), "utf8")
+    .match(/REVISION_CHANGED: &str =\s*"([^"]+)"/)[1];
+  const settle = () => new Promise(resolve => setTimeout(resolve, 10));
+  const row = { updatedSha: "old", baseRef: "main" };
+  const screen = ({ head = "old", failures = 0 }) => {
+    const actions = [];
+    const payloads = [];
+    const open = detailScreen("desktop", "files", false, async (action, payload = {}) => {
+      const { id } = payload;
+      actions.push(action);
+      payloads.push([action, payload]);
+      if (action === "detailFiles") {
+        if (failures-- > 0) throw revisionChanged;
+        return [{ path: `${head}.js`, patch: "@@ -0,0 +1 @@\n+x" }];
+      }
+      if (action !== "detail") return null;
+      return { pr: { id, title: "Review", updatedSha: head, baseRef: "main", changedFiles: 1 },
+        body: `Body at ${head}`, filesPending: true, errors: {} };
+    });
+    open.calls = () => actions.filter(action => !["cachedDetail", "detailTicket"].includes(action));
+    open.files = () => payloads.filter(([action]) => action === "detailFiles").map(([, payload]) => payload);
+    open.reset = () => { actions.length = 0; };
+    return open;
+  };
+
+  // The engine moved the row from the detail response: one detail, one file list, no reload.
+  const moved = screen({ head: "new" });
+  await moved("selected", row);
+  await settle();
+  // The early file request ran against the old head, so only the file list goes again.
+  assert.deepEqual(moved.calls(), ["detailFiles", "detail", "detailFiles"]);
+  assert.deepEqual(moved.files().map(({ headSha, onlyMissing }) => [headSha, onlyMissing]), [["old", true], ["new", undefined]],
+    "the second request names the revision the view shows, so the engine syncs first");
+  assert.match(moved.html(), /Body at new/);
+  await moved("selected", { updatedSha: "new", baseRef: "main" });
+  assert.deepEqual(moved.calls(), ["detailFiles", "detail", "detailFiles"], "the list's newer row does not reload the view");
+
+  // A row with no known head (hidden by search, opened from a link): the files wait for the
+  // conversation, then name its revision.
+  const unknown = screen({ head: "new" });
+  await unknown("selected", { title: "Review" });
+  await settle();
+  assert.deepEqual(unknown.files().map(({ headSha }) => headSha), ["new"]);
+
+  // A retarget alone (same head, new base) also re-asks only for the file list.
+  const retargetCalls = [];
+  const retarget = detailScreen("desktop", "files", false, async (action, { id } = {}) => {
+    retargetCalls.push(action);
+    if (action === "detailFiles") return [{ path: "a.js", patch: "@@ -0,0 +1 @@\n+x" }];
+    if (action !== "detail") return null;
+    return { pr: { id, title: "Review", updatedSha: "old", baseRef: "release", changedFiles: 1 },
+      body: "Retargeted", filesPending: true, errors: {} };
+  });
+  await retarget("selected", row);
+  await settle();
+  assert.deepEqual(retargetCalls.filter(action => !["cachedDetail", "detailTicket"].includes(action)),
+    ["detailFiles", "detail", "detailFiles"]);
+
+  // A push between the conversation and the file list: load once more, no sync.
+  const race = screen({ failures: 1 });
+  await race("selected", row);
+  await settle();
+  assert.deepEqual(race.calls(), ["detailFiles", "detail", "detailFiles", "detail"]);
+  assert.match(await race.click("tab", "files"), /old\.js/);
+
+  // Still failing after that: show the error, and Retry tries once more.
+  const stuck = screen({ failures: Infinity });
+  await stuck("selected", row);
+  await settle();
+  assert.deepEqual(stuck.calls(), ["detailFiles", "detail", "detailFiles", "detail"]);
+  assert.match(await stuck.click("tab", "files"), /Couldn’t load the file list\. The pull request revision changed/);
+  stuck.reset();
+  await stuck.click("reload");
+  await settle();
+  assert.deepEqual(stuck.calls(), ["detailFiles", "detail", "detailFiles", "detail"]);
+  assert.ok(!stuck.calls().includes("refresh"));
 });
