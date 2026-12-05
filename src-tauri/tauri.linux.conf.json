@@ -4,8 +4,14 @@
     "linux": {
       "deb": {
         "depends": ["libsecret-1-0"],
+        "desktopTemplate": "linux/mergeright.desktop",
         "recommends": ["gnome-keyring"]
       }
+    }
+  },
+  "plugins": {
+    "deep-link": {
+      "desktop": { "schemes": ["mergeright"] }
     }
   }
 }

@@ -164,18 +164,50 @@ fn issue_key(pr: &PullRequest) -> Option<(String, u32)> {
 }
 
 pub fn url_issue_key(url: &url::Url) -> Option<String> {
+    url_issue_ref(url).map(|(_, key)| key)
+}
+
+pub(crate) fn url_issue_ref(url: &url::Url) -> Option<(&str, String)> {
     if url.scheme() != "https"
         || url.host_str() != Some("linear.app")
+        || url.port().is_some()
         || !url.username().is_empty()
         || url.password().is_some()
     {
         return None;
     }
-    let key = url
-        .path_segments()?
-        .skip_while(|part| *part != "issue")
-        .nth(1)?;
-    key.contains('-').then(|| key.to_ascii_uppercase())
+    let mut parts = url.path_segments()?;
+    let workspace = parts.next()?;
+    let page = parts.next()?;
+    let key = parts.next()?;
+    if workspace.is_empty() || page != "issue" {
+        return None;
+    }
+    // Linear issue URLs may include a title slug and a trailing slash.
+    if !matches!(parts.collect::<Vec<_>>().as_slice(), [] | [_] | [_, ""]) {
+        return None;
+    }
+    let identifier = key.rsplit_once('-').is_some_and(|(team, number)| {
+        team.starts_with(|ch: char| ch.is_ascii_alphabetic())
+            && team.bytes().all(|byte| byte.is_ascii_alphanumeric())
+            && !number.is_empty()
+            && number.bytes().all(|byte| byte.is_ascii_digit())
+    });
+    (identifier || uuid::Uuid::parse_str(key).is_ok())
+        .then(|| (workspace, key.to_ascii_uppercase()))
+}
+
+pub(crate) fn references_issue(pr: &PullRequest, key: &str) -> bool {
+    [&pr.title, &pr.head_ref, &pr.body].into_iter().any(|text| {
+        let upper = text.to_ascii_uppercase();
+        let bytes = upper.as_bytes();
+        upper.match_indices(key).any(|(start, _)| {
+            (start == 0 || !bytes[start - 1].is_ascii_alphanumeric())
+                && !bytes
+                    .get(start + key.len())
+                    .is_some_and(u8::is_ascii_alphanumeric)
+        })
+    })
 }
 
 pub async fn lookup_references(

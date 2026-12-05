@@ -391,6 +391,17 @@ mod mac {
     }
 }
 
+#[cfg(any(target_os = "linux", target_os = "windows"))]
+pub fn show_main_window(app: &AppHandle) {
+    use tauri::Manager;
+
+    if let Some(window) = app.get_webview_window("main") {
+        let _ = window.show();
+        let _ = window.unminimize();
+        let _ = window.set_focus();
+    }
+}
+
 pub fn open_url(app: &AppHandle, url: &Url) -> Result<(), String> {
     #[cfg(target_os = "macos")]
     return mac::open(app, url);

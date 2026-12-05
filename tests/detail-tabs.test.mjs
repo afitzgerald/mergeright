@@ -109,6 +109,13 @@ test("swiping to a re-review keeps its overview open", async () => {
 });
 
 for (const platform of ["desktop", "mobile"]) {
+  test(platform + " opens a deep-linked Linear ticket even when its pull request is already open", async () => {
+    const open = detailScreen(platform, "conversation", true);
+    assert.match(await open("linked", undefined, { ticket: true }), /class="review-block ticket-panel"/);
+    assert.doesNotMatch(await open.click("tab", "conversation"), /class="review-block ticket-panel"/);
+    assert.match(await open("linked", undefined, { ticket: true }), /class="review-block ticket-panel"/);
+  });
+
   test(platform + " opens linked issues and falls back for an unlinked PR", async () => {
     const open = detailScreen(platform, "ticket");
     const linked = await open("linked");
