@@ -90,8 +90,10 @@ Submitting an approval or requesting changes clears your pending review and remo
 request from Needs my review. It also moves a pull request from Following to Watching, since
 the followed search skips pull requests that involve you. An approval leaves Needs my review or
 Following as soon as you make it, while Undo still shows; Undo or a failed send brings it back.
-An open pull request can still appear in Watching. The inbox skips closed and merged pull
-requests even if GitHub search still returns them.
+An open pull request can still appear in Watching. Once GitHub confirms a merge, MergeRight
+removes the pull request from the inbox and closes its detail view. The confirmation survives
+restarts and applies across signed-in accounts on the same host, so a stale search result can't
+bring the pull request back.
 
 **The author is holding it back** (`author_blocked`) on someone else's open pull request when
 it has conflicts, a red build, or a review bot is still settling. An urgent label overrides this.
@@ -172,7 +174,7 @@ The first rule that matches wins. Tier index is the position in `TIERS`.
 
 | # | Condition | Tier (index) |
 |---|---|---|
-| 1 | Merged or closed | Everything else (9) |
+| 1 | Closed | Everything else (9) |
 | 2 | Yours and ready (section 4), not stacked on an open PR | Ready to merge (0) |
 | 3 | Yours, not stacked, and the only blocker is **checks still running** (not a blocked ruleset) | Ready to merge (0), parked at the bottom |
 | 4 | Yours, not a draft, conflicted | Merge conflicts (1) |
@@ -438,7 +440,8 @@ under Following, because the default settings follow nothing.
 | 103 | You were asked, but it is conflicted | Watching, Everything else (held back) |
 | 101 | You requested changes, asked again, their build is red | Watching, Everything else (held back) |
 | 112 | You were asked, a review bot has not settled | Watching, Everything else (held back) |
-| 303, 305 | Merged, closed | Watching, Everything else ("Merged", "Closed") |
+| 303 | Merged | Hidden |
+| 305 | Closed | Watching, Everything else ("Closed") |
 | 401 | Followed repo, fresh, checks running | Following, Awaiting review (grey) |
 | 402 | Followed repo, approved, green | Following, Everything else (merge icon) |
 | 403 | Followed repo, Renovate with a red build | Following, Everything else (held back) |

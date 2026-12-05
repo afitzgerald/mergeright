@@ -229,6 +229,9 @@ pub(crate) async fn merge_preview(
     let github = GitHub::for_account(account, token)?;
     let (preflight, early) = github.preflight_and_scope(pr, account).await;
     let (fresh, _) = preflight?;
+    if fresh.state == "merged" {
+        return Ok(json!({"merged":true}));
+    }
     let status = crate::triage::merge_status(&fresh);
     let mut preview = if status["final"] == true || status["computing"] == true {
         json!({})
