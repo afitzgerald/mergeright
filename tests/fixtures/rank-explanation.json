@@ -7,11 +7,11 @@
   "2" : [
     "Needs my review: your review is requested.",
     "Rule 3: you have not reviewed it yet and 5 hours have passed, over the 4h review budget.",
-    "Label “urgent” is marked urgent — promoted above every tier.",
+    "Label “urgent” is marked urgent — prioritized within stack order.",
     "Label “later” is deprioritized — sorts last within its tier.",
     "Opened by a bot — sorts last within its tier.",
     "Waiting 5 hours; within the same half-day, 20 lines changed goes ahead of larger PRs.",
-    "Position 2 of 2 in its stack — sorts under the base PR, reviewing it first is wasted work."
+    "Position 2 of 2 in its stack — review from the base up."
   ],
   "3" : [
     "My pull requests: you opened it.",

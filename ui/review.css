@@ -1870,9 +1870,8 @@ body:not(.mobile) .detail .diff-row:has(.diff-comment) .diff-number { cursor: po
 .stack-glyph.tone-orange { color: #ff9f0a; } .stack-glyph.tone-accent { color: var(--accent); }
 .stack-glyph.tone-draft { color: #ff375f; } .stack-glyph.tone-neutral { color: var(--muted); }
 .stack-branch { font: 12px ui-monospace, "SF Mono", Menlo, monospace; color: color-mix(in srgb, var(--muted) 60%, transparent); }
-.stack-connector { display: flex; align-items: center; gap: 6px; padding-left: 15px; height: 18px; }
+.stack-connector { display: flex; align-items: center; padding-left: 15px; height: 18px; }
 .stack-connector i { width: 2px; height: 18px; background: color-mix(in srgb, var(--muted) 35%, transparent); }
-.stack-connector span { font-size: 10px; color: color-mix(in srgb, var(--muted) 60%, transparent); }
 .stack-trunk { display: flex; align-items: center; gap: 6px; padding-left: 4px; font-size: 12px; color: var(--muted); }
 .stack-trunk code { font: inherit; font-family: ui-monospace, "SF Mono", Menlo, monospace; }
 .stack-trunk .ui-icon { width: 12px; height: 12px; }

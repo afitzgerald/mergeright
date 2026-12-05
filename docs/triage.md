@@ -246,13 +246,18 @@ Triage edits them (steppers 1 to 72 and 2 to 240). Stored values clamp to 0.5 to
 5. Within a band, fewer changed lines (additions + deletions) first.
 6. Then the exact wait, longest first, then the pull request number.
 7. A stacked pull request sits directly under its base, in stack order. It sorts by the base's
-   key.
+   key. In **Needs my review**, members shown together use the lowest visible member's section
+   so a higher tier or urgent label cannot move a dependent review ahead of its base.
 
 **Stacks** (`stacks`) use GitHub's stack ID and position within each account and repository.
 The badge shows the position and total size even when only part of the stack appears in the inbox.
 For pull requests without native membership, MergeRight matches each base branch to an open head
 branch. The newest pull request wins a duplicate head. A fork uses the deepest open path.
 A branch chain needs at least two pull requests.
+
+The Mac Stack tab lists the base first and links to the next PR to review. On your own branch
+stacks, the merge controls point to the lowest open PR and disable merging dependents. GitHub
+native stacks also link to the visible base while keeping GitHub's grouped merge confirmation.
 
 ## 7. Where it shows
 

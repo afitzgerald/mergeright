@@ -215,7 +215,7 @@ test("Mac diff bylines and collapsed summaries use display names and fall back t
 });
 
 test("Mac opens Stack and walks it bottom-up without replacing the target's usual tab", async () => {
-  const chain = [{id:"bottom", title:"Bottom"}, {id:"middle", title:"Middle"}, {id:"top", title:"Top"}];
+  const chain = [{id:"bottom", number:1, title:"Bottom"}, {id:"middle", number:2, title:"Middle"}, {id:"top", number:3, title:"Top"}];
   const fixture = async (action, {id}) => action === "detail" ? {
     pr: {id, title: id}, preferences: {firstDetailTab:"conversation"},
     stack: id === "standalone" ? [] : chain,
@@ -227,14 +227,16 @@ test("Mac opens Stack and walks it bottom-up without replacing the target's usua
   });
   await open("top");
   await open.shortcut("stack");
-  assert.match(open.html(), /data-detail="walkStack"[^>]*>(<svg[\s\S]*?<\/svg>)?Review whole stack/);
-  assert.equal((open.html().match(/data-detail="openPR"/g) ?? []).length, 3);
+  assert.match(open.html(), /data-detail="walkStack"[^>]*>Start at #1/);
+  assert.deepEqual([...open.html().matchAll(/data-detail="openPR" data-value="([^"]+)"/g)].map(match => match[1]),
+    ["bottom", "middle", "top"]);
   assert.deepEqual(selected, []);
 
   await open.shortcut("stack");
   assert.deepEqual(selected, ["bottom"]);
   assert.match(open.html(), /aria-selected="true" data-detail="tab" data-value="conversation"/);
   await open.shortcut("stack");
+  assert.match(open.html(), /data-detail="walkStack"[^>]*>Review #2 next/);
   await open.click("walkStack");
   assert.deepEqual(selected, ["bottom", "middle"]);
   await open.shortcut("stack");
@@ -253,6 +255,32 @@ test("Mac opens Stack and walks it bottom-up without replacing the target's usua
   await phone.shortcut("stack");
   assert.doesNotMatch(phone.html(), /review-stack|data-detail="walkStack"/);
 });
+
+for (const platform of ["desktop", "mobile"]) {
+  test(platform + " directs you to the base of your inferred stack before merging", async () => {
+    const selected = [];
+    const base = { id: "base", number: 1, mine: true, stackPosition: 1 };
+    const child = { id: "child", number: 2, mine: true, stackPosition: 2, stackBase: base };
+    const actions = [];
+    const open = detailScreen(platform, "conversation", false, async (action, { id } = {}) => {
+      actions.push(action);
+      if (action !== "detail") return null;
+      return {
+        pr: { ...(id === "child" ? child : base), mergeMethods: ["squash"], phonePrimary: "merge" },
+        stack: [base, child],
+      };
+    }, id => selected.push(id));
+    const html = await open("child");
+    assert.match(html, /data-detail="openPR" data-value="base"/);
+    assert.match(html, platform === "mobile" ? /Merge #1 first/ : /Open #1 to merge first/);
+    assert.doesNotMatch(html, /data-detail="mergeForm"[^>]*data-value="squash"/);
+    await open.click("mergeForm", "squash");
+    assert.ok(!actions.includes("mergePreview"));
+    await open.click("openPR", "base");
+    assert.deepEqual(selected, ["base"]);
+    assert.match(await open("base"), /data-detail="mergeForm"/);
+  });
+}
 
 test("iPhone uses Linear regardless of the Mac preference", async () => {
   assert.match(await detailScreen("mobile", "files")("linked"), /class="review-block ticket-panel"/);
@@ -1625,9 +1653,10 @@ for (const platform of ["desktop", "mobile"]) {
       if (action === "settings") return {preferences:{confirmBeforeMerge:false}};
       if (action === "write") writes.push(payload);
       if (action === "detail") return {pr:{id:"pr",number:9,state:"open",updatedSha:"head",baseRef:"feature",
+        mine:true, stackPosition:2, stackBase:{id:"base",number:7}, nativeStack:{position:2,size:2},
         mergeQueueEnabled:true, mergeStatus:{final:false,reasons:[]}}, mergeMethods:["squash"]};
     });
-    await open("pr");
+    assert.match(await open("pr"), /Open base PR #7/);
     const confirmation = await open.click("mergeForm");
     assert.match(confirmation, /#7 Base &lt;change&gt;<\/li><li>#9 Selected/);
     assert.match(confirmation, /Add to merge queue<\/button>/);
