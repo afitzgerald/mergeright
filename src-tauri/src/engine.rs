@@ -3656,6 +3656,12 @@ pub(crate) const URL_SCHEME: &str = "mergeright";
 
 pub(crate) fn is_merge_right_link(link: &Url) -> bool {
     link.scheme() == URL_SCHEME
+        && match link.host_str() {
+            Some("pr") => true,
+            // Windows ShellExecute adds a slash to links with an empty path.
+            Some("open") => matches!(link.path(), "" | "/"),
+            _ => false,
+        }
 }
 
 fn legacy_pr_target(link: &Url, accounts: &[Account]) -> Option<(String, String)> {
@@ -7036,6 +7042,28 @@ mod tests {
             unchanged["toast"]["text"],
             "That pull request isn't in your inbox."
         );
+    }
+
+    #[tokio::test]
+    async fn external_pr_links_require_the_open_host_and_an_empty_or_root_path() {
+        let engine = fixture();
+        let query = url::form_urlencoded::Serializer::new(String::new())
+            .append_pair("url", "https://github.com/acme/platform/pull/101")
+            .finish();
+        for (route, expected_pr) in [
+            ("open", json!("demo:101")),
+            ("open/", json!("demo:101")),
+            ("other", Value::Null),
+            ("open/x", Value::Null),
+            ("open//", Value::Null),
+        ] {
+            let link = format!("mergeright://{route}?{query}");
+            invoke(&engine, "deepLink", json!({"url":link})).await;
+            let snapshot = invoke(&engine, "snapshot", json!({})).await;
+            assert_eq!(snapshot["openPR"], expected_pr, "{link}");
+            assert!(snapshot["toast"].is_null(), "{link}");
+            invoke(&engine, "ackLink", json!({"serial":snapshot["openSerial"]})).await;
+        }
     }
 
     #[tokio::test]
