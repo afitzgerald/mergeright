@@ -5,9 +5,17 @@ Shortcuts are for the Mac app. The iPhone app has no keyboard shortcuts.
 
 ## Connecting an account
 
-Use Settings → Accounts → Add Account, or the first-run sheet. Enter the host
-(`github.com` by default) and a personal access token. The "Create a token with the right
-scopes" link opens that host's token page with the scopes already selected.
+Open Settings → Accounts → Add Account, or the first-run sheet. Choose how to connect GitHub.com:
+
+1. **Sign in with GitHub.** Open GitHub in your browser, enter the displayed code, and authorize
+   MergeRight. The app finishes sign-in after GitHub confirms authorization. This choice requires
+   a configured GitHub OAuth app; when it is unavailable, the sign-in screen explains why.
+2. **Use a personal access token.** Paste a token you already have, or use **Create a token with the
+   right scopes** to open GitHub's token page with the scopes selected.
+
+Accounts on other GitHub hosts are paused and remain removable in Settings. Their tokens
+stay associated with their original accounts until you remove them. To connect GitHub.com,
+add a separate account with a GitHub.com credential.
 
 - **Classic personal access token:** `repo`, `read:org`, `read:user`. This is the tested path.
   MergeRight rejects a classic token that lacks `repo`, or lacks all of `read:org`,
@@ -15,13 +23,13 @@ scopes" link opens that host's token page with the scopes already selected.
 - **Fine-grained token:** MergeRight does not check fine-grained permissions when you add the
   account. A token that cannot read what the app asks for fails later, at sync time. The token
   needs the same access as the classic scopes above.
-- **Sign in with device flow:** the button appears only when a GitHub OAuth app client ID is
-  set in `MERGERIGHT_GITHUB_CLIENT_ID`, at run time or at build time. It is not set by default,
-  so a token is the only path. Personal access tokens work without it.
 - **Linear (optional):** Settings → Linear takes a personal API key. Create one at
   linear.app under Settings → Account → Security & access. It adds a Linear tab to each pull
   request that Linear's GitHub integration links to an issue. GitHub stays the only source of
   pull requests.
+
+See [GitHub authentication](github-authentication.md) for feature-specific permissions, token renewal,
+and when to choose a fine-grained token or optional device sign-in.
 
 The token lives in the system credential store, under the service name `app.mergeright.token`: the macOS Keychain, Windows Credential Manager or the Linux Secret Service. Removing an
 account deletes its token.

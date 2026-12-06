@@ -29,6 +29,18 @@ Apple-only release never uses a version the other platforms skip. `MAC_VERSION` 
 Every release of a version carries the same notes: GitHub's generated notes since the previous
 version's `mac-v` tag. What's New shows them, then one section for each older version.
 
+## Configure Sign in with GitHub
+
+Register a GitHub OAuth App for MergeRight or use the existing MergeRight registration.
+Enable **Device Flow** in the OAuth App settings. Set its public **Client ID** as
+`MERGERIGHT_GITHUB_CLIENT_ID` in your local build environment (for example, `.envrc`) and
+as a repository Actions variable for the manual Release workflow. The local and Actions
+builds embed the same setting so installed apps can use it without a shell environment.
+No client secret, PAT, or GitHub Actions token belongs in this variable.
+
+Without a configured ID, a build explains why **Sign in with GitHub** is unavailable and
+still offers **Use a personal access token**. Installing a build does not register an OAuth App.
+
 ## What a release does
 
 `Scripts/release.sh [both|macos|ios|zip|desktop|windows-ubuntu|windows|ubuntu|android]` runs from the repository root. The manual Release workflow uses the same

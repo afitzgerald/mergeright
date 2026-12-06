@@ -369,10 +369,14 @@
 .settings-welcome li .ui-icon { width: 15px; height: 15px; }
 .settings-mac .settings-account-form { display: flex; flex: 1; flex-direction: column; gap: 12px; }
 .settings-mac .settings-account-form h2 { margin: 0; font-size: 20px; }
-.settings-mac .settings-provider { display: flex; align-items: center; gap: 6px; }
-.settings-mac .settings-provider span {
-  padding: 4px 13px; border-radius: 7px; color: white;
-  background: var(--settings-active); box-shadow: 0 0 0 2px color-mix(in srgb, var(--settings-active) 40%, transparent);
+.settings-signin-choices, .settings-signin-token { display: grid; gap: 10px; }
+.settings-signin-choices > .settings-button { width: 100%; min-height: 42px; }
+#settings-dialog .settings-signin-choices > .settings-button:focus-visible { outline: 2px solid var(--settings-active); outline-offset: 2px; }
+.settings-signin-choices > .settings-button:disabled { background: var(--settings-select); color: var(--settings-secondary); }
+.settings-signin-choices .settings-small { margin: 0; overflow-wrap: anywhere; }
+.settings-ios .settings-signin-intro :is(.settings-signin-choices, .settings-signin-token) { margin-block-start: 16px; }
+.settings-ios .settings-signin-token .settings-field {
+  min-height: 40px; padding-inline: 10px; border: 1px solid var(--settings-divider); border-radius: 6px;
 }
 .settings-mac .settings-account-form .settings-field { background: color-mix(in srgb, var(--settings-bg) 92%, black); }
 .settings-mac .settings-account-form a { text-decoration: none; }
@@ -531,9 +535,6 @@
 .settings-ios .settings-stepper button {
   min-width: 46px; height: 22px; padding: 0 11px; border-radius: 0; background: none; font-size: 20px; line-height: 1;
 }
-.settings-ios .settings-token-link { display: flex; align-items: center; gap: 18px; }
-.settings-ios .settings-token-link a { text-decoration: none; }
-.settings-ios .settings-token-link .ui-icon { width: 20px; height: 20px; color: var(--settings-active); }
 .settings-ios .settings-signin-intro { width: 100%; padding-block: 17px; }
 .settings-ios .settings-signin-intro strong { display: block; font-size: 19px; font-weight: 650; }
 .settings-ios .settings-signin-intro p { color: var(--settings-secondary); margin: 6px 0 0; font-size: 13px; line-height: 1.42; }

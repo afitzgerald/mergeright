@@ -149,13 +149,14 @@ function avatar(account) {
 }
 
 function accountRow(account, state, desktop) {
-  const missing = state.credentialMissing?.includes(account.id);
   const host = hostname(account.host);
-  const description = missing
+  const unsupported = !state.demo && !["github.com", "api.github.com"].includes(host);
+  const missing = !unsupported && state.credentialMissing?.includes(account.id);
+  const description = unsupported ? `${host} · Unsupported host` : missing
     ? desktop ? "Signed out — add the account again to replace its token" : "Signed out — tap to sign in again"
     : desktop ? `${account.login} · ${host}${account.enabled ? "" : " · paused"}` : host;
-  const controls = desktop ? `<label><span class="sr-only">Sync ${escape(account.login)}</span>
-    <input class="settings-switch" type="checkbox" role="switch" data-account="${escape(account.id)}" ${account.enabled ? "checked" : ""}></label>
+  const controls = desktop ? `${unsupported ? "" : `<label><span class="sr-only">Sync ${escape(account.login)}</span>
+    <input class="settings-switch" type="checkbox" role="switch" data-account="${escape(account.id)}" ${account.enabled ? "checked" : ""}></label>`}
     ${action("Remove", "removeAccount", account.id)}` : "";
   const identity = `${avatar(account)}<span class="settings-account-name"><span>${escape(account.displayName || account.login)}</span>
     <small class="${missing ? "settings-destructive" : ""}">${escape(description)}</small></span>`;
@@ -330,16 +331,8 @@ function releaseNotes(releases) {
   </article>`).join("");
 }
 
-function tokenCreationURL(host, desktop) {
-  const raw = host.trim() || "https://github.com";
-  let url;
-  try {
-    url = new URL(raw.includes("://") ? raw : `https://${raw}`);
-    if (url.protocol !== "https:" || url.username || url.password) throw new Error();
-  } catch {
-    url = new URL("https://github.com");
-  }
-  const target = new URL("/settings/tokens/new", url.origin);
+function tokenCreationURL(desktop) {
+  const target = new URL("https://github.com/settings/tokens/new");
   target.searchParams.set("scopes", "repo,read:org,read:user");
   target.searchParams.set("description", desktop ? "MergeRight" : android ? "MergeRight on Android" : "MergeRight on iPhone");
   return target.href;
@@ -360,11 +353,13 @@ export function createSettings({ dialog, engine, desktop, mac = desktop, onUpdat
   let list;
   let timer;
   let device;
+  let deviceGeneration = 0;
+  let usingToken = false;
   let docs;
   let notice = "";
   let replaceLinear = false;
   let flow = "welcome";
-  let signInHost = "https://github.com";
+  const signInHost = "https://github.com";
   let justSignedIn = "";
   let pending = Promise.resolve();
   let gesture;
@@ -659,19 +654,13 @@ export function createSettings({ dialog, engine, desktop, mac = desktop, onUpdat
         </div><footer class="settings-form-footer">${button("Start", "start", "settings-primary")}</footer>`;
         return;
       }
-      const form = `<form class="settings-account-form" data-settings-form="account">
+      const form = `<div class="settings-account-form">
         <h2 id="${onboarding ? "settings-title" : "settings-account-sheet-title"}">${onboarding ? "Connect GitHub" : "Add Account"}</h2>
-        ${onboarding ? '<p class="settings-welcome-subtitle">Sign in with a token or device flow. Use your company host for GitHub Enterprise. You can add more accounts later.</p>' : ""}
-        <div class="settings-provider">Provider <span>GitHub</span></div>
-        <input class="settings-field" type="text" name="host" aria-label="Host" placeholder="Host" value="${escape(signInHost)}" required>
-        ${device ? devicePanel(device, desktop) : `<input class="settings-field" type="password" name="token" aria-label="Personal access token"
-          placeholder="Personal access token" autocomplete="new-password" required>
-          <div class="settings-control">${externalLink("Create a token with the right scopes", tokenCreationURL(signInHost, true))}
-          ${state.oauthAvailable ? button("Sign in with device flow", "deviceCode") : ""}</div>`}
+        <p class="settings-welcome-subtitle">Choose how to connect your GitHub.com account.</p>
+        ${signInContent()}
         <footer class="settings-form-footer">
           ${onboarding ? steps(3) : ""}${button(onboarding ? "Back" : "Cancel", onboarding ? "concepts" : "back")}
-          <button class="settings-button settings-primary" type="submit" disabled>${onboarding ? "Add Account" : "Add"}</button>
-        </footer></form>`;
+        </footer></div>`;
       if (onboarding) {
         article.innerHTML = form;
       } else {
@@ -689,19 +678,33 @@ export function createSettings({ dialog, engine, desktop, mac = desktop, onUpdat
       return;
     }
     header.innerHTML = heading("MergeRight", "", !onboarding ? button("Cancel", "back", "settings-sheet-cancel") : "");
-    article.innerHTML = `<form class="settings-account-form" data-settings-form="account">
-      ${group("", row('<div class="settings-signin-intro"><strong>What is blocked on you, and why.</strong>' +
-        `<p>Your token is kept in ${android ? "MergeRight's private storage on this phone" : "the iPhone Keychain"} and used to talk to GitHub directly. Nothing is proxied through a server of ours.</p></div>`))}
-      ${state.oauthAvailable ? group("Sign in with GitHub", row(device ? devicePanel(device, desktop) :
-        button("Sign in with GitHub", "deviceCode", "settings-text"))) : ""}
-      ${group("Personal access token", row(`<span class="settings-token-link">${icon("external")}
-        ${externalLink("Create a token on GitHub", tokenCreationURL(signInHost, false))}</span>`) +
-        row('<input class="settings-field" type="password" name="token" aria-label="Personal access token" placeholder="ghp_…" autocomplete="new-password" autocorrect="off" autocapitalize="off" required>') +
-        row(button("Paste", "pasteToken", "settings-text")) +
-        row('<button class="settings-button settings-text settings-bold" type="submit" disabled>Add account</button>'),
-        (state.oauthAvailable ? "" : "No OAuth app is configured in this build, so a token is the only path. ") +
-        "The link above opens GitHub with repo, read:org and read:user already ticked.")}
-    </form>`;
+    article.innerHTML = group("", row(`<div class="settings-signin-intro"><strong>Connect GitHub</strong>
+      <p>Choose how to connect your GitHub.com account. MergeRight stores your credential in
+        ${android ? "its private storage on this phone" : "the iPhone Keychain"} and talks to GitHub directly.</p>
+      ${signInContent()}</div>`));
+  }
+
+  function signInContent() {
+    if (device) return devicePanel(device, desktop);
+    if (usingToken) {
+      return `<form class="settings-signin-token" data-settings-form="account">
+        <label for="settings-personal-token">Personal access token</label>
+        <input id="settings-personal-token" class="settings-field" type="password" name="token"
+          placeholder="Personal access token" autocomplete="new-password" autocorrect="off" autocapitalize="off" required>
+        ${externalLink("Create a token with the right scopes", tokenCreationURL(desktop))}
+        <div class="settings-control">${action("Sign-in choices", "cancelDevice")}
+          ${desktop ? "" : action("Paste", "pasteToken", "", "settings-text")}
+          <button class="settings-button settings-primary" type="submit" disabled>Add account</button>
+        </div>
+      </form>`;
+    }
+    return `<div class="settings-signin-choices" role="group" aria-label="GitHub sign-in choices">
+      ${action("Sign in with GitHub", "deviceCode", "", "settings-primary", !state.oauthAvailable)}
+      ${action("Use a personal access token", "chooseToken", "", "settings-primary")}
+      ${state.oauthAvailable ? "" : `<p class="settings-small">Sign in with GitHub is unavailable in this build.
+        The build needs a GitHub OAuth app with device flow enabled and its public client ID configured as
+        <code>MERGERIGHT_GITHUB_CLIENT_ID</code>.</p>`}
+    </div>`;
   }
 
   function renderList() {
@@ -802,16 +805,19 @@ export function createSettings({ dialog, engine, desktop, mac = desktop, onUpdat
 
   function cancelDevice() {
     clearTimeout(timer);
+    deviceGeneration++;
     device = undefined;
+    usingToken = false;
   }
 
   function ownsSignIn(session) {
-    return dialog.open && view === session.view && generation === session.generation;
+    return dialog.open && view === session.view && generation === session.generation
+      && session.methodGeneration === deviceGeneration;
   }
 
   function updateCredentialSubmit(form) {
     const submit = form.querySelector('button[type="submit"]');
-    const ready = form.elements.token?.value.trim() && (form.elements.host?.value.trim() ?? true);
+    const ready = form.elements.token?.value.trim();
     if (submit) submit.disabled = !ready || form.hasAttribute("aria-busy");
   }
 
@@ -839,7 +845,10 @@ export function createSettings({ dialog, engine, desktop, mac = desktop, onUpdat
   }
 
   async function signedIn(account, session) {
-    if (ownsSignIn(session)) cancelDevice();
+    if (ownsSignIn(session)) {
+      cancelDevice();
+      session.methodGeneration = deviceGeneration;
+    }
     await onUpdate();
     if (ownsSignIn(session)) {
       if (!desktop && view === "onboarding") {
@@ -860,10 +869,17 @@ export function createSettings({ dialog, engine, desktop, mac = desktop, onUpdat
   }
 
   async function requestCode() {
+    if (!state.oauthAvailable) return;
     cancelDevice();
-    const session = { view, generation };
-    const host = signInHost.trim();
-    const started = await engine("deviceCode", { host });
+    const session = { view, generation, methodGeneration: deviceGeneration };
+    const host = signInHost;
+    let started;
+    try {
+      started = await engine("deviceCode", { host });
+    } catch (error) {
+      if (ownsSignIn(session)) throw error;
+      return;
+    }
     if (!ownsSignIn(session) || !["onboarding", "addAccount"].includes(view)) return;
     const { interval } = started;
     const lifetime = started.expiresIn ?? started.expires_in;
@@ -903,7 +919,7 @@ export function createSettings({ dialog, engine, desktop, mac = desktop, onUpdat
         showMessage(error instanceof Error ? error.message : error);
       }
     };
-    await poll();
+    timer = setTimeout(poll, attempt.interval * 1000);
   }
 
   async function loadDocument(command) {
@@ -995,11 +1011,6 @@ export function createSettings({ dialog, engine, desktop, mac = desktop, onUpdat
   dialog.addEventListener("input", (event) => {
     const input = event.target;
     const form = input.form;
-    if (input.name === "host") {
-      signInHost = input.value;
-      const link = !device && form.querySelector("a[data-external]");
-      if (link) link.href = tokenCreationURL(signInHost, true);
-    }
     if (input.dataset.preference === "diffFontSize") {
       const sample = input.closest(".settings-code-size").querySelector("code");
       input.style.setProperty("--settings-range-progress", `${codeSizeProgress(input.valueAsNumber)}%`);
@@ -1042,7 +1053,7 @@ export function createSettings({ dialog, engine, desktop, mac = desktop, onUpdat
         case "concepts": cancelDevice(); flow = "concepts"; render(); break;
         case "continue": flow = "signIn"; render(); break;
         case "welcome": cancelDevice(); flow = "welcome"; render(); break;
-        case "addAccount": signInHost = value || "https://github.com"; route("addAccount"); break;
+        case "addAccount": route("addAccount"); break;
         case "openList": list = value; route("list"); break;
         case "layout": await save("diffLayout", value); break;
         case "removeToken":
@@ -1063,6 +1074,12 @@ export function createSettings({ dialog, engine, desktop, mac = desktop, onUpdat
         case "notificationSettings": await engine("notificationSettings"); break;
         case "requestNotifications": await requestOnboardingConsent(true); break;
         case "deviceCode": await requestCode(); break;
+        case "chooseToken":
+          cancelDevice();
+          usingToken = true;
+          render();
+          article.querySelector("#settings-personal-token")?.focus();
+          break;
         case "cancelDevice": cancelDevice(); render(); break;
         case "copyCode": if (device) await engine("copyText", { text: device.userCode }); break;
         case "pasteToken": {
@@ -1106,18 +1123,21 @@ export function createSettings({ dialog, engine, desktop, mac = desktop, onUpdat
     if (form.dataset.settingsForm === "account") {
       if (!submit || submit.disabled) return;
       const paste = form.querySelector('[data-settings="pasteToken"]');
-      const session = { view, generation };
+      const back = form.querySelector('[data-settings="cancelDevice"]');
+      const session = { view, generation, methodGeneration: deviceGeneration };
       form.setAttribute("aria-busy", "true");
       if (paste) paste.disabled = true;
+      if (back) back.disabled = true;
       run(submit, async () => {
         try {
-          await signedIn(await engine("addAccount", { host: (fields.host || signInHost).trim(), token: fields.token.trim() }), session);
+          await signedIn(await engine("addAccount", { host: signInHost, token: fields.token.trim() }), session);
         } catch (error) {
           if (ownsSignIn(session) && form.isConnected) throw error;
         }
       }).finally(() => {
         form.removeAttribute("aria-busy");
         if (paste) paste.disabled = false;
+        if (back) back.disabled = false;
         updateCredentialSubmit(form);
       });
     } else if (form.dataset.settingsForm === "linear") {
