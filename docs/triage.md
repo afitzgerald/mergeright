@@ -122,13 +122,13 @@ order. Ready means the list is empty.
 | 5 | Changes requested | no |
 | 6 | Needs an approving review | no |
 | 7 | Unresolved threads | no |
-| 8 | Required checks still running | no |
+| 8 | Checks still running (required or optional) | no |
 | 9 | Behind the base branch | no |
 | 10 | Branch rules not satisfied (`Rules`) | no |
 | 11 | GitHub still computing (`Computing`) | no |
 
-Rules 10 and 11 apply only when rules 2 to 9 found nothing. Rule 10 needs
-`mergeability == Blocked`. Rule 11 applies when GitHub's `mergeable` is not `MERGEABLE`.
+An app-only wait for checks does not hide a GitHub `Blocked` or `Computing` state. Otherwise
+rules 10 and 11 supply a reason when no more specific blocker was found.
 
 - **Needs an approving review** applies when the decision is `review_required`, or the decision
   is empty or `none` and approvals are not known to be unneeded. `approvals_required` is
@@ -137,16 +137,18 @@ Rules 10 and 11 apply only when rules 2 to 9 found nothing. Rule 10 needs
 - **Unresolved threads** blocks only when the ruleset requires resolving them
   (`requires_resolving_threads == Some(true)`). A partial thread count cannot establish
   that all requested changes are fixed and the PR is waiting for re-review.
-- The merge decision uses required checks on the test merge revision when applicable.
-  Head CI remains visible even when it includes optional failures.
+- The merge decision uses required checks on the test merge revision when applicable, and waits
+  for unfinished checks on either revision. Preview and submission re-read the check results,
+  including any additional pages. A red rollup with complete results and only passing, neutral,
+  skipped, and unfinished checks reads as pending. A failure in the results stays red.
 - GitHub's detailed merge state supplies `Behind` and `Blocked`. For the merge action, `CLEAN`,
   `UNSTABLE` and `HAS_HOOKS` distinguish a mergeable PR from one that needs a bypass, even if
   it has a failing optional check. `UNKNOWN` waits for GitHub to finish computing. Triage still
   surfaces failing checks.
 
-"Final" means nothing the viewer presses gets it through. The Merge button is disabled only for a
-final blocker. `merge_status` returns `reasons` (all of them), `final`, `computing`,
-`needsApproval`, `showInVerdict` (Behind, Rules or Computing) and `verdictIcon`.
+"Final" means nothing the viewer presses gets it through. Regular Merge also waits when checks
+are unfinished. `merge_status` returns the reasons, verdict icon, whether checks are running,
+and whether the viewer can override the wait.
 
 **Bypass.** `branch_rules` reads the branch ruleset rules, then each ruleset's
 `current_user_can_bypass`. The viewer can bypass when every ruleset on the branch allows it
@@ -160,14 +162,17 @@ final blocker. `merge_status` returns `reasons` (all of them), `final`, `computi
   or rate-limited fetch is retried after 5 minutes.
 - A 403 or 404 on the branch rules endpoint reads as "no rules". A missing bypass answer on a
   ruleset stays unknown; an explicit `never` is a denial.
-- **It fails closed.** `requires_bypass` is true when `viewer_can_bypass != Some(false)` and every
-  blocker is non-final and not `Computing`. Unknown counts as "can bypass", so a merge asks first.
+- `requires_bypass` applies to GitHub blockers when bypass has not been explicitly denied and
+  no final or computing blocker applies. GitHub decides whether to accept a bypass if the caller's
+  permission could not be determined.
 - With `requiresBypass`, the UI offers no plain Merge. The merge menu says "Merge, bypassing
   rules...". The confirmation lists every blocker being skipped and appears whatever *Ask before
   merging* says.
 - `check_merge` runs on every merge, including from menu commands. It rejects a final blocker,
-  rejects `Computing`, and rejects a bypass whose confirmed reasons differ from the current
-  reasons. When the viewer cannot bypass, a soft-blocked Merge stays live and GitHub decides.
+  rejects `Computing`, and checks confirmed reasons against the current reasons.
+- **More actions → Merge with unfinished checks…** always requires confirmation. If GitHub says
+  the merge can proceed, the action only overrides MergeRight’s wait. If GitHub rules must be
+  bypassed, the action and confirmation say so and an explicit permission denial removes the option.
 - A pull request stacked on another open one is not "ready" (`looks_ready` needs stack
   position 0). Its reason reads "Merge its base first" when no blocker is listed.
 
@@ -179,7 +184,7 @@ The first rule that matches wins. Tier index is the position in `TIERS`.
 |---|---|---|
 | 1 | Closed | Everything else (9) |
 | 2 | Yours and ready (section 4), not stacked on an open PR | Ready to merge (0) |
-| 3 | Yours, not stacked, and the only blocker is **checks still running** (not a blocked ruleset) | Ready to merge (0), parked at the bottom |
+| 3 | Yours, not stacked, no failing checks, and the only blocker is **checks still running** (not a blocked ruleset) | Separate Checks running section, after Ready to merge |
 | 4 | Yours, not a draft, conflicted | Merge conflicts (1) |
 | 5 | Yours, not a draft, red build | Checks failing (2) |
 | 6 | Someone else's, held back by the author, no urgent label, not a draft | Everything else (9), held back |
@@ -244,7 +249,7 @@ Triage edits them (steppers 1 to 72 and 2 to 240). Stored values clamp to 0.5 to
    real tier's gutter colour. Any bucket can hold an urgent row.
 2. The tier index.
 3. Demoted rows last (`demoted`): drafts, deprioritized labels, bot authors, held-back pull
-   requests (`author_blocked`), checks-running rows in Ready to merge, and awaiting-re-review
+   requests (`author_blocked`), checks-running rows, and awaiting-re-review
    rows in Unresolved comments.
 4. Longest waiting first, in 4-hour bands (`WAITING_BAND_HOURS`). The wait is the review age for
    tiers 5, 6, 8 and the activity age for the rest.
@@ -293,8 +298,8 @@ A held-back row on the Mac says why only through `reason` in its tooltip. The ph
 | Row | Corner |
 |---|---|
 | Watching, Following | Merged or Closed text when finished. A merge icon when `looksReadyToMerge`. Otherwise: check result (passed, failed, running), conflict, changes requested, approval seal (human approvals only), unresolved thread count. |
-| Needs my review | Failed checks, conflict, changes requested. These show only on an urgent row, since otherwise those rows go to Watching. |
-| My pull requests | Only `inTransit`: a checks clock (CI still running on a row parked in Ready to merge) or an hourglass (waiting on the named reviewer's re-review). |
+| Needs my review | A clock for running checks. Failed checks and conflicts show only on an urgent row, since otherwise those rows go to Watching. Changes requested has its own indicator. |
+| My pull requests | Only `inTransit`: a checks clock or an hourglass (waiting on the named reviewer's re-review). |
 | Drafts | Nothing. |
 
 ### Age label
@@ -344,16 +349,16 @@ When your re-review is due, the pull request overview shows "Re-review requested
 Files, above the other status rows.
 
 `verdict` folds status into rows. The loud rows show. The rest fold into one line ("Checks 17
-passed, 2 running - Reviews 1 waiting - Ready to merge") that opens on a tap.
+passed - Reviews 1 waiting - Ready to merge") that opens on a tap.
 
 | Row | Loud when |
 |---|---|
 | Reviews | a review was dismissed, a change request has no card, or approval is needed, you cannot approve, and it is not a draft |
-| Checks | the rollup is pending, cancelled, or the check list is truncated (a red build is quiet: the failure card carries it) |
-| Merge | `showInVerdict` (Behind, Rules or Computing), or stacked with no reason |
+| Checks | checks are still running without a failure, the rollup is cancelled, or the check list is truncated |
+| Merge | `showInVerdict` (running checks, Behind, Rules or Computing), or stacked with no reason |
 
 The Merge row icon comes from `verdictIcon`: merge (ready), conflict, pencil (draft or
-finished), down-circle (behind), circle (computing), lock (anything else). The primary button
+finished), down-circle (behind), clock (running checks), circle (computing), lock (anything else). The primary button
 (`phonePrimary`) is Merge, Approve, See the failing build, Ask for a review, or Comment.
 
 ## 8. Linear
@@ -421,7 +426,7 @@ under Following, because the default settings follow nothing.
 | # | Situation | Tier |
 |---|---|---|
 | 201 | Approved, green; base of a two-deep stack (1/2) | Ready to merge |
-| 209 | Approved, CI still running | Ready to merge, at the bottom |
+| 209 | Approved, 2 checks running and 4 passed | Checks running |
 | 205 | Approved but conflicted | Merge conflicts |
 | 203 | Red build, and a request for changes behind it | Checks failing |
 | 206 | Approved, three open threads | Unresolved comments |

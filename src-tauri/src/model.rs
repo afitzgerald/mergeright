@@ -162,9 +162,14 @@ pub struct PullRequest {
     #[serde(skip)]
     pub merge_request: Option<MergeOutcome>,
     pub checks: String,
+    // A failing rollup can still have unfinished checks.
+    pub checks_unfinished: bool,
     pub required_checks: Option<String>,
     #[serde(skip)]
     pub merge_checks_sha: Option<String>,
+    // Preflight also checks the test merge revision, which is separate from head CI.
+    #[serde(skip)]
+    pub merge_checks_running: bool,
     pub check_runs: Vec<serde_json::Value>,
     pub check_count: Option<u32>,
     pub review_decision: String,
@@ -255,6 +260,7 @@ impl PullRequest {
 
     pub(crate) fn same_checks(&self, other: &Self) -> bool {
         self.checks == other.checks
+            && self.checks_unfinished == other.checks_unfinished
             && self.check_runs == other.check_runs
             && self.check_count == other.check_count
             && self.state == other.state

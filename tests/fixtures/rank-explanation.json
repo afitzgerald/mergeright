@@ -15,8 +15,8 @@
   ],
   "3" : [
     "My pull requests: you opened it.",
-    "Rule 0: yours, approved and mergeable — only its checks are still running.",
-    "Checks still running — at the bottom of Ready to merge until they finish.",
+    "Rule 0: yours and otherwise ready — waiting for checks before merging.",
+    "Checks still running — in Checks running until they finish.",
     "Waiting 2 hours; within the same half-day, 20 lines changed goes ahead of larger PRs."
   ],
   "4" : [

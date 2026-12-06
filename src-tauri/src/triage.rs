@@ -111,7 +111,7 @@ impl Rank<'_> {
             if self.bucket != "needsMyReview" {
                 return "comment";
             }
-            return if is_red(&pr.checks) || pr.conflicted {
+            return if is_red(check_rollup(pr)) || pr.conflicted {
                 "whyItFailed"
             } else {
                 "approve"
@@ -120,7 +120,7 @@ impl Rank<'_> {
         if self.looks_ready {
             return "merge";
         }
-        if is_red(&pr.checks) {
+        if is_red(check_rollup(pr)) {
             return "whyItFailed";
         }
         if pr.mine && merge_blockers(pr).first() == Some(&Blocker::NeedsApproval) {
@@ -135,7 +135,7 @@ impl Rank<'_> {
         let mut summary = json!({
             "id":pr.id,"title":pr.title,"url":pr.url,"repo":pr.repo,"owner":pr.owner,
             "number":pr.number,"author":pr.author,"authorDisplayName":pr.author_display_name,
-            "authorAvatarUrl":pr.author_avatar_url,"updated":pr.updated,"checks":pr.checks,
+            "authorAvatarUrl":pr.author_avatar_url,"updated":pr.updated,"checks":check_rollup(pr),
             "state":pr.state,"reviewDecision":pr.review_decision,"hasApprovedReview":pr.has_approved_review,"unresolvedThreads":pr.unresolved_threads,
             "conflicted":pr.conflicted,"draft":pr.draft,"labels":pr.labels,"mine":self.mine,
             "additions":pr.additions,"deletions":pr.deletions,"updatedSha":pr.updated_sha,"headRef":pr.head_ref,"baseRef":pr.base_ref,
@@ -180,8 +180,35 @@ pub(crate) fn is_red(checks: &str) -> bool {
     matches!(checks, "failure" | "failed" | "error")
 }
 
-fn is_pending(checks: &str) -> bool {
-    matches!(checks, "pending" | "queued" | "in_progress" | "expected")
+pub(crate) fn is_pending(checks: &str) -> bool {
+    matches!(checks, "pending" | "queued" | "in_progress" | "expected" | "waiting" | "requested" | "running")
+}
+
+pub(crate) fn check_rollup(pr: &PullRequest) -> &str {
+    summarize_checks(
+        &pr.checks,
+        &pr.check_runs,
+        pr.check_count.is_some_and(|count| count as usize == pr.check_runs.len()),
+    )
+}
+
+pub(crate) fn summarize_checks<'a>(rollup: &'a str, rows: &[Value], complete: bool) -> &'a str {
+    let states = || rows.iter().map(|row| row["state"].as_str().unwrap_or_default());
+    if states().any(|state| is_red(state) || matches!(state, "timed_out" | "action_required" | "startup_failure")) {
+        "failure"
+    } else if states().any(is_pending) && (!is_red(rollup) || complete && states().all(|state| {
+        is_pending(state) || matches!(state, "success" | "passed" | "neutral" | "skipped")
+    })) {
+        "pending"
+    } else {
+        rollup
+    }
+}
+
+pub(crate) fn checks_running(pr: &PullRequest) -> bool {
+    pr.checks_unfinished || is_pending(&pr.checks)
+        || pr.check_runs.iter().any(|row| row["state"].as_str().is_some_and(is_pending))
+        || pr.merge_checks_running
 }
 
 pub fn approved(pr: &PullRequest) -> bool {
@@ -209,6 +236,7 @@ enum Blocker {
     NeedsApproval,
     UnresolvedThreads,
     ChecksRunning,
+    RequiredChecksRunning,
     Behind,
     Rules,
     Computing,
@@ -239,7 +267,8 @@ impl Blocker {
                 };
                 return format!("{} unresolved {noun}", pr.unresolved_threads);
             }
-            Self::ChecksRunning => "Required checks still running",
+            Self::ChecksRunning => "Checks still running",
+            Self::RequiredChecksRunning => "Required checks still running",
             Self::Behind => return format!("Behind {} — update the branch first", pr.base_ref),
             Self::Rules => "Branch rules are not satisfied yet",
             Self::Computing => "GitHub is still checking mergeability",
@@ -253,6 +282,10 @@ impl Blocker {
             Self::ActiveMerge | Self::Finished | Self::Draft | Self::Conflicts
         )
     }
+
+    fn is_running_check(self) -> bool {
+        matches!(self, Self::ChecksRunning | Self::RequiredChecksRunning)
+    }
 }
 
 fn merge_blockers(pr: &PullRequest) -> Vec<Blocker> {
@@ -263,6 +296,7 @@ fn merge_blockers(pr: &PullRequest) -> Vec<Blocker> {
         return vec![Blocker::ActiveMerge];
     }
     let mut blockers = Vec::new();
+    let required_running = pr.required_checks.as_deref().is_some_and(is_pending);
     for (blocked, reason) in [
         (pr.draft, Blocker::Draft),
         (pr.conflicted, Blocker::Conflicts),
@@ -276,7 +310,8 @@ fn merge_blockers(pr: &PullRequest) -> Vec<Blocker> {
             pr.unresolved_threads > 0 && pr.requires_resolving_threads == Some(true),
             Blocker::UnresolvedThreads,
         ),
-        (pr.required_checks.as_deref().is_some_and(is_pending), Blocker::ChecksRunning),
+        (required_running, Blocker::RequiredChecksRunning),
+        (!required_running && checks_running(pr), Blocker::ChecksRunning),
         (
             pr.mergeability == Some(Mergeability::Behind),
             Blocker::Behind,
@@ -286,10 +321,10 @@ fn merge_blockers(pr: &PullRequest) -> Vec<Blocker> {
             blockers.push(reason);
         }
     }
-    if blockers.is_empty() {
+    if blockers.iter().all(|blocker| *blocker == Blocker::ChecksRunning) {
         if pr.mergeability == Some(Mergeability::Blocked) {
             blockers.push(Blocker::Rules);
-        } else if !pr.mergeable || pr.mergeability == Some(Mergeability::Computing) {
+        } else if (!pr.mergeable && blockers.is_empty()) || pr.mergeability == Some(Mergeability::Computing) {
             blockers.push(Blocker::Computing);
         }
     }
@@ -298,10 +333,15 @@ fn merge_blockers(pr: &PullRequest) -> Vec<Blocker> {
 
 fn requires_bypass(pr: &PullRequest, blockers: &[Blocker]) -> bool {
     pr.viewer_can_bypass != Some(false)
-        && !blockers.is_empty()
+        && blockers.iter().any(|blocker| *blocker != Blocker::ChecksRunning)
         && blockers
             .iter()
             .all(|blocker| !blocker.is_final() && *blocker != Blocker::Computing)
+}
+
+fn can_override_checks(pr: &PullRequest, blockers: &[Blocker]) -> bool {
+    requires_bypass(pr, blockers) || (blockers == [Blocker::ChecksRunning]
+        && pr.mergeability == Some(Mergeability::Clear) && pr.mergeable)
 }
 
 fn merge_action_blockers(pr: &PullRequest) -> Vec<Blocker> {
@@ -310,8 +350,13 @@ fn merge_action_blockers(pr: &PullRequest) -> Vec<Blocker> {
         return blockers;
     }
     match pr.mergeability {
-        Some(Mergeability::Clear) if pr.mergeable && pr.required_checks.is_none() => blockers.clear(),
-        Some(Mergeability::Computing) => return vec![Blocker::Computing],
+        Some(Mergeability::Clear) if pr.mergeable && pr.required_checks.is_none() => {
+            blockers.retain(|blocker| blocker.is_running_check());
+        }
+        Some(Mergeability::Computing) => {
+            blockers.retain(|blocker| blocker.is_running_check());
+            blockers.insert(0, Blocker::Computing);
+        }
         _ => {}
     }
     blockers
@@ -319,42 +364,52 @@ fn merge_action_blockers(pr: &PullRequest) -> Vec<Blocker> {
 
 pub(crate) fn merge_status(pr: &PullRequest) -> Value {
     let blockers = merge_action_blockers(pr);
+    let running = blockers.iter().any(|blocker| blocker.is_running_check());
+    let bypass = requires_bypass(pr, &blockers);
     json!({
         "reasons": blockers.iter().map(|blocker| blocker.reason(pr)).collect::<Vec<_>>(),
         "final": blockers.first().is_some_and(|blocker| blocker.is_final()),
         "computing": blockers.first() == Some(&Blocker::Computing),
         "needsApproval": blockers.contains(&Blocker::NeedsApproval),
         "testMergeSha": pr.merge_checks_sha,
-        "showInVerdict": blockers.iter().any(|blocker| matches!(blocker, Blocker::ActiveMerge | Blocker::Behind | Blocker::Rules | Blocker::Computing)),
+        "showInVerdict": running || blockers.iter().any(|blocker| matches!(blocker, Blocker::ActiveMerge | Blocker::Behind | Blocker::Rules | Blocker::Computing)),
         "verdictIcon": match blockers.first() {
             None => "merge",
             Some(Blocker::Conflicts) => "conflict",
             Some(Blocker::Draft | Blocker::Finished) => "pencil",
             Some(Blocker::Behind) => "downCircle",
             Some(Blocker::Computing) => "circle",
+            Some(Blocker::ChecksRunning | Blocker::RequiredChecksRunning) => "clock",
             Some(_) => "lock",
         },
-        "requiresBypass": requires_bypass(pr, &blockers),
+        "requiresBypass": bypass,
+        "checksRunning": running,
+        "canOverrideChecks": running && can_override_checks(pr, &blockers),
     })
 }
 
-pub(crate) fn check_merge(pr: &PullRequest, confirmed: &Value) -> Result<(), String> {
+pub(crate) fn check_merge(pr: &PullRequest, payload: &Value) -> Result<(), String> {
     let blockers = merge_action_blockers(pr);
+    let running = blockers.iter().any(|blocker| blocker.is_running_check());
+    let bypass = requires_bypass(pr, &blockers);
+    if !running && !payload["checksOverride"].is_null() {
+        return Err("The checks have changed. Open the merge confirmation again.".into());
+    }
     if let Some(&blocker) = blockers.first() {
         if blocker.is_final() || blocker == Blocker::Computing {
             return Err(blocker.reason(pr));
         }
-        if requires_bypass(pr, &blockers) {
-            let reasons = blockers
-                .iter()
-                .map(|blocker| blocker.reason(pr))
-                .collect::<Vec<_>>();
-            if *confirmed != json!(reasons) {
-                return Err(format!(
-                    "{} — confirm bypassing the rules before merging",
-                    blocker.reason(pr)
-                ));
-            }
+        let reasons = || json!(blockers.iter().map(|blocker| blocker.reason(pr)).collect::<Vec<_>>());
+        if running && (!can_override_checks(pr, &blockers) || payload["checksOverride"] != reasons()
+            || !bypass && !payload["bypassReasons"].is_null())
+        {
+            return Err(format!("{} — wait or confirm merging with unfinished checks", blocker.reason(pr)));
+        }
+        if bypass && payload["bypassReasons"] != reasons() {
+            return Err(format!(
+                "{} — confirm bypassing the rules before merging",
+                blocker.reason(pr)
+            ));
         }
     }
     Ok(())
@@ -526,7 +581,7 @@ fn explain_bucket(bucket: &str, pr: &PullRequest, bot_settling: bool) -> String 
         "mine" => "you opened it.",
         "drafts" => "it is still a draft.",
         "watching" if pr.conflicted => "its author has to resolve the conflicts first.",
-        "watching" if is_red(&pr.checks) && (pr.requested || pr.rerequested) => {
+        "watching" if is_red(check_rollup(pr)) && (pr.requested || pr.rerequested) => {
             "its author has to fix the build first."
         }
         "watching" if bot_settling => "a review bot is still going back and forth with its author.",
@@ -573,7 +628,8 @@ pub fn rank<'a>(
                         head_at > bot_at && now.saturating_sub(head_at) < 7200
                     }) || pr.unresolved_threads > 0 && now.saturating_sub(bot_at) < 7200
                 }));
-        let author_blocked = !mine && (is_red(&pr.checks) || pr.conflicted || bot_settling);
+        let red = is_red(check_rollup(pr));
+        let author_blocked = !mine && (red || pr.conflicted || bot_settling);
         let owed = obligation(pr);
         let bucket = if pr.followed && !owed {
             "following"
@@ -598,7 +654,8 @@ pub fn rank<'a>(
         let ready = mine && looks_ready;
         let awaiting_checks = mine
             && stack_position == 0
-            && blockers == [Blocker::ChecksRunning]
+            && !red
+            && matches!(blockers.as_slice(), [blocker] if blocker.is_running_check())
             && pr.mergeability != Some(Mergeability::Blocked);
         let activity_age = now
             .saturating_sub(pr.last_activity_at.unwrap_or(pr.updated))
@@ -663,9 +720,9 @@ pub fn rank<'a>(
         } else if awaiting_checks {
             (
                 0,
-                format!("Yours, approved — checks still running · {lines} lines"),
+                format!("Yours — checks still running · {lines} lines"),
                 activity_age,
-                "Rule 0: yours, approved and mergeable — only its checks are still running.".into(),
+                "Rule 0: yours and otherwise ready — waiting for checks before merging.".into(),
             )
         } else if mine && !pr.draft && pr.conflicted {
             (
@@ -674,7 +731,7 @@ pub fn rank<'a>(
                 activity_age,
                 "Rule 0: yours, and it has merge conflicts only you can resolve.".into(),
             )
-        } else if mine && !pr.draft && is_red(&pr.checks) {
+        } else if mine && !pr.draft && red {
             (
                 2,
                 format!("Yours, with failing checks · {lines} lines"),
@@ -684,7 +741,7 @@ pub fn rank<'a>(
         } else if author_blocked && urgency.is_none() && !pr.draft {
             let blocker = if pr.conflicted {
                 format!("conflicts for {} to resolve first", pr.author)
-            } else if is_red(&pr.checks) {
+            } else if red {
                 format!("failing checks for {} to fix first", pr.author)
             } else {
                 format!(
@@ -854,7 +911,7 @@ pub fn rank<'a>(
         }
         if awaiting_checks {
             explanation.push(
-                "Checks still running — at the bottom of Ready to merge until they finish.".into(),
+                "Checks still running — in Checks running until they finish.".into(),
             );
         } else if re_review_pending {
             explanation.push(
@@ -1142,7 +1199,7 @@ impl Query {
             "is" => match value {
                 "draft" => pr.draft,
                 "approved" => approved(pr),
-                "failing" => is_red(&pr.checks),
+                "failing" => is_red(check_rollup(pr)),
                 "blocked" => pr.requested || pr.rerequested,
                 "mine" => pr.mine,
                 "stale" => {
@@ -1276,14 +1333,14 @@ pub fn toggle_filter(query: &str, filter: &str) -> String {
 }
 
 pub fn sections<'a>(rows: impl Iterator<Item = &'a Rank<'a>>) -> Value {
-    let mut grouped = BTreeMap::<i8, Vec<Value>>::new();
+    let mut grouped = BTreeMap::<(i8, bool), Vec<Value>>::new();
     let mut seen = HashSet::new();
     let rows = rows.collect::<Vec<_>>();
     let section_for = |item: &Rank<'_>| {
         if item.urgency.is_some() {
-            -1
+            (-1, false)
         } else {
-            item.tier as i8
+            (item.tier as i8, item.awaiting_checks)
         }
     };
     let review_sections: HashMap<_, _> = rows
@@ -1307,9 +1364,11 @@ pub fn sections<'a>(rows: impl Iterator<Item = &'a Rank<'a>>) -> Value {
     }
     json!(grouped
         .into_iter()
-        .map(|(section, rows)| {
+        .map(|((section, awaiting_checks), rows)| {
             let (id, title) = if section < 0 {
                 ("urgent".to_owned(), "Urgent")
+            } else if awaiting_checks {
+                ("checksRunning".to_owned(), "Checks running")
             } else {
                 (section.to_string(), TIERS[section as usize])
             };
@@ -1687,7 +1746,7 @@ mod tests {
         let rows = rank(std::slice::from_ref(&pr), &Preferences::default(), &[], 100);
         assert_eq!((rows[0].tier, rows[0].ready), (0, false));
         let groups = sections(rows.iter());
-        assert_eq!(groups[0]["title"], "Ready to merge");
+        assert_eq!(groups[0]["title"], "Checks running");
         assert_eq!(groups[0]["rows"][0]["ready"], false);
         assert_ne!(groups[0]["rows"][0]["phonePrimary"], "merge");
     }
@@ -1783,13 +1842,14 @@ mod tests {
         assert_eq!(merge_status(&pr)["showInVerdict"], true);
         assert_eq!(merge_status(&pr)["verdictIcon"], "lock");
         assert!(check_merge(&pr, &Value::Null).is_err());
-        assert!(check_merge(&pr, &expected).is_ok());
+        let confirmed = json!({"bypassReasons": expected});
+        assert!(check_merge(&pr, &confirmed).is_ok());
         pr.unresolved_threads = 1;
-        assert!(check_merge(&pr, &expected).is_err());
+        assert!(check_merge(&pr, &confirmed).is_err());
         pr.viewer_can_bypass = Some(false);
         assert!(check_merge(&pr, &Value::Null).is_ok());
         pr.draft = true;
-        assert!(check_merge(&pr, &expected).is_err());
+        assert!(check_merge(&pr, &confirmed).is_err());
         pr.state = "merged".into();
         assert_eq!(merge_status(&pr)["reasons"], json!(["Already merged"]));
 
@@ -1835,6 +1895,63 @@ mod tests {
         pr.mergeability = Some(Mergeability::Computing);
         assert_eq!(merge_status(&pr)["requiresBypass"], false);
         assert!(check_merge(&pr, &Value::Null).is_err());
+    }
+
+    #[test]
+    fn optional_wait_and_rule_bypass_require_distinct_confirmations() {
+        let mut pr = PullRequest {
+            state: "open".into(),
+            mine: true,
+            mergeable: true,
+            mergeability: Some(Mergeability::Clear),
+            approvals_required: Some(false),
+            viewer_can_bypass: Some(false),
+            checks: "failure".into(), // cached aggregate from before rollup normalization
+            check_runs: vec![json!({"state":"waiting"}), json!({"state":"success"})],
+            check_count: Some(2),
+            ..PullRequest::default()
+        };
+        let finished = PullRequest { id: "done".into(), checks: "success".into(), check_runs: vec![], ..pr.clone() };
+        let pulls = [pr.clone(), finished];
+        let groups = sections(rank(&pulls, &Preferences::default(), &[], 100).iter());
+        assert_eq!(groups[0]["title"], "Ready to merge");
+        assert_eq!(groups[1]["title"], "Checks running");
+        let row = &groups[1]["rows"][0];
+        assert_eq!(row["checks"], "pending");
+        assert_eq!(row["inTransit"]["kind"], "checks");
+        assert_eq!(row["looksReadyToMerge"], false);
+        assert_ne!(row["phonePrimary"], "merge");
+        assert_eq!(row["mergeStatus"]["canOverrideChecks"], true);
+        assert_eq!(row["mergeStatus"]["requiresBypass"], false);
+        assert!(!is_ready(&pr));
+        assert!(check_merge(&pr, &Value::Null).is_err());
+        let optional = json!({"checksOverride": ["Checks still running"]});
+        assert!(check_merge(&pr, &optional).is_ok());
+
+        pr.mergeability = Some(Mergeability::Blocked);
+        pr.required_checks = Some("queued".into());
+        let reasons = json!(["Required checks still running"]);
+        let with_bypass = json!({"checksOverride": reasons, "bypassReasons": reasons});
+        assert_eq!(merge_status(&pr)["canOverrideChecks"], false);
+        assert!(check_merge(&pr, &with_bypass).is_err());
+        pr.viewer_can_bypass = Some(true);
+        assert_eq!(merge_status(&pr)["canOverrideChecks"], true);
+        assert_eq!(merge_status(&pr)["requiresBypass"], true);
+        assert!(check_merge(&pr, &optional).is_err());
+        assert!(check_merge(&pr, &json!({"bypassReasons":reasons})).is_err());
+        assert!(check_merge(&pr, &json!({"checksOverride":reasons})).is_err());
+        assert!(check_merge(&pr, &with_bypass).is_ok());
+
+        pr.mergeability = Some(Mergeability::Computing);
+        assert_eq!(merge_status(&pr)["canOverrideChecks"], false);
+        assert!(check_merge(&pr, &with_bypass).is_err());
+        pr.mergeability = Some(Mergeability::Clear);
+        pr.required_checks = None;
+        pr.check_runs[0]["state"] = json!("success");
+        pr.checks = "success".into();
+        assert!(is_ready(&pr));
+        assert!(check_merge(&pr, &optional).is_err());
+        assert!(check_merge(&pr, &Value::Null).is_ok());
     }
 
     #[test]

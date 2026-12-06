@@ -537,8 +537,11 @@ pub fn pull_requests() -> Vec<PullRequest> {
                 mergeable: !fixture.conflict
                     && !fixture.draft
                     && !matches!(fixture.number, 203 | 206 | 207 | 210),
-                mergeability: matches!(fixture.number, 203 | 206 | 207 | 210)
-                    .then_some(crate::model::Mergeability::Blocked),
+                mergeability: match fixture.number {
+                    209 => Some(crate::model::Mergeability::Clear),
+                    203 | 206 | 207 | 210 => Some(crate::model::Mergeability::Blocked),
+                    _ => None,
+                },
                 viewer_can_bypass: Some(protected),
                 can_update: !fixture.following,
                 approvals_required: Some(protected),
@@ -1080,6 +1083,14 @@ pub(crate) fn checks(pr: &PullRequest) -> Vec<Value> {
             ("build", "success", "CI"),
             ("lint", "success", "CI"),
             (failing, "failure", "CI"),
+        ],
+        "pending" if pr.number == 209 => vec![
+            ("build", "success", "CI"),
+            ("lint", "success", "CI"),
+            ("types", "success", "CI"),
+            ("unit", "success", "CI"),
+            ("e2e", "in_progress", "CI"),
+            ("bundle-size", "queued", "CI"),
         ],
         "pending" => vec![("build", "success", ""), ("e2e", "pending", "CI")],
         _ => vec![
