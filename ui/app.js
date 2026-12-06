@@ -393,6 +393,7 @@ function avatar(url, name, login = name) {
 
 function tierTone(row) {
   if (row.draft && row.tier === 9) return "neutral";
+  if (row.inTransit?.kind === "checks") return "orange";
   if (row.tier === 0) return "good";
   if ([1, 2, 4, 5].includes(row.tier)) return "danger";
   if ([3, 6, 8].includes(row.tier) && row.bucket === "needsMyReview") return "blue";
@@ -416,8 +417,9 @@ function renderRows() {
     const activeElement = document.activeElement?.dataset.pr;
     setHTML("rows", banner + sections.map((section) => {
       const row = section.rows[0];
-      const tone = section.id === "urgent" ? "pink" : tierTone(row);
-      const special = section.id === "urgent" ? "flame" : section.rows.every((item) => item.draft && item.tier === 9) ? "pencil" : "";
+      const tone = section.id === "urgent" ? "pink" : section.id === "checksRunning" ? "orange" : tierTone(row);
+      const special = section.id === "urgent" ? "flame" : section.id === "checksRunning" ? "clock" :
+        section.rows.every((item) => item.draft && item.tier === 9) ? "pencil" : "";
       return `<section class="inbox-group" aria-label="${escape(section.title)}">
         <h2 class="group-title"><span class="tier-icon tone-${tone}">${special ? icon(special) : tierIcon(row.tier, tierIcons[row.tier])}</span>${escape(section.title)}</h2>
         ${section.rows.map(renderRow).join("")}
@@ -493,7 +495,7 @@ function rowCorner(row) {
   if ((watch && !ready) || review) {
     if (watch && row.checks === "success") result += cornerItem("done", "good", "Checks passed", "", "checkmark.circle.fill");
     if ((watch || review) && row.checks === "failure") result += cornerItem("cross", "danger", "Checks failed", "", "xmark.octagon.fill");
-    if (watch && row.checks === "pending") result += cornerItem("clock", "orange", "Checks running", "", "clock.fill");
+    if ((watch || review) && row.checks === "pending") result += cornerItem("clock", "orange", "Checks running", "", "clock.fill");
     if ((watch || review) && row.conflicted) result += cornerItem("conflict", "danger", "Merge conflict");
     if ((watch || review) && row.reviewDecision === "changes_requested") result += cornerItem("bubble", "orange", "Changes requested", "", "exclamationmark.bubble.fill");
     // Only standing human approvals count; a bot-only approval shows no seal.

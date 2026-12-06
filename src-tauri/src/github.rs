@@ -2117,6 +2117,7 @@ fn map_pull_request(
         base_ref: text(&node["baseRefName"]).to_owned(),
         head_ref: text(&node["headRefName"]).to_owned(),
         checks: checks.rollup.to_owned(),
+        checks_unfinished: checks.unfinished,
         check_runs: checks.runs,
         check_count: checks.count,
         review_decision: text(&node["reviewDecision"]).to_ascii_lowercase(),
@@ -2432,21 +2433,31 @@ pub struct Checks {
     pub runs: Vec<Value>,
     pub count: Option<u32>,
     pub rollup: &'static str,
+    pub unfinished: bool,
 }
 
 fn collect_checks(rollup: &Value, host: &str) -> Checks {
     let (runs, decoded) = check_rows(rollup, host);
-    let count = rollup["contexts"]["totalCount"]
+    let contexts = &rollup["contexts"];
+    let count = contexts["totalCount"]
         .as_u64()
         .and_then(|value| u32::try_from(value).ok())
-        .map(|total| total.saturating_sub((decoded - runs.len()) as u32));
+        .map(|total| total.saturating_sub((decoded - runs.len()) as u32))
+        .map(|total| if has_more_nodes(contexts, decoded) {
+            total.max(runs.len() as u32 + 1)
+        } else {
+            total
+        });
+    let aggregate = match text(&rollup["state"]) {
+        "SUCCESS" => "success",
+        "PENDING" | "EXPECTED" => "pending",
+        "FAILURE" | "ERROR" => "failure",
+        _ => "none",
+    };
     Checks {
-        rollup: match text(&rollup["state"]) {
-            "SUCCESS" => "success",
-            "PENDING" | "EXPECTED" => "pending",
-            "FAILURE" | "ERROR" => "failure",
-            _ => "none",
-        },
+        rollup: crate::triage::summarize_checks(aggregate, &runs, count == Some(runs.len() as u32)),
+        unfinished: crate::triage::is_pending(aggregate)
+            || runs.iter().any(|row| crate::triage::is_pending(text(&row["state"]))),
         count,
         runs,
         ..Checks::default()
@@ -2491,11 +2502,12 @@ fn check_rows(rollup: &Value, host: &str) -> (Vec<Value>, usize) {
         let status = match check["conclusion"]
             .as_str()
             .or_else(|| check["state"].as_str())
+            .or_else(|| check["status"].as_str())
         {
             Some("FAILURE" | "ERROR" | "STARTUP_FAILURE") => "failure".to_owned(),
             Some("EXPECTED") => "pending".to_owned(),
+            Some("COMPLETED") => "neutral".to_owned(),
             Some(state) => state.to_ascii_lowercase(),
-            None if check["status"] == "COMPLETED" => "neutral".to_owned(),
             None => "pending".to_owned(),
         };
         let producer = check["checkSuite"]["app"]["slug"].as_str().or_else(|| check["creator"]["login"].as_str());
@@ -2521,17 +2533,11 @@ fn required_check_problem(rollup: &Value, host: &str) -> Option<String> {
     if required().any(|row| matches!(text(&row["state"]),
         "failure" | "timed_out" | "action_required" | "cancelled" | "stale")) {
         Some("failure".into())
-    } else if required().any(|row| row["state"] == "pending") {
+    } else if required().any(|row| crate::triage::is_pending(text(&row["state"]))) {
         Some("pending".into())
     } else {
         None
     }
-}
-
-fn applicable_merge_rollup<'a>(pull: &'a Value, head: &'a Value) -> &'a Value {
-    pull["potentialMergeCommit"].get("statusCheckRollup")
-        .filter(|rollup| rollup.is_object())
-        .unwrap_or(&head["statusCheckRollup"])
 }
 
 fn selected_checks(response: &Value, pr: &PullRequest, host: &str) -> Result<Checks, String> {
@@ -2688,6 +2694,10 @@ pub async fn detail(account: &Account, token: &str, pr: &PullRequest) -> Result<
         "mergeable": detail["mergeable"] == "MERGEABLE", "reviewDecision": text(&detail["reviewDecision"]).to_ascii_lowercase(),
         "checks": checks.runs, "checkCount": checks.count, "mergeMethods": merge_methods, "securityAlerts": alerts, "errors": errors });
     if let Some(object) = response.as_object_mut() {
+        if checks.head_matches {
+            object.insert("checkRollup".into(), json!(checks.rollup));
+            object.insert("checksUnfinished".into(), json!(checks.unfinished));
+        }
         object.extend(conversation::initial_sections(detail, all_labels));
     }
     Ok(response)
@@ -2748,11 +2758,19 @@ impl GitHub<'_> {
         }
         let commit = &nodes(&item["commits"]).last().unwrap_or(&Value::Null)["commit"];
         verify_revision(&commit["oid"], &item["baseRefName"], pr)?;
-        let applicable = applicable_merge_rollup(item, commit);
+        let head_rollup = self.complete_merge_checks(pr, commit).await?;
+        let checks = collect_checks(&head_rollup, &account.host);
+        fresh.checks = checks.rollup.to_owned();
+        fresh.check_runs = checks.runs;
+        fresh.check_count = checks.count;
+        fresh.checks_unfinished = checks.unfinished;
+        let test_commit = &item["potentialMergeCommit"];
+        let test_rollup = self.complete_merge_checks(pr, test_commit).await?;
+        let on_test_commit = test_rollup.is_object();
+        let applicable = if on_test_commit { &test_rollup } else { &head_rollup };
         fresh.required_checks = required_check_problem(applicable, &account.host);
-        if item["potentialMergeCommit"]["statusCheckRollup"].is_object() {
-            fresh.merge_checks_sha = item["potentialMergeCommit"]["oid"].as_str().map(str::to_owned);
-        }
+        fresh.merge_checks_sha = test_commit["oid"].as_str().filter(|_| on_test_commit).map(str::to_owned);
+        fresh.merge_checks_running = on_test_commit && collect_checks(&test_rollup, &account.host).unfinished;
         let threads = &item["reviewThreads"];
         fresh.unresolved_threads = nodes(threads)
             .iter()
@@ -2787,6 +2805,43 @@ impl GitHub<'_> {
             fresh.unresolved_count_is_partial = false;
         }
         Ok((fresh, methods))
+    }
+
+    async fn complete_merge_checks(&self, pr: &PullRequest, commit: &Value) -> Result<Value, String> {
+        let mut rollup = commit["statusCheckRollup"].clone();
+        if rollup.is_null() {
+            return Ok(rollup);
+        }
+        let (owner, name) = repository(pr)?;
+        let contexts = &mut rollup["contexts"];
+        let incomplete = "GitHub did not return all checks for this revision. Retry or review the pull request on GitHub.";
+        let total = contexts["totalCount"].as_u64().ok_or(incomplete)?;
+        let mut rows = nodes(contexts).to_vec();
+        let mut page_info = contexts["pageInfo"].clone();
+        let mut cursors = HashSet::new();
+        while page_info["hasNextPage"] == true {
+            let after = page_info["endCursor"].as_str()
+                .filter(|cursor| cursors.len() < 10 && cursors.insert((*cursor).to_owned()))
+                .ok_or(incomplete)?;
+            let data = self.graphql(query!("mergeChecksPage"), json!({
+                "owner": owner, "name": name, "oid": required(commit, "oid")?, "id": pr.node_id, "after": after
+            })).await?;
+            let page = &data["repository"]["object"]["statusCheckRollup"]["contexts"];
+            if page["totalCount"].as_u64() != Some(total) {
+                return Err(incomplete.into());
+            }
+            rows.extend_from_slice(nodes(page));
+            page_info = page["pageInfo"].clone();
+        }
+        let ids: HashSet<_> = rows.iter()
+            .filter_map(|row| row["id"].as_str().filter(|_| row["name"].is_string() || row["context"].is_string()))
+            .collect();
+        if ids.len() as u64 != total || rows.len() as u64 != total {
+            return Err(incomplete.into());
+        }
+        contexts["nodes"] = json!(rows);
+        contexts["pageInfo"] = page_info;
+        Ok(rollup)
     }
 }
 
@@ -4948,14 +5003,30 @@ mod tests {
     }
 
     #[test]
-    fn test_merge_status_takes_precedence_over_head_ci() {
-        let rollup = |state, required| json!({"contexts":{"totalCount":1,"nodes":[
-            {"id":"check","context":"lint","state":state,"isRequired":required}
+    fn check_rollup_preserves_actual_and_potential_failures() {
+        let mut rollup = json!({"state":"FAILURE","contexts":{"totalCount":6,"nodes":[
+            {"name":"unit","status":"IN_PROGRESS","isRequired":true},
+            {"name":"e2e","status":"REQUESTED","isRequired":false},
+            {"name":"build","status":"COMPLETED","conclusion":"SUCCESS","isRequired":false},
+            {"name":"types","conclusion":"SUCCESS","isRequired":false},
+            {"name":"lint","conclusion":"SUCCESS","isRequired":false},
+            {"context":"external","state":"SUCCESS","isRequired":false}
         ]}});
-        let head = json!({"oid":"head","statusCheckRollup":rollup("SUCCESS", true)});
-        let node = json!({"potentialMergeCommit":{"oid":"test-merge","statusCheckRollup":rollup("FAILURE", true)}});
-        assert_eq!(required_check_problem(applicable_merge_rollup(&node, &head), "github.com").as_deref(), Some("failure"));
-        assert_eq!(required_check_problem(&rollup("FAILURE", false), "github.com"), None);
+        let checks = collect_checks(&rollup, "github.com");
+        assert_eq!(checks.rollup, "pending");
+        assert_eq!(checks.runs[0]["state"], "in_progress");
+        assert_eq!(checks.runs[1]["state"], "requested");
+        assert!(checks.unfinished);
+        assert_eq!(required_check_problem(&rollup, "github.com").as_deref(), Some("pending"));
+
+        rollup["contexts"]["totalCount"] = json!(7);
+        assert_eq!(collect_checks(&rollup, "github.com").rollup, "failure");
+        rollup["contexts"]["totalCount"] = json!(6);
+        rollup["contexts"]["nodes"][2]["conclusion"] = json!("TIMED_OUT");
+        rollup["state"] = json!("PENDING");
+        let checks = collect_checks(&rollup, "github.com");
+        assert_eq!(checks.rollup, "failure");
+        assert!(checks.unfinished);
     }
 
     #[test]

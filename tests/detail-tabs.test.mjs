@@ -866,6 +866,68 @@ test("iPhone uses the ranked action for watched and requested PRs", async () => 
 });
 
 for (const platform of ["desktop", "mobile"]) {
+  test(platform + " waits for unfinished checks and confirms an override only from More actions", async (t) => {
+    const passed = ["build", "lint", "types", "unit"].map(name => ({name, state:"success"}));
+    const checks = [...passed, {name:"e2e", state:"in_progress"}, {name:"bundle size", state:"queued"}];
+    const clear = {reasons: []};
+    const waiting = {reasons:["Checks still running"], checksRunning:true, canOverrideChecks:true, showInVerdict:true};
+    const pr = {id:"pr", state:"open", updatedSha:"head", baseRef:"main", checks:"success",
+      phonePrimary:"merge", tier:0, mergeStatus:clear};
+    const writes = [];
+    let preview = waiting;
+    const open = detailScreen(platform, "conversation", false, async (action, payload) => {
+      if (action === "settings") return {preferences:{confirmBeforeMerge:false}};
+      if (action === "mergePreview") return {mergeStatus:preview};
+      if (action === "write") writes.push(payload);
+      return action === "detail" ? {pr, checks:passed, mergeMethods:["squash"]} : null;
+    });
+    await open("pr");
+    const newlyPending = await open.click("mergeForm");
+    assert.doesNotMatch(newlyPending, /merge-confirmation-title|merge-prominent|>Ready to merge</);
+    assert.deepEqual(writes, []);
+
+    const update = {id:"pr", revision:1, headSha:"head", baseRef:"main", state:"open", rollup:"pending", checks};
+    open.applyChecks(update, {...pr, mergeStatus:waiting});
+    const pending = open.html();
+    assert.match(pending, platform === "mobile" ? /class="ui-icon merge-verdict-wait"/ : /class="merge-reason"><svg/);
+    assert.match(pending, /aria-label="More actions"[\s\S]*data-detail="mergeWithUnfinishedChecks"/);
+    assert.doesNotMatch(pending, /Why it failed|See the failing build|merge-prominent|>Ready to merge</);
+    if (platform === "mobile") assert.match(pending, /2 running, 4 passed/);
+    else assert.match(pending, /data-detail="mergeForm"[^>]*disabled/);
+
+    const confirmation = await open.click("mergeWithUnfinishedChecks");
+    assert.match(confirmation, /Merge with unfinished checks\?/);
+    assert.match(confirmation, /GitHub’s merge rules still apply/);
+    assert.deepEqual(writes, []);
+    const nativeFormData = globalThis.FormData;
+    t.after(() => { globalThis.FormData = nativeFormData; });
+    globalThis.FormData = class { constructor() { return new Map(); } };
+    const form = {dataset:{write:"merge"}};
+    const submit = () => open.dispatch("submit", {preventDefault() {}, target:{closest:() => form}, submitter:{}});
+    await submit();
+    assert.equal(writes.length, 1);
+    assert.deepEqual(writes[0].checksOverride, waiting.reasons);
+    assert.equal(writes[0].bypassReasons, undefined);
+
+    await open.click("mergeWithUnfinishedChecks");
+    const denied = {...waiting, reasons:["Required checks still running"], canOverrideChecks:false};
+    open.applyChecks({...update, revision:2, rollup:"failure",
+      checks:[...checks, {name:"integration", state:"failure"}]}, {...pr, mergeStatus:denied});
+    const failure = open.html();
+    if (platform === "mobile") assert.match(failure, /Why it failed/);
+    else assert.match(failure, /Checks failing/);
+    assert.doesNotMatch(failure, /merge-confirmation-title|data-detail="mergeWithUnfinishedChecks"|merge-prominent/);
+    await submit();
+    assert.equal(writes.length, 1);
+
+    preview = clear;
+    open.applyChecks({...update, revision:3, rollup:"success", checks:passed}, {...pr, mergeStatus:clear});
+    assert.match(open.html(), />Ready to merge</);
+    await open.click("mergeForm");
+    assert.equal(writes.length, 2);
+    assert.equal(writes[1].checksOverride, undefined);
+  });
+
   test(platform + " requires explicit confirmation of the listed bypass rules with confirmation off", async () => {
     const writes = [];
     const detail = {

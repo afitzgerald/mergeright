@@ -23,7 +23,7 @@ fragment MergeChecks on Commit {
     state
     contexts(first: 100) {
       totalCount
-      pageInfo { hasNextPage }
+      pageInfo { hasNextPage endCursor }
       nodes {
         __typename
         ... on CheckRun { id name conclusion status isRequired(pullRequestId: $id) }

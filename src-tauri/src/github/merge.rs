@@ -570,12 +570,13 @@ async fn prepare<'a>(
     {
         return Err("The merge target changed. Open the merge confirmation again.".into());
     }
-    crate::triage::check_merge(&fresh, &payload["bypassReasons"])?;
+    crate::triage::check_merge(&fresh, payload)?;
     let status = crate::triage::merge_status(&fresh);
     let reasons = &status["reasons"];
     if let Some(reason) = reasons[0].as_str() {
         if *reasons != crate::triage::merge_status(pr)["reasons"]
             && *reasons != payload["bypassReasons"]
+            && *reasons != payload["checksOverride"]
         {
             return Err(format!(
                 "{reason} — merge requirements changed. Reload the pull request before merging."
@@ -1008,6 +1009,88 @@ mod tests {
                 None => assert!(requests.iter().all(|(line, _)| !line.starts_with("PUT "))),
             }
         }
+    }
+
+    #[tokio::test]
+    #[ignore = "binds a local HTTP fixture server"]
+    async fn unfinished_checks_http_replay() {
+        let mut pending = preflight_data();
+        pending["repository"]["pullRequest"]["commits"]["nodes"][0]["commit"]["statusCheckRollup"] =
+            json!({"state":"SUCCESS","contexts":{"totalCount":2,"pageInfo":{"hasNextPage":true,"endCursor":"first"},
+                "nodes":[{"id":"unit","name":"unit","conclusion":"SUCCESS","isRequired":false}]}});
+        let next = json!({"repository":{"object":{"statusCheckRollup":{"contexts":{
+            "totalCount":2,"pageInfo":{"hasNextPage":false},
+            "nodes":[{"id":"slow","name":"slow","status":"QUEUED","isRequired":false}]
+        }}}}});
+
+        // The cached inbox sees green. The running check only appears on the second fresh page.
+        for override_wait in [false, true] {
+            let mut replies = vec![
+                (PREFLIGHT, gql(pending.clone())),
+                ("MergeChecksPage", gql(next.clone())),
+                (FIELDS, schema()),
+                (SCOPE, scope(false)),
+            ];
+            let mut payload = json!({"method":"squash"});
+            if override_wait {
+                payload["checksOverride"] = json!(["Checks still running"]);
+                replies.push(("PUT ", (200, "", json!({"status":"merged"}).to_string())));
+            }
+            let (github, server) = replay_routed(replies);
+            let pr = PullRequest { viewer_can_bypass: Some(false), checks: "success".into(), ..fixture() };
+            let result = prepare(github, &account(), &pr, &payload).await;
+            if override_wait {
+                assert_eq!(result.unwrap().submit().await, MergeOutcome::Merged);
+            } else {
+                assert!(result.err().unwrap().contains("Checks still running"));
+            }
+            let requests = server.join().unwrap();
+            let writes: Vec<_> = requests.iter().filter(|(line, _)| line.starts_with("PUT ")).collect();
+            assert_eq!(writes.len(), usize::from(override_wait));
+            if let Some((_, body)) = writes.first() {
+                assert!(body["bypass_rules"].is_null());
+            }
+        }
+
+        // The test merge revision is authoritative for required checks, even with a green head.
+        let mut test_merge = preflight_data();
+        test_merge["repository"]["pullRequest"]["mergeStateStatus"] = json!("BLOCKED");
+        test_merge["repository"]["pullRequest"]["potentialMergeCommit"] = json!({
+            "oid":"test-merge","statusCheckRollup":{"state":"PENDING","contexts":{"totalCount":1,
+                "nodes":[{"id":"required","name":"required","status":"WAITING","isRequired":true}]}}
+        });
+        let reasons = json!(["Required checks still running"]);
+        for permission in ["never", "pull_requests_only"] {
+            let mut replies = vec![
+                (PREFLIGHT, gql(test_merge.clone())),
+                ("rules/branches", (200, "", json!([{"type":"required_status_checks","ruleset_id":7}]).to_string())),
+                ("rulesets/7", (200, "", json!({"current_user_can_bypass":permission}).to_string())),
+                (FIELDS, schema()),
+                (SCOPE, scope(false)),
+            ];
+            if permission != "never" {
+                replies.push(("PUT ", (200, "", json!({"status":"merged"}).to_string())));
+            }
+            let (github, server) = replay_routed(replies);
+            let confirmed = json!({"method":"squash","checksOverride":reasons,"bypassReasons":reasons});
+            let result = prepare(github, &account(), &fixture(), &confirmed).await;
+            if permission == "never" {
+                assert!(result.err().unwrap().contains("Required checks still running"));
+            } else {
+                assert_eq!(result.unwrap().submit().await, MergeOutcome::Merged);
+            }
+            let requests = server.join().unwrap();
+            let write = requests.iter().find(|(line, _)| line.starts_with("PUT "));
+            assert_eq!(write.map(|(_, body)| &body["bypass_rules"]),
+                (permission != "never").then_some(&Value::Bool(true)));
+        }
+
+        // A stale pending inbox does not block a normal merge once preflight sees completion.
+        let (github, server) = replay_routed(vec![(PREFLIGHT, preflight()), (FIELDS, schema()), (SCOPE, scope(false))]);
+        let pr = PullRequest { checks: "pending".into(), ..fixture() };
+        assert!(matches!(prepare(github, &account(), &pr, &json!({"method":"squash"})).await,
+            Ok(PreparedMerge::Submit { .. })));
+        server.join().unwrap();
     }
 
     #[tokio::test]

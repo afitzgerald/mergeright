@@ -1,0 +1,19 @@
+query MergeChecksPage($owner: String!, $name: String!, $oid: GitObjectID!, $id: ID!, $after: String!) {
+  rateLimit { limit remaining resetAt cost }
+  repository(owner: $owner, name: $name) {
+    object(oid: $oid) {
+      ... on Commit {
+        statusCheckRollup {
+          contexts(first: 100, after: $after) {
+            totalCount
+            pageInfo { hasNextPage endCursor }
+            nodes {
+              ... on CheckRun { id name conclusion status isRequired(pullRequestId: $id) }
+              ... on StatusContext { id context state isRequired(pullRequestId: $id) }
+            }
+          }
+        }
+      }
+    }
+  }
+}

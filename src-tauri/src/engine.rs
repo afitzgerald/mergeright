@@ -490,10 +490,16 @@ impl Engine {
             return None;
         }
         let id = state.selected.as_deref()?;
+        let detail_checks_running = |pr: &PullRequest| {
+            state.details.get(id).filter(|slot| slot.revision.same_file_revision(pr))
+                .and_then(|slot| slot.data.as_ref())
+                .is_some_and(|detail| detail["checksUnfinished"] == true
+                    && detail["checkRevision"].as_u64() == Some(state.check_revision(id)))
+        };
         let pr = state.stored.pull_requests.iter().find(|pr| {
             pr.id == id
                 && pr.state == "open"
-                && pr.checks == "pending"
+                && (triage::checks_running(pr) || detail_checks_running(pr))
                 && !pr.updated_sha.is_empty()
                 && !pr.node_id.is_empty()
         })?;
@@ -574,11 +580,14 @@ impl Engine {
                 updated.check_runs = checks.runs;
                 updated.check_count = checks.count;
                 updated.checks = checks.rollup.into();
+                updated.checks_unfinished = checks.unfinished;
             }
             if updated.same_checks(target) {
                 return None;
             }
-            let refresh = updated.checks != "pending" || updated.state != "open";
+            let refresh = !triage::checks_running(&updated)
+                || triage::is_red(&updated.checks) && !triage::is_red(triage::check_rollup(target))
+                || updated.state != "open";
             *target = updated;
             refresh
         };
@@ -1462,7 +1471,7 @@ impl Engine {
                 let revision = state.check_revision(&pr.id);
                 (revision > 0).then(|| json!({
                     "id":pr.id,"headSha":pr.updated_sha,"baseRef":pr.base_ref,"checks":pr.check_runs,
-                    "rollup":pr.checks,"state":pr.state,"count":pr.check_count,"revision":revision,
+                    "rollup":triage::check_rollup(pr),"state":pr.state,"count":pr.check_count,"revision":revision,
                 }))
             });
         let mut result = json!({
@@ -2101,11 +2110,15 @@ impl Engine {
         let mut displayed = pr;
         if let Some(rollup) = detail["checkRollup"].as_str() {
             displayed.checks = rollup.to_owned();
+            displayed.check_runs = detail["checks"].as_array().cloned().unwrap_or_default();
+            displayed.check_count = detail["checkCount"].as_u64().and_then(|count| count.try_into().ok());
+            displayed.checks_unfinished = detail["checksUnfinished"] == true;
             if let Some(state) = detail["state"].as_str() {
                 displayed.state = state.to_owned();
             }
         }
         let mut summary = serde_json::to_value(&displayed).map_err(|error| error.to_string())?;
+        summary["checks"] = json!(triage::check_rollup(&displayed));
         summary["mergeStatus"] = triage::merge_status(&displayed);
         let fields = detail
             .as_object_mut()
@@ -3050,7 +3063,7 @@ impl Engine {
                 return Ok(json!(outcome));
             }
             if self.0.demo {
-                triage::check_merge(&current, &payload["bypassReasons"])?;
+                triage::check_merge(&current, &payload)?;
             }
             current
         } else if matches!(kind, "review" | "inlineComment" | "conversationPage" | "checkDiagnostics"
@@ -3626,7 +3639,8 @@ fn accepts_files(files: &[Value], pr: &PullRequest) -> bool {
 fn apply_check_snapshot(detail: &mut Value, pr: &PullRequest, revision: u64) {
     detail["checks"] = json!(pr.check_runs);
     detail["checkCount"] = json!(pr.check_count);
-    detail["checkRollup"] = json!(pr.checks);
+    detail["checkRollup"] = json!(triage::check_rollup(pr));
+    detail["checksUnfinished"] = json!(pr.checks_unfinished);
     detail["checkRevision"] = json!(revision);
     detail["state"] = json!(pr.state);
     if let Some(errors) = detail.get_mut("errors").and_then(Value::as_object_mut) {
@@ -3831,7 +3845,7 @@ fn tray_snapshot(rows: &[triage::Rank<'_>], state: &State) -> Value {
     let tray_row = |row: &triage::Rank<'_>| {
         let review = row.bucket == "needsMyReview";
         let attention = [
-            (review && row.tier != 2 && triage::is_red(&row.pr.checks)).then_some("failure"),
+            (review && row.tier != 2 && triage::is_red(triage::check_rollup(row.pr))).then_some("failure"),
             (review && row.tier != 1 && row.pr.conflicted).then_some("conflict"),
             (review && row.tier != 4 && row.pr.review_decision == "changes_requested")
                 .then_some("changes"),
@@ -3851,7 +3865,7 @@ fn tray_snapshot(rows: &[triage::Rank<'_>], state: &State) -> Value {
         row.bucket == "needsMyReview" && !held.contains(row.pr.id.as_str())
     };
     let mine =
-        |row: &&triage::Rank<'_>| row.bucket == "mine" && (row.ready || row.pr.checks == "failure");
+        |row: &&triage::Rank<'_>| row.bucket == "mine" && (row.ready || triage::check_rollup(row.pr) == "failure");
     let needs_review_total = rows.iter().filter(needs_review).count();
     let mine_total = rows.iter().filter(mine).count();
     let needs_review: Vec<_> = rows
@@ -3921,7 +3935,7 @@ fn mark_unknown_mergeability(previous: &mut HashSet<String>, prs: &[PullRequest]
                 && !pr.conflicted
                 && !pr.mergeable
                 && pr.mergeability.is_none()
-                && !triage::is_red(&pr.checks)
+                && !triage::is_red(triage::check_rollup(pr))
                 && !matches!(
                     pr.review_decision.as_str(),
                     "review_required" | "changes_requested"
@@ -4068,7 +4082,7 @@ fn notification_events(
     became_ready: bool,
 ) -> Vec<(&'static str, String, String)> {
     let mut events = Vec::new();
-    let blocked = |item: &PullRequest| item.conflicted || triage::is_red(&item.checks);
+    let blocked = |item: &PullRequest| item.conflicted || triage::is_red(triage::check_rollup(item));
     let requests = |item: &PullRequest| {
         let mut result: HashSet<_> = item
             .requested_logins
@@ -4117,7 +4131,7 @@ fn notification_events(
                 format!("{added} new {noun}"),
             ));
         }
-        if prefs.notify_on_ci_failure && triage::is_red(&pr.checks) && !triage::is_red(&old.checks)
+        if prefs.notify_on_ci_failure && triage::is_red(triage::check_rollup(pr)) && !triage::is_red(triage::check_rollup(old))
         {
             let failing: Vec<_> = pr
                 .check_runs
@@ -5203,7 +5217,35 @@ mod tests {
             runs: vec![json!({"id":"lint","name":"Lint","state":"success"})],
             count: Some(1),
             rollup: "success",
+            unfinished: false,
         }
+    }
+
+    #[tokio::test]
+    async fn selected_checks_start_watching_when_detail_sees_a_rerun_before_the_inbox() {
+        let fixture = OfflineFixture::new();
+        let engine = &fixture.engine;
+        engine.0.state.lock().await.stored.pull_requests[0].checks = "success".into();
+        invoke(engine, "select", fixture.payload()).await;
+        assert!(engine.begin_check_request().await.is_none());
+
+        let running = json!([{"id":"lint","name":"Lint","state":"queued"}]);
+        fixture.fetch(json!({
+            "checkRollup":"pending","checksUnfinished":true,"checks":running,"checkCount":1
+        }), sample_files()).await;
+        let request = engine.begin_check_request().await.unwrap();
+        engine.finish_check_request(request, Ok(github::Checks {
+            runs: running.as_array().unwrap().clone(),
+            rollup: "pending",
+            unfinished: true,
+            ..completed_checks()
+        })).await.unwrap();
+        let snapshot = invoke(engine, "snapshot", json!({})).await;
+        assert_eq!(snapshot["selectedChecks"]["rollup"], "pending");
+
+        let request = engine.begin_check_request().await.unwrap();
+        engine.finish_check_request(request, Ok(completed_checks())).await.unwrap();
+        assert!(engine.begin_check_request().await.is_none());
     }
 
     #[tokio::test]
