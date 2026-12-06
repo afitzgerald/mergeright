@@ -979,7 +979,7 @@ for (const platform of ["desktop", "mobile"]) {
     assert.doesNotMatch(blocked, /data-write="merge"/);
     if (platform === "desktop") assert.match(blocked, /data-detail="mergeForm"[^>]*disabled/);
     else assert.doesNotMatch(blocked, /data-detail="mergeForm"/);
-    assert.deepEqual(calls, ["settings", "mergePreview"]);
+    assert.deepEqual(calls, ["mergeLaterOptions", "settings", "mergePreview"]);
   });
 }
 

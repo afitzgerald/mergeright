@@ -1,0 +1,25 @@
+query QueueExit($id: ID!) {
+  node(id: $id) {
+    ... on PullRequest {
+      state
+      headRefOid
+      baseRefName
+      isInMergeQueue
+      timelineItems(last: 3, itemTypes: [ADDED_TO_MERGE_QUEUE_EVENT, REMOVED_FROM_MERGE_QUEUE_EVENT]) {
+        nodes {
+          __typename
+          ... on AddedToMergeQueueEvent {
+            createdAt
+            mergeQueue { id }
+          }
+          ... on RemovedFromMergeQueueEvent {
+            createdAt
+            beforeCommit { oid }
+            mergeQueue { id }
+            reason
+          }
+        }
+      }
+    }
+  }
+}

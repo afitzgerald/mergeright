@@ -3,11 +3,263 @@ use crate::model::{MergeOutcome, NativeStack};
 use crate::storage::MergeAttempt;
 use std::collections::BTreeMap;
 
+type SelectedRevision = (String, String, String, String);
+
+fn selected_revision(github: &GitHub<'_>, pr: &PullRequest) -> SelectedRevision {
+    (
+        github.scope.clone(),
+        format!("{}#{}", github.graphql, pr.node_id),
+        pr.updated_sha.clone(),
+        pr.base_ref.clone(),
+    )
+}
+
+#[derive(Clone)]
+struct ObservedQueueEntry {
+    enqueued_at: DateTime<chrono::FixedOffset>,
+    queue_id: String,
+}
+
+// A timeline removal has no entry ID. Only look for a reason after observing an entry
+// on this exact revision in the selected detail.
+static OBSERVED_QUEUE_ENTRIES: LazyLock<TtlCache<SelectedRevision, ObservedQueueEntry>> =
+    LazyLock::new(TtlCache::new);
+
+fn queue_timestamp(item: &Value, key: &str) -> Option<DateTime<chrono::FixedOffset>> {
+    DateTime::parse_from_rfc3339(item[key].as_str()?).ok()
+}
+
+fn queue_exit_reason<'a>(
+    item: &'a Value,
+    entry: &ObservedQueueEntry,
+    head: &str,
+) -> Option<&'a str> {
+    let events = item["timelineItems"]["nodes"].as_array()?;
+    let [earlier @ .., added, removed] = events.as_slice() else {
+        return None;
+    };
+    if added["__typename"] != "AddedToMergeQueueEvent"
+        || removed["__typename"] != "RemovedFromMergeQueueEvent"
+        || added["mergeQueue"]["id"] != entry.queue_id
+        || removed["mergeQueue"]["id"] != entry.queue_id
+        || removed["beforeCommit"]["oid"] != head
+        || queue_timestamp(added, "createdAt")? != entry.enqueued_at
+        || queue_timestamp(removed, "createdAt")? <= entry.enqueued_at
+        || earlier.iter().any(|event| {
+            queue_timestamp(event, "createdAt").is_none_or(|time| time >= entry.enqueued_at)
+        })
+    {
+        return None;
+    }
+    required(removed, "reason").ok()
+}
+
+pub(crate) async fn queue_detail(
+    account: &Account,
+    token: &str,
+    pr: &PullRequest,
+) -> Result<Value, String> {
+    read_queue_detail(&GitHub::for_account(account, token)?, pr).await
+}
+
+async fn read_queue_detail(github: &GitHub<'_>, pr: &PullRequest) -> Result<Value, String> {
+    let variables = json!({"id":pr.node_id});
+    let data = github
+        .graphql(query!("queueDetail"), variables.clone())
+        .await?;
+    let item = &data["node"];
+    verify_revision(&item["headRefOid"], &item["baseRefName"], pr)?;
+    let in_queue = item["isInMergeQueue"]
+        .as_bool()
+        .ok_or("Missing merge queue status")?;
+    let revision = selected_revision(github, pr);
+    let mut detail = json!({"inQueue":in_queue});
+    if in_queue {
+        let entry = &item["mergeQueueEntry"];
+        if entry["headCommit"]["oid"] != pr.updated_sha {
+            return Ok(detail);
+        }
+        if let (Some(enqueued_at), Ok(queue_id)) = (
+            queue_timestamp(entry, "enqueuedAt"),
+            required(&entry["mergeQueue"], "id"),
+        ) {
+            OBSERVED_QUEUE_ENTRIES.put(
+                revision,
+                ObservedQueueEntry {
+                    enqueued_at,
+                    queue_id: queue_id.to_owned(),
+                },
+                Duration::from_secs(86_400),
+            );
+        }
+        // A null entry or estimate just means GitHub has no detail to render yet.
+        if let Some(position) = entry["position"].as_u64() {
+            detail["position"] = json!(position);
+        }
+        if let Ok(state) = required(entry, "state") {
+            detail["state"] = json!(state);
+        }
+        if let Some(seconds) = entry["estimatedTimeToMerge"].as_u64() {
+            detail["estimatedTimeToMerge"] = json!(seconds);
+        }
+    } else if item["state"] == "OPEN" {
+        if let Some(observed) = OBSERVED_QUEUE_ENTRIES.fresh(&revision) {
+            if let Ok(data) = github.graphql(query!("queueExit"), variables).await {
+                let node = &data["node"];
+                verify_revision(&node["headRefOid"], &node["baseRefName"], pr)?;
+                if node["state"] == "OPEN" && node["isInMergeQueue"] == false {
+                    if let Some(reason) = queue_exit_reason(node, &observed, &pr.updated_sha) {
+                        detail["exitReason"] = json!(reason);
+                    }
+                }
+            }
+        }
+    }
+    Ok(detail)
+}
+
+// A 202 does not promise a new head yet. Keep the action disabled briefly on the
+// same revision while GitHub applies the update.
+static BRANCH_UPDATES: LazyLock<TtlCache<SelectedRevision, ()>> = LazyLock::new(TtlCache::new);
+
+pub(crate) async fn merge_later_options(
+    account: &Account,
+    token: &str,
+    pr: &PullRequest,
+) -> Result<Value, String> {
+    read_merge_later_options(&GitHub::for_account(account, token)?, pr).await
+}
+
+async fn read_merge_later_options(github: &GitHub<'_>, pr: &PullRequest) -> Result<Value, String> {
+    let data = github
+        .graphql(query!("mergeLaterOptions"), json!({"id":pr.node_id}))
+        .await?;
+    let item = &data["node"];
+    verify_revision(&item["headRefOid"], &item["baseRefName"], pr)?;
+    let enabled = item["state"] == "OPEN"
+        && item["isDraft"] == false
+        && item["isInMergeQueue"] == false
+        && !pr
+            .merge_request
+            .as_ref()
+            .is_some_and(|request| request.active());
+    let repo = &item["repository"];
+    let queue = item["isMergeQueueEnabled"]
+        .as_bool()
+        .ok_or("Missing merge queue setting")?;
+    let methods: Vec<_> = [
+        ("merge", "mergeCommitAllowed"),
+        ("squash", "squashMergeAllowed"),
+        ("rebase", "rebaseMergeAllowed"),
+    ]
+    .into_iter()
+    .filter_map(|(method, field)| (repo[field] == true && !queue).then_some(method))
+    .collect();
+    let updating = enabled
+        && BRANCH_UPDATES
+            .fresh(&selected_revision(github, pr))
+            .is_some();
+    let auto_merge_enabled = item["autoMergeRequest"].is_object();
+    Ok(json!({
+        "autoMerge": enabled && !updating
+            && repo["autoMergeAllowed"] == true && item["viewerCanEnableAutoMerge"] == true
+            && item.get("autoMergeRequest").is_some_and(Value::is_null)
+            && (queue || !methods.is_empty()),
+        "autoMergeEnabled": auto_merge_enabled,
+        "methods": methods,
+        "queue": queue,
+        "updateBranch": enabled && !updating && item["viewerCanUpdateBranch"] == true,
+        "updatingBranch": updating,
+    }))
+}
+
+pub(crate) async fn merge_later_action(
+    account: &Account,
+    token: &str,
+    pr: &PullRequest,
+    kind: &str,
+    payload: &Value,
+) -> Result<Value, String> {
+    apply_merge_later_action(&GitHub::for_account(account, token)?, pr, kind, payload).await
+}
+
+async fn apply_merge_later_action(
+    github: &GitHub<'_>,
+    pr: &PullRequest,
+    kind: &str,
+    payload: &Value,
+) -> Result<Value, String> {
+    let expected_field = match kind {
+        "updateBranch" => "expected_head_sha",
+        "autoMerge" => "expectedHeadOid",
+        _ => return Err("Unknown merge action".into()),
+    };
+    let head = payload.get(expected_field).map_or_else(
+        || required(payload, "head"),
+        |_| required(payload, expected_field),
+    )?;
+    if head != pr.updated_sha || payload.get("base").is_some_and(|base| base != &pr.base_ref) {
+        return Err(REVISION_CHANGED.into());
+    }
+    let options = read_merge_later_options(github, pr).await?;
+    if options[kind] != true {
+        return Err("GitHub no longer allows this action. Refresh the pull request.".into());
+    }
+    if kind == "updateBranch" {
+        let (owner, repo) = repository(pr)?;
+        let url = github.endpoint(&[
+            "repos",
+            owner,
+            repo,
+            "pulls",
+            &pr.number.to_string(),
+            "update-branch",
+        ])?;
+        let request = github
+            .request(Method::PUT, url)?
+            .json(&json!({"expected_head_sha":head}));
+        let reply = json_request(&github.scope, "github.update_branch", request, false)
+            .await
+            .map_err(|error| error.message)?;
+        if reply.status != StatusCode::ACCEPTED {
+            reply.checked(github.token).map_err(|error| error.message)?;
+            return Err("GitHub did not confirm that the branch update was accepted.".into());
+        }
+        BRANCH_UPDATES.put(selected_revision(github, pr), (), Duration::from_secs(60));
+        return Ok(json!({"accepted":true,"updatingBranch":true}));
+    }
+
+    let mut input = json!({"pullRequestId":pr.node_id,"expectedHeadOid":head,"includeStack":false});
+    if options["queue"] == false {
+        let method = required(payload, "method")?.to_ascii_lowercase();
+        if !options["methods"]
+            .as_array()
+            .is_some_and(|methods| methods.contains(&json!(method)))
+        {
+            return Err("GitHub no longer allows the selected merge method.".into());
+        }
+        input["mergeMethod"] = json!(method.to_ascii_uppercase());
+        for (from, to) in [("headline", "commitHeadline"), ("body", "commitBody")] {
+            if let Some(value) = payload[from].as_str().filter(|value| !value.is_empty()) {
+                input[to] = json!(value);
+            }
+        }
+    }
+    let data = github
+        .graphql(query!("enableSinglePullAutoMerge"), json!({"input":input}))
+        .await?;
+    if data["enablePullRequestAutoMerge"]["pullRequest"]["id"] != pr.node_id {
+        return Err(
+            "GitHub did not confirm that auto-merge was enabled. Refresh the pull request.".into(),
+        );
+    }
+    Ok(json!({"autoMergeEnabled":true}))
+}
+
 #[derive(Clone, Copy)]
 pub(super) struct PullFields {
     stacks: bool,
     queue: bool,
-    legacy_merge: bool,
 }
 
 impl PullFields {
@@ -38,7 +290,6 @@ impl GitHub<'_> {
             return Ok(PullFields {
                 stacks: true,
                 queue: true,
-                legacy_merge: false,
             });
         }
         // A host's schema changes only with a server upgrade.
@@ -52,25 +303,14 @@ impl GitHub<'_> {
                 "query": "query PullFields { __type(name: \"PullRequest\") { fields { name } } }"
             }));
         let reply = json_request(&self.scope, "github.pull_fields", request, true).await?;
-        // GHES through 3.23 documents only synchronous REST merge. Select the endpoint
-        // before submitting: a 404 from a write can also mean the PR is inaccessible.
-        let enterprise_version = reply.header("x-github-enterprise-version").and_then(|v| {
-            let mut parts = v.split('.');
-            Some((
-                parts.next()?.parse::<u32>().ok()?,
-                parts.next()?.parse::<u32>().ok()?,
-            ))
-        });
         let data = reply.checked(self.token)?["data"].take();
         let fields = data["__type"]["fields"]
             .as_array()
             .filter(|f| !f.is_empty())
             .ok_or_else(|| "GitHub did not return the pull request schema".to_string())?;
         let has = |name: &str| fields.iter().any(|f| f["name"] == name);
-        let stacks = has("stack") && has("stackEntry");
         let fields = PullFields {
-            legacy_merge: enterprise_version.map_or(!stacks, |version| version <= (3, 23)),
-            stacks,
+            stacks: has("stack") && has("stackEntry"),
             queue: has("isInMergeQueue") && has("isMergeQueueEnabled"),
         };
         PULL_FIELDS.put(key, fields, Duration::from_secs(3600));
@@ -92,7 +332,6 @@ pub(super) fn native_stack(item: &Value) -> Option<NativeStack> {
 
 struct MergeScope {
     preview: Value,
-    use_async: bool,
     enqueued: bool,
 }
 
@@ -140,7 +379,6 @@ impl GitHub<'_> {
         };
         Ok(MergeScope {
             preview: json!({"stack":stack,"queue":queue}),
-            use_async: !fields.legacy_merge || !stack.is_null(),
             enqueued,
         })
     }
@@ -272,7 +510,10 @@ impl GitHub<'_> {
             && !pr.conflicted
             && pr.mergeability != Some(Mergeability::Computing)
             && !pr.in_merge_queue
-            && !pr.merge_request.as_ref().is_some_and(|request| request.active());
+            && !pr
+                .merge_request
+                .as_ref()
+                .is_some_and(|request| request.active());
         if likely {
             let (preflight, scope) =
                 tokio::join!(self.merge_preflight(pr, account), self.merge_scope(pr));
@@ -283,20 +524,13 @@ impl GitHub<'_> {
     }
 }
 
-#[derive(Clone, Copy, PartialEq)]
-pub(crate) enum MergeApi {
-    Async,
-    LegacyDirect,
-    LegacyQueue,
-}
-
 pub(crate) enum PreparedMerge<'a> {
     Complete(MergeOutcome),
     Submit {
         request: RequestBuilder,
         token: &'a str,
         scope: String,
-        api: MergeApi,
+        body: Value,
     },
 }
 
@@ -316,6 +550,12 @@ async fn prepare<'a>(
     pr: &PullRequest,
     payload: &Value,
 ) -> Result<PreparedMerge<'a>, String> {
+    if BRANCH_UPDATES
+        .fresh(&selected_revision(&github, pr))
+        .is_some()
+    {
+        return Err("GitHub accepted the branch update. Refresh before merging.".into());
+    }
     let (preflight, early) = github.preflight_and_scope(pr, account).await;
     let (fresh, methods) = preflight?;
     if fresh.state == "merged" {
@@ -356,57 +596,76 @@ async fn prepare<'a>(
             }
         }
     }
-    if scope.use_async {
-        body["merge_action"] = json!(if queue { "merge_queue" } else { "default" });
-        if status["requiresBypass"] == true {
-            if scope.preview["stack"]["pulls"]
-                .as_array()
-                .is_some_and(|pulls| pulls.len() > 1)
-            {
-                return Err(
-                    "Resolve the stack's merge requirements before merging multiple pull requests."
-                        .into(),
-                );
-            }
-            body["bypass_rules"] = json!(true);
+    body["merge_action"] = json!(if queue { "merge_queue" } else { "default" });
+    if status["requiresBypass"] == true {
+        if scope.preview["stack"]["pulls"]
+            .as_array()
+            .is_some_and(|pulls| pulls.len() > 1)
+        {
+            return Err(
+                "Resolve the stack's merge requirements before merging multiple pull requests."
+                    .into(),
+            );
         }
+        body["bypass_rules"] = json!(true);
     }
-    let (request, api) = if queue && !scope.use_async {
-        let request = github.request(Method::POST, github.graphql.clone())?.json(&json!({
-            "query":query!("enqueuePullRequest"),"variables":{"id":pr.node_id,"head":pr.updated_sha}
-        }));
-        (request, MergeApi::LegacyQueue)
-    } else {
-        let (owner, repo) = repository(pr)?;
-        let endpoint = if scope.use_async {
-            "merge-async"
-        } else {
-            "merge"
-        };
-        let url = github.endpoint(&[
-            "repos",
-            owner,
-            repo,
-            "pulls",
-            &pr.number.to_string(),
-            endpoint,
-        ])?;
-        let request = github.request(Method::PUT, url)?.json(&body);
-        if scope.use_async {
-            (
-                request.header("X-GitHub-Api-Version", "2026-03-10"),
-                MergeApi::Async,
-            )
-        } else {
-            (request, MergeApi::LegacyDirect)
-        }
-    };
+    let (owner, repo) = repository(pr)?;
+    let url = github.endpoint(&[
+        "repos",
+        owner,
+        repo,
+        "pulls",
+        &pr.number.to_string(),
+        "merge-async",
+    ])?;
+    let request = github
+        .request(Method::PUT, url)?
+        .header("X-GitHub-Api-Version", "2026-03-10")
+        .json(&body);
     Ok(PreparedMerge::Submit {
         request,
         token: github.token,
         scope: github.scope,
-        api,
+        body,
     })
+}
+
+fn matches_merge_options(details: &Value, submitted: &Value) -> bool {
+    let expected_method = submitted["merge_method"].as_str().unwrap_or("default");
+    let expected_bypass = submitted["bypass_rules"].as_bool().unwrap_or(false);
+    // GitHub documents false as the default for an omitted bypass flag.
+    let bypass = match details.get("bypass_rules") {
+        None => Some(false),
+        Some(value) => value.as_bool(),
+    };
+    let matches_text = ["commit_title", "commit_message"].into_iter().all(|field| {
+        // Custom text must be echoed to be verifiable.
+        details[field] == submitted[field]
+    });
+    details["expected_head_sha"].as_str() == submitted["sha"].as_str()
+        && details["merge_method"].as_str() == Some(expected_method)
+        && details["merge_action"].as_str() == submitted["merge_action"].as_str()
+        && bypass == Some(expected_bypass)
+        && matches_text
+}
+
+fn existing_request_message(details: &Value) -> String {
+    let action = match (
+        details["merge_action"].as_str(),
+        details["merge_method"].as_str(),
+    ) {
+        (Some("merge_queue"), _) => "queue request",
+        (_, Some("squash")) => "squash merge request",
+        (_, Some("rebase")) => "rebase merge request",
+        (_, Some("merge")) => "merge-commit request",
+        _ => "merge request",
+    };
+    let revision = details["expected_head_sha"]
+        .as_str()
+        .filter(|sha| sha.len() == 40 && sha.bytes().all(|byte| byte.is_ascii_hexdigit()))
+        .map(|sha| format!(" for {}", &sha[..7]))
+        .unwrap_or_default();
+    format!("GitHub already has a pending {action}{revision}. Its options do not match or could not be verified. Monitoring it.")
 }
 
 fn outcome(body: &Value, token: &str) -> MergeOutcome {
@@ -429,14 +688,14 @@ fn outcome(body: &Value, token: &str) -> MergeOutcome {
 
 impl PreparedMerge<'_> {
     pub(crate) async fn submit(self) -> MergeOutcome {
-        let (request, token, scope, api) = match self {
+        let (request, token, scope, submitted) = match self {
             Self::Complete(result) => return result,
             Self::Submit {
                 request,
                 token,
                 scope,
-                api,
-            } => (request, token, scope, api),
+                body,
+            } => (request, token, scope, body),
         };
         let reply = match json_reply(&scope, "github.merge_submit", request, 1).await {
             Ok(reply) => reply,
@@ -448,34 +707,20 @@ impl PreparedMerge<'_> {
             Err(_) => return MergeOutcome::Unknown,
         };
         let body = reply.body.unwrap_or(Value::Null);
-        if api == MergeApi::LegacyQueue && reply.status.is_success() {
-            return if body["data"]["enqueuePullRequest"]["mergeQueueEntry"]["id"].is_string() {
-                MergeOutcome::Enqueued
-            } else {
-                // A partial GraphQL mutation response can arrive after the queue entry was created.
-                MergeOutcome::Unknown
-            };
-        }
-        if api == MergeApi::Async
-            && (reply.status.is_success() || reply.status == StatusCode::CONFLICT)
-        {
+        if reply.status.is_success() || reply.status == StatusCode::CONFLICT {
             let result = outcome(&body, token);
             return match (&result, reply.status) {
+                (MergeOutcome::Pending { uuid }, StatusCode::CONFLICT)
+                    if !matches_merge_options(&body["details"], &submitted) =>
+                {
+                    MergeOutcome::Existing {
+                        uuid: uuid.clone(),
+                        message: existing_request_message(&body["details"]),
+                    }
+                }
                 (MergeOutcome::Pending { .. }, StatusCode::ACCEPTED | StatusCode::CONFLICT)
                 | (MergeOutcome::Merged | MergeOutcome::Enqueued, StatusCode::OK) => result,
                 _ => MergeOutcome::Unknown,
-            };
-        }
-        if api == MergeApi::LegacyDirect && reply.status == StatusCode::OK {
-            return match body["merged"].as_bool() {
-                Some(true) => MergeOutcome::Merged,
-                Some(false) => MergeOutcome::Failed {
-                    message: body["message"]
-                        .as_str()
-                        .map(|_| provider_error(reply.status, &body, token))
-                        .unwrap_or_else(|| "GitHub declined the merge".into()),
-                },
-                None => MergeOutcome::Unknown,
             };
         }
         if reply.status.is_client_error() && reply.status != StatusCode::REQUEST_TIMEOUT {
@@ -507,7 +752,7 @@ async fn poll(
 ) -> Result<MergeOutcome, ProviderFailure> {
     let token = github.token;
     let mut still_pending = false;
-    if let MergeOutcome::Pending { uuid } = &attempt.outcome {
+    if let MergeOutcome::Pending { uuid } | MergeOutcome::Existing { uuid, .. } = &attempt.outcome {
         let (owner, repo) = attempt
             .repo
             .split_once('/')
@@ -559,6 +804,10 @@ async fn poll(
                 message: "Pull request left the merge queue".into(),
             }
         }
+        // The other request may target a different head than our confirmation.
+        "OPEN" if still_pending && matches!(attempt.outcome, MergeOutcome::Existing { .. }) => {
+            attempt.outcome.clone()
+        }
         "OPEN" if required(item, "headRefOid")? != attempt.head => MergeOutcome::Failed {
             message: "Pull request head changed".into(),
         },
@@ -604,7 +853,8 @@ mod tests {
     fn preflight_data() -> Value {
         json!({"repository":{"squashMergeAllowed":true,"pullRequest":{
             "state":"OPEN","isDraft":false,"headRefOid":"head","baseRefName":"feature",
-            "mergeable":"MERGEABLE","reviewDecision":"APPROVED","reviewThreads":{"nodes":[]},
+            "mergeable":"MERGEABLE","mergeStateStatus":"CLEAN","reviewDecision":"APPROVED",
+            "reviewThreads":{"totalCount":0,"nodes":[]},
             "commits":{"nodes":[{"commit":{"oid":"head"}}]}
         }}})
     }
@@ -681,7 +931,10 @@ mod tests {
         let mut conflicting = preflight_data();
         conflicting["repository"]["pullRequest"]["mergeable"] = json!("CONFLICTING");
         let (github, server) = replay_routed(vec![(PREFLIGHT, gql(conflicting))]);
-        let pr = PullRequest { conflicted: true, ..fixture() };
+        let pr = PullRequest {
+            conflicted: true,
+            ..fixture()
+        };
         let (preflight, scope) = github.preflight_and_scope(&pr, &account()).await;
         assert!(preflight.unwrap().0.conflicted);
         assert!(scope.is_none());
@@ -736,7 +989,10 @@ mod tests {
             if expected_bypass.is_some() {
                 assert_eq!(result.unwrap().submit().await, MergeOutcome::Merged);
             } else {
-                assert!(result.err().unwrap().contains("confirm bypassing the rules"));
+                assert!(result
+                    .err()
+                    .unwrap()
+                    .contains("confirm bypassing the rules"));
             }
             let requests = server.join().unwrap();
             let at = |line: &str| requests.iter().position(|(request, _)| request == line);
@@ -758,9 +1014,9 @@ mod tests {
     #[ignore = "binds a local HTTP fixture server"]
     async fn stack_queue_http_replay() {
         for code in [202, 409] {
-            let pending =
-                json!({"status":"pending","details":{"uuid":UUID,"expected_head_sha":"head"}})
-                    .to_string();
+            let pending = json!({"status":"pending","details":{
+                "uuid":UUID,"expected_head_sha":"head","merge_method":"default","merge_action":"merge_queue"
+            }}).to_string();
             let (github, server) = replay_routed(vec![
                 (FIELDS, schema()),
                 (SCOPE, scope(true)),
@@ -770,7 +1026,12 @@ mod tests {
                 (STACK, stack_page()),
                 ("", (code, "", pending.clone())),
                 ("", (200, "", pending)),
-                ("", gql(json!({"node":{"state":"OPEN","headRefOid":"head","isInMergeQueue":false}}))),
+                (
+                    "",
+                    gql(
+                        json!({"node":{"state":"OPEN","headRefOid":"head","isInMergeQueue":false}}),
+                    ),
+                ),
                 ("", (200, "", json!({"status":"enqueued"}).to_string())),
                 ("", gql(json!({"node":{"state":"MERGED"}}))),
             ]);
@@ -878,13 +1139,16 @@ mod tests {
             ("reviewDecision", json!("CHANGES_REQUESTED")),
         ] {
             let mut response: Value = serde_json::from_str(&preflight().2).unwrap();
-            response["data"]["repository"]["pullRequest"][field] = value;
+            let pull = &mut response["data"]["repository"]["pullRequest"];
+            pull[field] = value;
             // The scope is read alongside the preflight even when the preflight then fails.
-            let (github, server) = replay_routed(vec![
-                (PREFLIGHT, (200, "", response.to_string())),
-                (FIELDS, schema()),
-                (SCOPE, scope(false)),
-            ]);
+            let mut replies = vec![(FIELDS, schema()), (SCOPE, scope(false))];
+            if field == "reviewDecision" {
+                pull["mergeStateStatus"] = json!("BLOCKED");
+                replies.push(("rules/branches", (404, "", "{}".to_owned())));
+            }
+            replies.push((PREFLIGHT, (200, "", response.to_string())));
+            let (github, server) = replay_routed(replies);
             assert!(
                 prepare(github, &account(), &pr, &json!({"method":"squash"}))
                     .await
@@ -897,13 +1161,12 @@ mod tests {
                 .all(|(line, _)| !line.starts_with("PUT ")));
         }
 
-        let mut old_schema = gql(json!({"__type":{"fields":[{"name":"state"}]}}));
-        old_schema.1 = "X-GitHub-Enterprise-Version: 3.20.1\r\n";
+        let minimal_schema = gql(json!({"__type":{"fields":[{"name":"state"}]}}));
         let (github, server) = replay_routed(vec![
             (PREFLIGHT, preflight()),
-            (FIELDS, old_schema),
+            (FIELDS, minimal_schema),
             (SCOPE, scope(false)),
-            ("PUT ", (200, "", json!({"merged":true}).to_string())),
+            ("PUT ", (200, "", json!({"status":"merged"}).to_string())),
         ]);
         let merge = prepare(github, &account(), &pr, &json!({"method":"squash"}))
             .await
@@ -918,36 +1181,232 @@ mod tests {
         assert_eq!(
             *requests.last().unwrap(),
             (
-                "PUT /repos/example/widgets/pulls/17/merge HTTP/1.1".into(),
-                json!({"sha":"head","merge_method":"squash"})
+                "PUT /repos/example/widgets/pulls/17/merge-async HTTP/1.1".into(),
+                json!({"sha":"head","merge_method":"squash","merge_action":"default"})
             )
         );
     }
 
     #[tokio::test]
     #[ignore = "binds a local HTTP fixture server"]
-    async fn legacy_queue_http_replay() {
-        let mut fields = schema();
-        fields.1 = "X-GitHub-Enterprise-Version: 3.22.1\r\n";
-        let mut member: Value = serde_json::from_str(&scope(false).2).unwrap();
-        member["data"]["node"]["isMergeQueueEnabled"] = json!(true);
+    async fn conflict_monitors_the_other_request_even_when_its_head_differs() {
+        let pending = json!({"status":"pending","details":{
+            "uuid":UUID,"expected_head_sha":"other-head","merge_method":"rebase","merge_action":"default"
+        }});
         let (github, server) = replay_routed(vec![
             (PREFLIGHT, preflight()),
-            (FIELDS, fields),
-            (SCOPE, (200, "", member.to_string())),
-            ("enqueuePullRequest", gql(json!({"enqueuePullRequest":{"mergeQueueEntry":{"id":"entry"}}}))),
+            (FIELDS, schema()),
+            (SCOPE, scope(false)),
+            ("PUT ", (409, "", pending.to_string())),
+            ("GET ", (200, "", pending.to_string())),
+            (
+                "MergeState",
+                gql(
+                    json!({"node":{"state":"OPEN","headRefOid":"other-head","isInMergeQueue":false}}),
+                ),
+            ),
+            ("GET ", (200, "", json!({"status":"merged"}).to_string())),
         ]);
-        let merge = prepare(github, &account(), &fixture(), &json!({"queue":true}))
-            .await
-            .unwrap();
-        assert_eq!(merge.submit().await, MergeOutcome::Enqueued);
+        let merge = prepare(
+            github.clone(),
+            &account(),
+            &fixture(),
+            &json!({"method":"squash"}),
+        )
+        .await
+        .unwrap();
+        let result = merge.submit().await;
+        assert!(matches!(&result, MergeOutcome::Existing { uuid, .. } if uuid == UUID));
+        let attempt = attempt(result);
+        assert_eq!(poll(&github, &attempt).await.unwrap(), attempt.outcome);
+        assert_eq!(poll(&github, &attempt).await.unwrap(), MergeOutcome::Merged);
         let requests = server.join().unwrap();
-        let enqueue = requests.last().unwrap();
-        assert_eq!(enqueue.0, "POST /graphql HTTP/1.1");
-        assert!(text(&enqueue.1["query"]).contains("expectedHeadOid: $head"));
         assert_eq!(
-            enqueue.1["variables"],
-            json!({"id":"top","head":"head"})
+            requests
+                .iter()
+                .filter(|(line, _)| line.starts_with("PUT "))
+                .count(),
+            1
+        );
+        assert_eq!(
+            requests
+                .iter()
+                .filter(|(line, _)| line.contains(&format!("merge-async/{UUID}")))
+                .count(),
+            2
+        );
+    }
+
+    #[test]
+    fn a_conflict_requires_verifiable_options() {
+        let submitted = json!({"sha":"head","merge_method":"squash","merge_action":"default"});
+        let matching =
+            json!({"expected_head_sha":"head","merge_method":"squash","merge_action":"default"});
+        assert!(matches_merge_options(&matching, &submitted));
+        for (field, replacement) in [
+            ("expected_head_sha", json!("different")),
+            ("merge_method", json!("rebase")),
+            ("merge_action", Value::Null),
+            ("bypass_rules", json!(true)),
+            ("commit_title", json!("Someone else's title")),
+        ] {
+            let mut different = matching.clone();
+            different[field] = replacement;
+            assert!(!matches_merge_options(&different, &submitted), "{field}");
+        }
+        let mut custom = submitted;
+        custom["commit_message"] = json!("Custom body");
+        assert!(!matches_merge_options(&matching, &custom));
+    }
+
+    #[tokio::test]
+    #[ignore = "binds a local HTTP fixture server"]
+    async fn queue_detail_only_attributes_a_correlated_removal() {
+        let enqueued_at = "2026-12-06T12:00:00Z";
+        let mut queued = json!({"state":"OPEN","headRefOid":"head","baseRefName":"feature",
+            "isInMergeQueue":true,"mergeQueueEntry":{"position":2,"state":"AWAITING_CHECKS",
+                "estimatedTimeToMerge":120,"enqueuedAt":enqueued_at,
+                "headCommit":{"oid":"head"},"mergeQueue":{"id":"queue"}}});
+        let exited = json!({"state":"OPEN","headRefOid":"head","baseRefName":"feature","isInMergeQueue":false});
+        let mut matched = exited.clone();
+        matched["timelineItems"]["nodes"] = json!([
+            {"__typename":"AddedToMergeQueueEvent","createdAt":enqueued_at,"mergeQueue":{"id":"queue"}},
+            {"__typename":"RemovedFromMergeQueueEvent","createdAt":"2026-12-06T12:01:00Z",
+                "beforeCommit":{"oid":"head"},"mergeQueue":{"id":"queue"},"reason":"Merge group checks failed"}
+        ]);
+        let mut later_attempt = matched.clone();
+        // Re-queueing the same head cannot lend its removal to the previous attempt.
+        later_attempt["timelineItems"]["nodes"][0]["createdAt"] = json!("2026-12-06T12:00:30Z");
+        let visible = gql(json!({"node":queued}));
+        queued["mergeQueueEntry"]["estimatedTimeToMerge"] = Value::Null;
+        let (github, server) = replay(vec![
+            gql(json!({"node":exited})),
+            visible,
+            gql(json!({"node":queued})),
+            gql(json!({"node":exited})),
+            gql(json!({"node":later_attempt})),
+            gql(json!({"node":exited})),
+            gql(json!({"node":matched})),
+        ]);
+        let pr = fixture();
+        assert_eq!(
+            read_queue_detail(&github, &pr).await.unwrap(),
+            json!({"inQueue":false})
+        );
+        assert_eq!(
+            read_queue_detail(&github, &pr).await.unwrap(),
+            json!({"inQueue":true,"position":2,"state":"AWAITING_CHECKS","estimatedTimeToMerge":120})
+        );
+        assert_eq!(
+            read_queue_detail(&github, &pr).await.unwrap(),
+            json!({"inQueue":true,"position":2,"state":"AWAITING_CHECKS"})
+        );
+        assert_eq!(
+            read_queue_detail(&github, &pr).await.unwrap(),
+            json!({"inQueue":false})
+        );
+        assert_eq!(
+            read_queue_detail(&github, &pr).await.unwrap(),
+            json!({"inQueue":false,"exitReason":"Merge group checks failed"})
+        );
+        assert_eq!(server.join().unwrap().len(), 7);
+    }
+
+    fn options_node() -> Value {
+        json!({"state":"OPEN","isDraft":false,"headRefOid":"head","baseRefName":"feature",
+            "isInMergeQueue":false,"isMergeQueueEnabled":false,"viewerCanEnableAutoMerge":true,
+            "viewerCanUpdateBranch":true,"autoMergeRequest":null,
+            "repository":{"autoMergeAllowed":true,"squashMergeAllowed":true}})
+    }
+
+    #[tokio::test]
+    #[ignore = "binds a local HTTP fixture server"]
+    async fn update_branch_uses_expected_head_and_waits_for_a_refresh() {
+        let options = gql(json!({"node":options_node()}));
+        let mut new_head = options_node();
+        new_head["headRefOid"] = json!("new-head");
+        let (github, server) = replay(vec![
+            options.clone(),
+            (202, "", "{}".into()),
+            options,
+            gql(json!({"node":new_head})),
+        ]);
+        let pr = fixture();
+        let payload = json!({"head":"head","base":"feature"});
+        assert_eq!(
+            apply_merge_later_action(&github, &pr, "updateBranch", &payload)
+                .await
+                .unwrap(),
+            json!({"accepted":true,"updatingBranch":true})
+        );
+        let waiting = read_merge_later_options(&github, &pr).await.unwrap();
+        assert_eq!(waiting["updatingBranch"], true);
+        assert_eq!(waiting["updateBranch"], false);
+        assert_eq!(waiting["autoMerge"], false);
+        assert_eq!(
+            read_merge_later_options(&github, &pr).await.unwrap_err(),
+            REVISION_CHANGED
+        );
+        let requests = server.join().unwrap();
+        assert_eq!(
+            requests[1],
+            (
+                "PUT /repos/example/widgets/pulls/17/update-branch HTTP/1.1".into(),
+                json!({"expected_head_sha":"head"})
+            )
+        );
+    }
+
+    #[tokio::test]
+    #[ignore = "binds a local HTTP fixture server"]
+    async fn auto_merge_checks_fresh_capabilities_and_never_expands_the_stack() {
+        let mut denied = options_node();
+        denied["viewerCanEnableAutoMerge"] = json!(false);
+        let mut queue = options_node();
+        queue["isMergeQueueEnabled"] = json!(true);
+        let options = gql(json!({"node":options_node()}));
+        let enabled = gql(json!({"enablePullRequestAutoMerge":{"pullRequest":{"id":"top"}}}));
+        let (github, server) = replay(vec![
+            gql(json!({"node":denied})),
+            options.clone(),
+            options,
+            enabled.clone(),
+            gql(json!({"node":queue})),
+            enabled,
+        ]);
+        let pr = fixture();
+        for payload in [
+            json!({"head":"stale","method":"squash"}),
+            json!({"head":"head","method":"squash"}), // fresh permission denied
+            json!({"head":"head","method":"rebase"}), // repository only allows squash
+        ] {
+            assert!(
+                apply_merge_later_action(&github, &pr, "autoMerge", &payload)
+                    .await
+                    .is_err()
+            );
+        }
+        let payload = json!({"head":"head","method":"squash","includeStack":true});
+        assert_eq!(
+            apply_merge_later_action(&github, &pr, "autoMerge", &payload)
+                .await
+                .unwrap(),
+            json!({"autoMergeEnabled":true})
+        );
+        assert_eq!(
+            apply_merge_later_action(&github, &pr, "autoMerge", &json!({"head":"head"}))
+                .await
+                .unwrap(),
+            json!({"autoMergeEnabled":true})
+        );
+        let requests = server.join().unwrap();
+        assert_eq!(
+            requests[3].1["variables"]["input"],
+            json!({"pullRequestId":"top","expectedHeadOid":"head","includeStack":false,"mergeMethod":"SQUASH"})
+        );
+        assert_eq!(
+            requests[5].1["variables"]["input"],
+            json!({"pullRequestId":"top","expectedHeadOid":"head","includeStack":false})
         );
     }
 
