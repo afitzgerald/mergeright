@@ -1,6 +1,6 @@
 # MergeRight
 
-MergeRight gathers open pull requests from your GitHub and GitHub Enterprise accounts. Its inbox groups them by who needs to act and explains why each pull request has its rank.
+MergeRight gathers open pull requests from your GitHub.com accounts. Its inbox groups them by who needs to act and explains why each pull request has its rank.
 
 MergeRight runs on macOS 27, Windows 11, Ubuntu 24.04 LTS, and iOS 27. Rust handles pull request data and triage. A Tauri webview hosts the shared interface.
 

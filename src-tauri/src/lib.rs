@@ -4,6 +4,7 @@ mod demo;
 mod engine;
 mod file_preview;
 mod github;
+mod github_credentials;
 mod linear;
 mod model;
 mod platform;

@@ -421,40 +421,25 @@ struct GitHub<'a> {
     scope: String,
 }
 
+pub(crate) fn github_dot_com(host: &str) -> Result<String, String> {
+    match crate::engine::account_host(host)?.as_str() {
+        "https://github.com" | "https://api.github.com" => Ok("https://github.com".into()),
+        _ => Err("MergeRight supports accounts on GitHub.com only.".into()),
+    }
+}
+
+pub(crate) fn is_supported_host(host: &str) -> bool {
+    github_dot_com(host).is_ok()
+}
+
 impl<'a> GitHub<'a> {
     fn build(host: &str, token: &'a str, scope: Option<String>) -> Result<Self, String> {
-        let host = host.trim();
-        let normalized = if host.contains("://") {
-            host.to_owned()
-        } else {
-            format!("https://{host}")
-        };
-        let mut root = Url::parse(&normalized).map_err(|_| "Enter a valid GitHub host")?;
-        if root.scheme() != "https"
-            || root.host_str().is_none()
-            || !root.username().is_empty()
-            || root.password().is_some()
-            || root.query().is_some()
-            || root.fragment().is_some()
-            || root.path() != "/"
-        {
-            return Err("Enter a GitHub host with HTTPS and no path or credentials".into());
-        }
+        github_dot_com(host)?;
         if token.trim().is_empty() {
             return Err("A GitHub token is required".into());
         }
-        let (rest, graphql) = if matches!(root.host_str(), Some("github.com" | "api.github.com")) {
-            (
-                Url::parse("https://api.github.com/").unwrap(),
-                Url::parse("https://api.github.com/graphql").unwrap(),
-            )
-        } else {
-            root.set_path("/api/v3/");
-            let graphql = root
-                .join("/api/graphql")
-                .map_err(|_| "Invalid GitHub API address")?;
-            (root, graphql)
-        };
+        let rest = Url::parse("https://api.github.com/").unwrap();
+        let graphql = rest.join("graphql").unwrap();
         Ok(Self {
             scope: scope.unwrap_or_else(|| ttl_cache::scope(&format!("{rest}\n{token}"))),
             rest,
@@ -3397,76 +3382,6 @@ async fn check_log(
     Ok(crate::check_log::analyze_log(&log, text(&payload["name"])))
 }
 
-async fn device_post(host: &str, path: &str, fields: &[(&str, &str)]) -> Result<Value, String> {
-    let form = url::form_urlencoded::Serializer::new(String::new())
-        .extend_pairs(fields.iter().copied())
-        .finish();
-    let response = client()?
-        .post(format!("{host}/{path}"))
-        .header(header::ACCEPT, "application/json")
-        .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
-        .body(form)
-        .send()
-        .await
-        .map_err(|_| "Could not connect to GitHub device sign-in")?;
-    let status = response.status();
-    let body = response_json(response, "github.device_sign_in", 1).await?;
-    if !status.is_success() {
-        return Err(format!("GitHub device sign-in returned HTTP {status}"));
-    }
-    Ok(body)
-}
-
-pub async fn request_device_code(host: &str, client_id: &str) -> Result<Value, String> {
-    if client_id.trim().is_empty() {
-        return Err("GitHub device sign-in has no client ID".into());
-    }
-    let response = device_post(
-        host,
-        "login/device/code",
-        &[
-            ("client_id", client_id),
-            ("scope", "repo read:org read:user"),
-        ],
-    )
-    .await?;
-    if let Some(error) = response["error"].as_str() {
-        return Err(response["error_description"]
-            .as_str()
-            .unwrap_or(error)
-            .to_owned());
-    }
-    let nonempty = |field: &str| {
-        response[field]
-            .as_str()
-            .is_some_and(|value| !value.is_empty())
-    };
-    if !nonempty("device_code")
-        || !nonempty("user_code")
-        || !(nonempty("verification_uri") || nonempty("verification_url"))
-    {
-        return Err("Device code response was missing required fields.".into());
-    }
-    Ok(response)
-}
-
-pub async fn poll_device_code(
-    host: &str,
-    client_id: &str,
-    device_code: &str,
-) -> Result<Value, String> {
-    device_post(
-        host,
-        "login/oauth/access_token",
-        &[
-            ("client_id", client_id),
-            ("device_code", device_code),
-            ("grant_type", "urn:ietf:params:oauth:grant-type:device_code"),
-        ],
-    )
-    .await
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -4611,26 +4526,26 @@ mod tests {
     }
 
     #[test]
-    fn enterprise_paths_and_credentials_are_scoped_to_their_origin() {
-        let enterprise = GitHub::new("git.example.test:8443", "fixture-token").unwrap();
-        assert_eq!(
-            enterprise.graphql.as_str(),
-            "https://git.example.test:8443/api/graphql"
-        );
-        let api = enterprise
+    fn github_dot_com_paths_and_credentials_are_scoped_to_the_api_origin() {
+        assert!(GitHub::new("git.example.test:8443", "fixture-token").is_err());
+        assert!(GitHub::new("github.com:8443", "fixture-token").is_err());
+        assert!(GitHub::new("example.ghe.com", "fixture-token").is_err());
+        let github = GitHub::new("github.com", "fixture-token").unwrap();
+        let api = github
             .endpoint(&["repos", "owner", "repo", "contents", "a #b"])
             .unwrap();
         assert_eq!(
             api.as_str(),
-            "https://git.example.test:8443/api/v3/repos/owner/repo/contents/a%20%23b"
+            "https://api.github.com/repos/owner/repo/contents/a%20%23b"
         );
-        assert!(enterprise
+        assert!(github
             .request(
                 Method::GET,
                 Url::parse("https://elsewhere.example.test/").unwrap()
             )
             .is_err());
-        assert!(enterprise.endpoint(&["repos", ".."]).is_err());
+        assert!(github.endpoint(&["repos", ".."]).is_err());
+        assert!(github.request(Method::GET, Url::parse("https://github.com/").unwrap()).is_err());
         assert!(GitHub::new("http://git.example.test", "fixture-token").is_err());
         assert!(GitHub::new("https://me:password@git.example.test", "fixture-token").is_err());
         assert_eq!(

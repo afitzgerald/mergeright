@@ -26,6 +26,9 @@ concurrency:
 permissions:
   contents: write
 
+env:
+  MERGERIGHT_GITHUB_CLIENT_ID: ${{ vars.MERGERIGHT_GITHUB_CLIENT_ID }}
+
 jobs:
   release:
     if: inputs.platform != 'windows-ubuntu'

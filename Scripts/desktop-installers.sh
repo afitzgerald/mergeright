@@ -31,6 +31,7 @@ build_desktop_installer() (
     if [[ $(uname -s) = Darwin && $bundle = deb ]]; then
         docker buildx build --platform "linux/$arch" -f "$desktop_dockerfile" \
             --build-arg "VERSION=$version" --build-arg "XC_BUILD=${XC_BUILD:-}" \
+            --build-arg "MERGERIGHT_GITHUB_CLIENT_ID=${MERGERIGHT_GITHUB_CLIENT_ID:-}" \
             --output "type=local,dest=$out" .
         return
     fi
