@@ -465,12 +465,17 @@ mod tests {
 
     #[test]
     fn desktop_launch_accepts_a_single_open_link_without_decoding_it() {
-        let link =
-            "mergeright://open?url=https%3A%2F%2Fgithub.com%2Fowner%2Frepo%2Fpull%2F1%3Fq%3Da%2Bb";
-        assert_eq!(desktop_link(["mergeright", link]).unwrap().as_str(), link);
+        let query = "url=https%3A%2F%2Fgithub.com%2Fowner%2Frepo%2Fpull%2F1%3Fq%3Da%2Bb";
+        for route in ["open", "open/"] {
+            let link = format!("mergeright://{route}?{query}");
+            assert_eq!(desktop_link(["mergeright", &link]).unwrap().as_str(), link);
+            assert!(desktop_link(["mergeright", &link, "--demo"]).is_none());
+        }
+        for route in ["open/x", "open//", "other", "pr/1"] {
+            let link = format!("mergeright://{route}?{query}");
+            assert!(desktop_link(["mergeright", &link]).is_none(), "{link}");
+        }
         assert!(desktop_link(["mergeright"]).is_none());
-        assert!(desktop_link(["mergeright", link, "--demo"]).is_none());
         assert!(desktop_link(["mergeright", "https://github.com/owner/repo/pull/1"]).is_none());
-        assert!(desktop_link(["mergeright", "mergeright://pr/1"]).is_none());
     }
 }
