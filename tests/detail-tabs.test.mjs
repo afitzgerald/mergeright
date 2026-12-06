@@ -605,7 +605,7 @@ test("an inbox conflict blocks a merge while the mergeability recheck is in flig
   assert.deepEqual(writes, []);
 });
 
-test("Mac Re-run links to the first failing run and falls back to the first run link", async () => {
+test("a CI link by itself cannot offer a job rerun", async () => {
   const fallback = "https://ci.example.test/runs/1";
   const failure = "https://ci.example.test/runs/2";
   const checks = [
@@ -617,15 +617,9 @@ test("Mac Re-run links to the first failing run and falls back to the first run 
     pr: {id: "pr", state: "open"}, checks, preferences: {firstDetailTab: "checks"},
   } : null;
   const mac = detailScreen("desktop", "checks", false, engine);
-  const summaryLink = html => html.match(/class="check-rerun"[^>]*><a href="([^"]+)" data-external>Re-run<\/a>/)?.[1];
   const failed = await mac("pr");
-  assert.equal(summaryLink(failed), failure);
-  assert.doesNotMatch(failed, /data-detail="rerun"/);
-  checks[1].url = "";
-  assert.equal(summaryLink(await mac.click("reload")), fallback);
-  checks.splice(0, 1);
-  checks[1].url = "";
-  assert.equal(summaryLink(await mac.click("reload")), undefined);
+  assert.ok(failed.includes(`href="${failure}"`));
+  assert.doesNotMatch(failed, /data-detail="rerunVerifiedJob"/);
 
   checks[0].url = failure;
   const phone = detailScreen("mobile", "conversation", false, engine);
