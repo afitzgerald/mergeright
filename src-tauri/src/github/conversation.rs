@@ -38,6 +38,25 @@ const SECTIONS: [(&str, &str, Direction); 8] = [
     ("assignees", "assignees", Direction::After),
 ];
 
+pub(super) fn detail_variables(
+    owner: &str,
+    repo: &str,
+    number: u32,
+    page: Option<(&str, &str)>,
+) -> Value {
+    // GitHub rejects omitted non-null directive variables even with query defaults.
+    let mut variables = json!({
+        "owner": owner, "name": repo, "number": number, "initial": page.is_none(),
+    });
+    if let Some((_, cursor)) = page {
+        variables["cursor"] = json!(cursor);
+    }
+    for (section, _, _) in SECTIONS {
+        variables[section] = json!(page.is_none_or(|(selected, _)| selected == section));
+    }
+    variables
+}
+
 fn page(connection: &Value, direction: Direction, previous_cursor: Option<&str>) -> Value {
     let (has_more_field, cursor_field) = direction.more_and_cursor_fields();
     let more = connection["pageInfo"][has_more_field].as_bool();
@@ -181,12 +200,7 @@ pub(super) async fn load_page(
             .into_iter()
             .find(|(key, _, _)| *key == section)
             .ok_or("Unknown GitHub conversation section.")?;
-        let mut vars = json!({
-            "owner": owner, "name": repo, "number": pr.number, "initial": false, "cursor": cursor,
-        });
-        for (key, _, _) in SECTIONS {
-            vars[key] = json!(key == section);
-        }
+        let vars = detail_variables(owner, repo, pr.number, Some((section, cursor)));
         let data = github.graphql(query!("detail"), vars).await?;
         let pull = &data["repository"]["pullRequest"];
         verify_page_pr(pull, pr)?;
@@ -336,6 +350,29 @@ pub(super) fn matches_thread_anchor(observed: &Value, requested: &Value) -> bool
 mod tests {
     use super::*;
     use crate::github::tests::replay;
+
+    #[test]
+    fn detail_variables_send_explicit_booleans_for_initial_load_and_pagination() {
+        let initial = detail_variables("owner", "repo", 42, None);
+        let page = detail_variables("owner", "repo", 42, Some(("reviews", "older")));
+        assert_eq!(
+            initial,
+            json!({
+                "owner": "owner", "name": "repo", "number": 42, "initial": true,
+                "labels": true, "assignees": true, "reviewers": true, "threads": true,
+                "reviews": true, "comments": true, "commits": true, "timeline": true,
+            })
+        );
+        assert_eq!(
+            page,
+            json!({
+                "owner": "owner", "name": "repo", "number": 42, "initial": false,
+                "labels": false, "assignees": false, "reviewers": false, "threads": false,
+                "reviews": true, "comments": false, "commits": false, "timeline": false,
+                "cursor": "older",
+            })
+        );
+    }
 
     #[test]
     fn initial_detail_preserves_section_directions_and_thread_permissions() {

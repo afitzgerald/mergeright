@@ -2620,7 +2620,7 @@ pub async fn detail(account: &Account, token: &str, pr: &PullRequest) -> Result<
     let github = GitHub::for_account(account, token)?;
     let (owner, repo) = repository(pr)?;
     let number = pr.number.to_string();
-    let vars = json!({ "owner": owner, "name": repo, "number": pr.number });
+    let vars = conversation::detail_variables(owner, repo, pr.number, None);
     let dependabot = pr.author.eq_ignore_ascii_case("dependabot[bot]")
         || pr.author.eq_ignore_ascii_case("dependabot");
     let conversation = async {
