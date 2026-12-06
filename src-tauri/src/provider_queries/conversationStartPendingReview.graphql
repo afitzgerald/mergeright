@@ -1,0 +1,5 @@
+mutation ConversationStartPendingReview($pullRequestId: ID!, $commitOID: GitObjectID!) {
+  addPullRequestReview(input: {pullRequestId: $pullRequestId, commitOID: $commitOID}) {
+    pullRequestReview { id state }
+  }
+}

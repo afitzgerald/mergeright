@@ -1,7 +1,8 @@
-mutation AddReviewThread($reviewId: ID!, $path: String!, $line: Int!, $side: DiffSide!,
-                         $startLine: Int, $startSide: DiffSide, $body: String!) {
+mutation AddReviewThread($reviewId: ID!, $path: String!, $line: Int, $side: DiffSide,
+                         $startLine: Int, $startSide: DiffSide, $body: String!,
+                         $subjectType: PullRequestReviewThreadSubjectType) {
   addPullRequestReviewThread(input: {
     pullRequestReviewId: $reviewId, path: $path, line: $line, side: $side,
-    startLine: $startLine, startSide: $startSide, body: $body
+    startLine: $startLine, startSide: $startSide, body: $body, subjectType: $subjectType
   }) { thread { id } }
 }

@@ -1287,6 +1287,10 @@ impl Engine {
             "fileFailures" => self.file_failures(&payload).await,
             "baseChangedPaths" => self.base_changed_paths(&payload).await,
             "attachment" => self.attachment(&payload).await,
+            "conversationPage" => {
+                let pr = self.pull_request(payload["id"].as_str()).await?;
+                self.perform_write_unlocked(pr, action, payload).await
+            }
             "bookmark" => self.toggle_bookmark(&payload).await,
             "muteRepo" | "muteAuthor" => self.mute(action, &payload).await,
             "mergePreview" => {
@@ -3049,7 +3053,7 @@ impl Engine {
                 triage::check_merge(&current, &payload["bypassReasons"])?;
             }
             current
-        } else if matches!(kind, "review" | "inlineComment") {
+        } else if matches!(kind, "review" | "inlineComment" | "conversationPage") {
             let current = self.pull_request(Some(&pr.id)).await?;
             if !current.same_file_revision(&pr)
                 || payload["head"]
@@ -3075,6 +3079,7 @@ impl Engine {
                 | "basePaths"
                 | "reviewChanges"
                 | "commitFiles"
+                | "conversationPage"
         );
         let can_move_inbox_selection = matches!(
             kind,
@@ -3192,7 +3197,7 @@ impl Engine {
                 }
             }
         }
-        let (account, token) = self.credentials(&pr).await?;
+        let (account, token, account_epoch) = self.credentials_for(&pr).await?;
         if can_move_inbox_selection {
             let mut state = self.0.state.lock().await;
             record_recent_write(&mut state, &pr.id);
@@ -3268,6 +3273,13 @@ impl Engine {
             return Ok(json!(outcome));
         }
         let result = github::action(&account, &token, &pr, kind, payload.clone()).await?;
+        if matches!(kind, "conversationPage") {
+            let state = self.0.state.lock().await;
+            if !state.has_account(&account, account_epoch) {
+                return Err("The GitHub account changed while loading this pull request.".into());
+            }
+            ensure_file_revision(&state.stored, &pr)?;
+        }
         if let Some(key) = commit_key {
             if result.as_array().is_some_and(|files| !files.is_empty()) {
                 let mut state = self.0.state.lock().await;

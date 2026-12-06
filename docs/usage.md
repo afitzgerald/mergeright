@@ -123,7 +123,14 @@ branch and excludes drafts. Repeated negated terms on one field exclude every li
 The sidebar also has an organization scope menu. Use it to show one organization, or to hide
 one.
 
-## Re-reviewing a pull request
+## Reviewing a pull request
+
+Use **Load more replies** on a long thread or **Load more** at the end of a partial conversation.
+In Files, **Comment on file** opens a comment on the whole file. Line threads whose anchors have
+moved remain under changed-code comments. The reviewer picker starts with GitHub's suggestions
+for this pull request; type to search for other people or teams.
+
+### Re-reviewing a pull request
 
 A re-review opens Files at **Changes since my last review** when the head has changed.
 The comparison shows the net changes from your reviewed commit to the current head.

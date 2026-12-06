@@ -1,0 +1,13 @@
+query ReviewResolutionPage($id: ID!, $before: String!) {
+  rateLimit { limit remaining resetAt cost }
+  node(id: $id) {
+    ... on PullRequest {
+      headRefOid baseRefName
+      reviewThreads(last: 100, before: $before) {
+        totalCount
+        pageInfo { hasPreviousPage startCursor }
+        nodes { id isResolved }
+      }
+    }
+  }
+}

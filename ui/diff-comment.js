@@ -10,11 +10,13 @@ export function lineTarget(current, path, side, number, extend) {
 }
 
 export function lineLabel(target) {
+  if (target.subjectType === "FILE") return "File";
   return target.startLine && target.startLine !== target.line ? `${target.startLine}–${target.line}` : String(target.line);
 }
 
 export function macInlineComposer(target, queuedCount) {
-  const heading = `Comment on ${target.side === "LEFT" ? "deleted " : ""}${target.startLine ? "lines" : "line"} ${lineLabel(target)}`;
+  const heading = target.subjectType === "FILE" ? "Comment on this file" :
+    `Comment on ${target.side === "LEFT" ? "deleted " : ""}${target.startLine ? "lines" : "line"} ${lineLabel(target)}`;
   const disabled = target.body.trim() ? "" : "disabled";
   return `<section class="inline-composer mac-inline-composer"><form data-write="line">
     <label>${escape(heading)}<textarea name="body" required>${escape(target.body)}</textarea></label>

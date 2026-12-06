@@ -499,7 +499,9 @@ function rowCorner(row) {
     // Only standing human approvals count; a bot-only approval shows no seal.
     if (watch && row.hasApprovedReview) result += cornerItem("done", "good", "Approved review", "", "checkmark.seal.fill");
   }
-  if (watch && row.unresolvedThreads) result += cornerItem("bubble", "neutral", "Unresolved review threads", row.unresolvedThreads);
+  if (watch && row.unresolvedThreads) result += cornerItem("bubble", "neutral",
+    row.unresolvedCountIsPartial ? "Unresolved review threads (partial count)" : "Unresolved review threads",
+    row.unresolvedCountIsPartial ? `${row.unresolvedThreads}+` : row.unresolvedThreads);
   return result;
 }
 

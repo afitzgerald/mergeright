@@ -1,0 +1,10 @@
+query ConversationReviewerSuggestions($pullRequestId: ID!) {
+  node(id: $pullRequestId) {
+    ... on PullRequest {
+      suggestedReviewers {
+        isAuthor isCommenter
+        reviewer { login name avatarUrl }
+      }
+    }
+  }
+}

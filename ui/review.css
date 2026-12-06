@@ -111,6 +111,7 @@
 .detail .check-summary .ui-icon { width: 13px; height: 13px; }
 .check-summary small { color: var(--warning); }
 .check-summary .check-rerun { margin-inline-start: auto; }
+.conversation-pages { flex-wrap: wrap; }
 .phone-failure { display: grid; min-width: 0; gap: 6px; margin-block: 0 14px; }
 .failure-meta, .failure-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
 .failure-meta { justify-content: space-between; }
@@ -295,6 +296,8 @@ button.reviewer-chip:hover { color: var(--accent); }
 }
 .reviewer-match:is(:hover, :focus-visible) { background: var(--hover); }
 .reviewer-match small { color: var(--muted); }
+.reviewer-match small:not(.reviewer-suggestion-reason) { margin-inline-start: 5px; }
+.reviewer-suggestion-reason { display: block; }
 .reviewer-sheet .reviewer-query { flex-direction: column; }
 .reviewer-sheet .reviewer-query input { min-height: 39px; font-size: 16px; }
 .reviewer-sheet .reviewer-match, .reviewer-sheet [data-reviewer-direct] { min-height: 42px; }

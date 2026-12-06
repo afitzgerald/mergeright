@@ -9,7 +9,7 @@ query PendingReviewThreads($pullRequestId: ID!, $reviewId: ID!, $after: String) 
       reviewThreads(first: 100, after: $after) {
         totalCount
         nodes {
-          id path line diffSide startLine startDiffSide
+          id path line diffSide startLine startDiffSide subjectType
           comments(first: 1) {
             nodes { body state pullRequestReview { id } }
           }
