@@ -1,7 +1,7 @@
 query Detail($owner: String!, $name: String!, $number: Int!, $cursor: String,
-             $initial: Boolean! = true, $labels: Boolean! = true, $assignees: Boolean! = true,
-             $reviewers: Boolean! = true, $threads: Boolean! = true, $reviews: Boolean! = true,
-             $comments: Boolean! = true, $commits: Boolean! = true, $timeline: Boolean! = true) {
+             $initial: Boolean!, $labels: Boolean!, $assignees: Boolean!,
+             $reviewers: Boolean!, $threads: Boolean!, $reviews: Boolean!,
+             $comments: Boolean!, $commits: Boolean!, $timeline: Boolean!) {
   rateLimit @include(if: $initial) { limit remaining resetAt cost }
   repository(owner: $owner, name: $name) {
     mergeCommitAllowed @include(if: $initial)
