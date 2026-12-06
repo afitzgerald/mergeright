@@ -309,6 +309,7 @@ export function createDetail({ element, engine, onClose, onUpdate, onSelect, onS
   let queueDetail;
   let mergeInfoRequest = 0;
   const diagnostics = new Map();
+  const expandedCheckDetails = new Set();
   const annotationRows = new WeakMap();
   let commit;
   let commitFiles;
@@ -518,6 +519,7 @@ export function createDetail({ element, engine, onClose, onUpdate, onSelect, onS
     mergeLater = queueDetail = undefined;
     mergeInfoRequest++;
     diagnostics.clear();
+    expandedCheckDetails.clear();
     composer = undefined;
     draftQuote = "";
     diffFind = false;
@@ -689,6 +691,7 @@ export function createDetail({ element, engine, onClose, onUpdate, onSelect, onS
       if (moved) {
         queueDetail = mergeLater = undefined;
         diagnostics.clear();
+        expandedCheckDetails.clear();
       }
       if (data) scroll = scrollPosition();
       // A refresh keeps the ticket on screen while `detailTicket` fetches it again.
@@ -2023,8 +2026,12 @@ export function createDetail({ element, engine, onClose, onUpdate, onSelect, onS
     if (checks) {
       const active = checks.querySelector("button[data-detail]:focus")?.dataset;
       checks.innerHTML = checkRows();
-      if (active) [...checks.querySelectorAll("button[data-detail]")].find(button =>
-        button.dataset.detail === active.detail && button.dataset.value === active.value)?.focus({preventScroll:true});
+      if (active) {
+        const buttons = [...checks.querySelectorAll("button[data-detail]")].filter(button => button.dataset.value === active.value);
+        const target = buttons.find(button => button.dataset.detail === active.detail) ??
+          (active.detail === "checkDiagnostics" ? buttons.find(button => button.dataset.detail === "toggleCheckDetails") : null);
+        target?.focus({preventScroll:true});
+      }
     }
   }
 
@@ -2867,12 +2874,23 @@ ${escape(text)}</pre>` : "";
       .filter(Boolean).join(" · ");
   }
 
+  function checkDetailsToggle(check, className, content) {
+    if (check.kind !== "checkRun" && !check.databaseId) return `<div class="${className}">${content}</div>`;
+    const expanded = expandedCheckDetails.has(diagnosticKey(source(), check));
+    return `<button type="button" class="${className} check-details-toggle" data-detail="toggleCheckDetails"
+      data-value="${escape(check.id)}" aria-expanded="${expanded}"
+      aria-label="Check details for ${escape(check.name)}: ${escape(label(checkState(check)))}">
+      ${content}${icon(expanded ? "down" : "chevron", "check-disclosure")}</button>`;
+  }
+
   function diagnosticsPanel(check) {
-    if (check.kind !== "checkRun" && !check.databaseId) return "";
+    if (!expandedCheckDetails.has(diagnosticKey(source(), check))) return "";
     const state = diagnosticFor(check.id);
-    if (state?.loading) return '<p class="muted" role="status">Loading CI diagnostics…</p>';
-    const load = button(state ? "Reload diagnostics" : "Show CI diagnostics", "checkDiagnostics", check.id);
-    if (!state?.value) return `${load}${state?.error ? `<p class="muted">${escape(state.error)}</p>` : ""}`;
+    const load = button(state?.error ? "Retry" : "Refresh", "checkDiagnostics", check.id, "check-details-action");
+    if (!state?.value) return `<section class="check-diagnostics" aria-label="Check details">
+      ${state?.loading ? '<p class="muted" role="status">Loading check details…</p>' :
+        state?.error ? `<p class="muted">${escape(state.error)}</p>${load}` :
+        '<p class="muted">Check details are unavailable for this revision.</p>'}</section>`;
     const result = state.value;
     const annotations = result.annotations ?? [];
     const list = annotations.map((item, index) => {
@@ -2882,13 +2900,13 @@ ${escape(text)}</pre>` : "";
         : `<span>${escape(where)} <small class="muted">· Outside the loaded diff</small></span>`;
       return `<li>${destination}<small>${escape(label(item.level))}</small><p>${escape(item.message)}</p></li>`;
     }).join("");
-    return `<section class="check-diagnostics" aria-label="CI diagnostics">
+    return `<section class="check-diagnostics" aria-label="Check details">
       ${list ? `<ul>${list}</ul>` : result.annotationError ? "" : '<p class="muted">GitHub returned no annotations.</p>'}
       ${result.annotationError ? `<p class="muted">${escape(result.annotationError)}</p>` : ""}
       ${result.annotationsTruncated ? '<p class="muted">More annotations are available on GitHub.</p>' : ""}
       ${result.rerunError ? `<p class="muted">${escape(result.rerunError)}</p>` : ""}
       <div class="activity-actions">${result.canRerun ? button("Re-run job and dependents…", "rerunVerifiedJob", check.id) : ""}
-        ${result.providerUrl ? externalLink("Open check on provider", result.providerUrl) : ""}${load}</div>
+        ${load}</div>
     </section>`;
   }
 
@@ -2905,13 +2923,16 @@ ${escape(text)}</pre>` : "";
     const workflow = item.workflow && item.workflow !== item.name ? item.workflow :
       item.appName || (item.producer === "github-actions" ? "GitHub Actions" : item.producer) ||
       (!item.kind && item.actionsJob ? "GitHub Actions" : "");
-    const provenance = checkProvenance(item);
-    return `<article class="phone-check-row">
-      <span class="phone-check-status ${tone}" role="img" aria-label="${escape(label(state))}">${icon(glyph, "", symbol)}</span>
-      <div class="phone-check-text"><span>${escape(item.name)}</span>
+    const provenance = item.kind === "checkRun" && item.producer === "github-actions" &&
+      item.required == null && workflow ? "" : checkProvenance(item);
+    const heading = `<span class="phone-check-status ${tone}" role="img" aria-label="${escape(label(state))}">${icon(glyph, "", symbol)}</span>
+      <span class="phone-check-text"><span>${escape(item.name)}</span>
         ${workflow || duration ? `<small>${workflow ? `<span>${escape(workflow)}</span>` : ""}${duration ? `<span${clock}>${duration}</span>` : ""}</small>` : ""}
-        ${provenance ? `<small>${escape(provenance)}</small>` : ""}${diagnosticsPanel(item)}</div>
-      ${checkRunLink(item, "phone-check-link", "arrow.up.forward.app")}</article>`;
+        ${provenance ? `<small>${escape(provenance)}</small>` : ""}</span>`;
+    return `<article class="phone-check-row">
+      <div class="check-row-header">${checkDetailsToggle(item, "phone-check-heading", heading)}
+        ${checkRunLink(item, "phone-check-link", "arrow.up.forward.app")}</div>
+      ${diagnosticsPanel(item)}</article>`;
   }
 
   function phoneChecks(checks, truncated) {
@@ -2970,10 +2991,12 @@ ${escape(text)}</pre>` : "";
         ${checkProvenance(item) ? `<small class="check-provenance">${escape(checkProvenance(item))}</small>` : ""}
         <small class="check-duration"${clock}>${duration}</small>`;
       return `<article class="check-record">
-        ${expandable ? `<button type="button" class="check-heading" data-detail="toggleFailure" data-value="${escape(item.id)}"
+        <div class="check-row-header">${expandable ? `<button type="button" class="check-heading" data-detail="toggleFailure" data-value="${escape(item.id)}"
           aria-expanded="${Boolean(shown)}" aria-label="${shown ? "Hide" : "View"} log for ${escape(item.name)}">
-          ${heading}${icon(shown ? "down" : "chevron", "check-disclosure")}</button>` :
-          `<div class="check-heading">${heading}${checkRunLink(item, "check-run-link", "arrow.up.forward.square")}</div>`}
+          ${heading}${icon(shown ? "down" : "chevron", "check-disclosure")}</button>
+          ${item.kind === "checkRun" || item.databaseId ? checkDetailsToggle(item, "check-details-action", "Details") : ""}` :
+          checkDetailsToggle(item, "check-heading", heading)}
+          ${checkRunLink(item, "check-run-link", "arrow.up.forward.square")}</div>
         ${shown ? `<div class="check-report">${report ? `<div class="check-report-title"><strong>${escape(report.headline)}</strong>
           ${failureChip(report)}</div>${failureExcerpt(report)}
           <div class="failure-actions">${failureText(report) ? `<button type="button" class="check-copy" data-detail="copyFailure"
@@ -3425,9 +3448,21 @@ ${escape(text)}</pre>` : "";
         scopeRequest++;
         inlineTarget = {path, subjectType: "FILE", body: ""};
         break;
+      case "toggleCheckDetails": {
+        const check = data?.checks?.find(item => item.id === value);
+        if (!check) return;
+        const key = diagnosticKey(source(), check);
+        if (!expandedCheckDetails.delete(key)) {
+          expandedCheckDetails.add(key);
+          if (!diagnosticFor(value)) await loadCheckDiagnostics(value);
+        }
+        refreshFailureAndFileIndicators();
+        return;
+      }
       case "checkDiagnostics":
         await loadCheckDiagnostics(value);
-        break;
+        refreshFailureAndFileIndicators();
+        return;
       case "jumpAnnotation": {
         const [checkId, index] = JSON.parse(value);
         const item = diagnosticFor(checkId)?.value?.annotations?.[index];

@@ -112,7 +112,7 @@
 .check-summary small { color: var(--warning); }
 .check-summary .check-rerun { margin-inline-start: auto; }
 .check-provenance { color: var(--muted); }
-.check-diagnostics { margin: 6px 0 10px; }
+.check-diagnostics { min-width: 0; margin: 0 0 6px 24px; overflow-wrap: anywhere; }
 .check-diagnostics ul { list-style: none; margin: 0 0 8px; padding: 0; }
 .check-diagnostics li { padding: 5px 0; overflow-wrap: anywhere; }
 .check-diagnostics li > small { margin-inline-start: 8px; }
@@ -467,11 +467,18 @@ button.reviewer-chip:hover { color: var(--accent); }
   color: var(--muted); font-size: 11px; line-height: 14px; font-weight: 600; margin: 0 0 4px; text-transform: uppercase;
 }
 .check-record + .check-record { border-top: 1px solid var(--review-rule); }
+.check-row-header { display: flex; align-items: center; gap: 8px; }
 .check-heading {
   display: flex; align-items: center; gap: 8px; min-height: 27px;
-  width: 100%; padding: 0; border: 0; background: none; color: var(--text); text-align: start;
+  flex: 1; min-width: 0; padding: 0; border: 0; background: none; color: var(--text); text-align: start;
   font-size: 12px; line-height: 15px;
 }
+.check-details-toggle .check-disclosure { flex: none; }
+.check-details-action {
+  display: inline-flex; align-items: center; gap: 4px; min-height: 24px;
+  padding: 0 4px; border: 0; background: none; color: var(--accent); font-size: 12px;
+}
+.check-details-action:hover { text-decoration: underline; }
 .check-name, .check-step { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .check-step, .check-duration { color: var(--muted); font-size: 11px; }
 .check-duration { flex: none; margin-inline-start: auto; font-variant-numeric: tabular-nums; }
@@ -495,12 +502,17 @@ button.reviewer-chip:hover { color: var(--accent); }
 }
 .phone-check-list { border-radius: 25px; background: var(--review-panel); overflow: hidden; }
 .phone-check-row {
-  position: relative; min-height: 64px; display: flex; align-items: center; gap: 9px;
-  padding: 10px 16px; color: var(--text);
+  position: relative; padding-inline: 16px; color: var(--text);
 }
 .phone-check-row + .phone-check-row::before {
-  content: ""; position: absolute; inset: 0 16px auto 46px; border-top: 1px solid var(--review-rule);
+  content: ""; position: absolute; inset: 0 16px auto 46px; border-top: 1px solid var(--review-rule); pointer-events: none;
 }
+.phone-check-heading {
+  display: flex; align-items: center; gap: 9px; flex: 1; min-width: 0; min-height: 64px;
+  padding: 9px 0; border: 0; background: none; color: inherit; text-align: start;
+}
+.phone-check-row .check-diagnostics { margin: 0 0 0 30px; padding-bottom: 10px; }
+.phone-check-row .check-details-action { min-height: 44px; padding: 0 8px; }
 .phone-check-status { display: inline-flex; flex: none; }
 .detail .phone-check-status .ui-icon { width: 21px; height: 21px; }
 .phone-check-status.pending { color: light-dark(#ff8d28, #ff9230); }
@@ -516,7 +528,7 @@ button.reviewer-chip:hover { color: var(--accent); }
 .phone-check-text small { display: flex; align-items: baseline; gap: 6px; color: var(--muted); font-size: 11px; line-height: 13px; }
 .phone-check-text small span:first-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .phone-check-text small span + span { flex: none; }
-.phone-check-link { display: grid; place-items: center; flex: 0 0 30px; min-height: 38px; color: var(--accent); }
+.phone-check-link { display: grid; place-items: center; flex: 0 0 44px; min-height: 44px; color: var(--accent); }
 
 .mobile .detail.has-selection {
   position: fixed; inset: env(safe-area-inset-top) 0 0; z-index: 5; display: flex;
