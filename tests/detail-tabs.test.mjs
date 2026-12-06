@@ -40,6 +40,7 @@ function detailScreen(platform, firstDetailTab, focused = false, engineOverride,
   open.query = (query) => { element.querySelector = query; };
   open.queryAll = (query) => { element.querySelectorAll = query; };
   open.applyChecks = view.applyChecks;
+  open.refreshCheckDurations = view.refreshCheckDurations;
   open.shortcut = view.shortcut;
   open.search = view.search;
   open.phoneRoute = view.phoneRoute;
@@ -633,6 +634,42 @@ test("Mac Re-run links to the first failing run and falls back to the first run 
 });
 
 for (const platform of ["desktop", "mobile"]) {
+  test(platform + " Checks ticks only started, unfinished runs", async (t) => {
+    const startedAt = "2026-01-01T00:00:00Z";
+    const started = Date.parse(startedAt);
+    let now = started + 61_000;
+    t.mock.method(Date, "now", () => now);
+    const pr = { id: "pr", state: "open", updatedSha: "head", baseRef: "main" };
+    const running = { id: "active", name: "Active", state: "pending", startedAt };
+    const finished = { ...running, state: "success", completedAt: "2026-01-01T00:00:42Z" };
+    const checks = [
+      running,
+      { id: "queued", name: "Queued", state: "pending" },
+      { ...finished, id: "done", name: "Finished" },
+      { ...running, id: "missing-end", state: "neutral" },
+      { ...finished, id: "invalid", completedAt: "invalid" },
+      { ...finished, id: "status:legacy", completedAt: startedAt },
+    ];
+    const open = detailScreen(platform, "conversation", false, async action => action === "detail" ? { pr, checks } : null);
+    await open(pr.id);
+    const panel = await open.click("tab", "checks");
+    assert.deepEqual([...panel.matchAll(/data-check-started-at="(\d+)">([^<]*)</g)]
+      .map(match => match.slice(1)), [[String(started), "1m 1s elapsed"]]);
+    assert.match(panel, />42s<\/(?:span|small)>/);
+    assert.doesNotMatch(panel, />0s<\/(?:span|small)>/);
+
+    const duration = {dataset: {checkStartedAt: String(started)}, textContent: "1m 1s elapsed"};
+    open.queryAll(selector => selector === "[data-check-started-at]" ? [duration] : []);
+    now += 2000;
+    open.refreshCheckDurations();
+    assert.equal(duration.textContent, "1m 3s elapsed");
+
+    open.applyChecks({ id: pr.id, revision: 1, headSha: "head", baseRef: "main", state: "open",
+      rollup: "success", checks: [finished] });
+    assert.match(open.html(), />42s<\/(?:span|small)>/);
+    assert.doesNotMatch(open.html(), /data-check-started-at/);
+  });
+
   test(platform + " Checks warns when the provider has additional results", async () => {
     const fixture = {
       pr: { id: "pr", state: "open" },

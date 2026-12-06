@@ -32,6 +32,30 @@ const tierNames = [
 const failingCheck = /failure|error|action_required|timed_out/i;
 const runningCheck = /running|pending|queued|in_progress|waiting/i;
 const checkState = (item) => item.state ?? item.conclusion ?? item.status ?? "";
+
+function formatCheckDuration(milliseconds, compact = false) {
+  if (!Number.isFinite(milliseconds) || milliseconds < 0) return "";
+  const seconds = Math.floor(milliseconds / 1000);
+  const minutes = Math.floor(seconds / 60);
+  if (minutes >= 60) return `${Math.floor(minutes / 60)}h ${minutes % 60}m`;
+  if (minutes) return compact ? `${minutes}m` : `${minutes}m ${seconds % 60}s`;
+  return `${seconds}s`;
+}
+
+function elapsedCheckDuration(started, now) {
+  return `${formatCheckDuration(Math.max(0, now - started))} elapsed`;
+}
+
+function checkDuration(item, compact = false) {
+  // Legacy commit statuses only report when the status was posted.
+  if (String(item.id).startsWith("status:")) return {};
+  const started = Date.parse(item.startedAt);
+  if (!Number.isFinite(started)) return {};
+  if (item.completedAt) return { text: formatCheckDuration(Date.parse(item.completedAt) - started, compact) };
+  if (!runningCheck.test(checkState(item))) return {};
+  return { text: elapsedCheckDuration(started, Date.now()), clock: ` data-check-started-at="${started}"` };
+}
+
 // Matches github::REVISION_CHANGED: the pull request moved while it was loading.
 const revisionChanged = "The pull request revision changed. Sync the inbox and try again.";
 const failureTitles = {
@@ -2555,6 +2579,15 @@ ${escape(text)}</pre>` : "";
     return `<div data-check-panel>${checkRows()}</div>`;
   }
 
+  function refreshCheckDurations() {
+    if (visibleTab() !== "checks") return;
+    const now = Date.now();
+    for (const duration of element.querySelectorAll("[data-check-started-at]")) {
+      const text = elapsedCheckDuration(Number(duration.dataset.checkStartedAt), now);
+      if (duration.textContent !== text) duration.textContent = text;
+    }
+  }
+
   function checkRunLink(item, className, symbol) {
     try {
       const url = new URL(item.url || item.detailsUrl);
@@ -2575,15 +2608,13 @@ ${escape(text)}</pre>` : "";
       : /^(skipped|neutral)$/i.test(state) ? ["muted", "minusCircle", "minus.circle"]
       : ["muted", "circle", "circle"];
     const [tone, glyph, symbol] = appearance;
-    const seconds = Math.floor((Date.parse(item.completedAt) - Date.parse(item.startedAt)) / 1000);
-    const duration = seconds >= 60 ? `${Math.floor(seconds / 60)}m` : seconds >= 0 ? `${seconds}s` : "";
+    const { text: duration, clock = "" } = checkDuration(item, true);
     const workflow = item.workflow && item.workflow !== item.name ? item.workflow :
       item.appName || (item.actionsJob ? "GitHub Actions" : "");
-    const metadata = [workflow, duration].filter(Boolean);
     return `<article class="phone-check-row">
       <span class="phone-check-status ${tone}" role="img" aria-label="${escape(label(state))}">${icon(glyph, "", symbol)}</span>
       <div class="phone-check-text"><span>${escape(item.name)}</span>
-        ${metadata.length ? `<small>${metadata.map(value => `<span>${escape(value)}</span>`).join("")}</small>` : ""}</div>
+        ${workflow || duration ? `<small>${workflow ? `<span>${escape(workflow)}</span>` : ""}${duration ? `<span${clock}>${duration}</span>` : ""}</small>` : ""}</div>
       ${checkRunLink(item, "phone-check-link", "arrow.up.forward.app")}</article>`;
   }
 
@@ -2628,10 +2659,7 @@ ${escape(text)}</pre>` : "";
       const report = reports.get(String(item.id));
       const expandable = failed || report;
       const shown = expandable && !toggledFailures.has(`checks:${item.id}`);
-      const duration = Math.round((Date.parse(item.completedAt) - Date.parse(item.startedAt)) / 1000);
-      const durationText = duration >= 3600 ? `${Math.floor(duration / 3600)}h ${Math.floor(duration % 3600 / 60)}m`
-        : duration >= 60 ? `${Math.floor(duration / 60)}m ${duration % 60}s`
-        : duration >= 0 ? `${duration}s` : "";
+      const { text: duration = "", clock = "" } = checkDuration(item);
       const url = report?.logUrl ?? item.url ?? item.detailsUrl;
       const logLink = url ? externalLink("Open full log", url) : "";
       const passed = /^(success|passed)$/i.test(state);
@@ -2643,7 +2671,7 @@ ${escape(text)}</pre>` : "";
       const [tone, glyph, symbol] = appearance;
       const heading = `<span class="check-status ${tone}" role="img" aria-label="${escape(label(state))}">${icon(glyph, "", symbol)}</span>
         <span class="check-name">${escape(item.name)}</span>${report?.stepName ? `<small class="check-step">${escape(report.stepName)}</small>` : ""}
-        <small class="check-duration">${durationText}</small>`;
+        <small class="check-duration"${clock}>${duration}</small>`;
       return `<article class="check-record">
         ${expandable ? `<button type="button" class="check-heading" data-detail="toggleFailure" data-value="${escape(item.id)}"
           aria-expanded="${Boolean(shown)}" aria-label="${shown ? "Hide" : "View"} log for ${escape(item.name)}">
@@ -3876,6 +3904,6 @@ ${escape(text)}</pre>` : "";
     }, {passive: true});
   }
 
-  return { open, applyChecks, shortcut, setDiffPreferences, search, stepDiffFind, closeDiffFind, hasQueuedDraft, phoneRoute,
+  return { open, applyChecks, refreshCheckDurations, shortcut, setDiffPreferences, search, stepDiffFind, closeDiffFind, hasQueuedDraft, phoneRoute,
     setViewerLogins(logins) { viewerLogins = logins; } };
 }

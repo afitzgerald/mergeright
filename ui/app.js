@@ -1041,7 +1041,10 @@ if (desktop) {
 }
 
 await refreshView();
-setInterval(() => { if (!document.hidden) refreshView(); }, 1300);
-document.addEventListener("visibilitychange", () => {
-  if (!document.hidden) refreshView();
-});
+const refreshVisibleView = () => {
+  if (document.hidden) return;
+  detailView.refreshCheckDurations();
+  refreshView();
+};
+setInterval(refreshVisibleView, 1300);
+document.addEventListener("visibilitychange", refreshVisibleView);
