@@ -1287,7 +1287,7 @@ impl Engine {
             "fileFailures" => self.file_failures(&payload).await,
             "baseChangedPaths" => self.base_changed_paths(&payload).await,
             "attachment" => self.attachment(&payload).await,
-            "conversationPage" => {
+            "conversationPage" | "checkDiagnostics" => {
                 let pr = self.pull_request(payload["id"].as_str()).await?;
                 self.perform_write_unlocked(pr, action, payload).await
             }
@@ -3053,7 +3053,7 @@ impl Engine {
                 triage::check_merge(&current, &payload["bypassReasons"])?;
             }
             current
-        } else if matches!(kind, "review" | "inlineComment" | "conversationPage") {
+        } else if matches!(kind, "review" | "inlineComment" | "conversationPage" | "checkDiagnostics" | "rerunVerifiedJob") {
             let current = self.pull_request(Some(&pr.id)).await?;
             if !current.same_file_revision(&pr)
                 || payload["head"]
@@ -3080,6 +3080,7 @@ impl Engine {
                 | "reviewChanges"
                 | "commitFiles"
                 | "conversationPage"
+                | "checkDiagnostics"
         );
         let can_move_inbox_selection = matches!(
             kind,
@@ -3272,8 +3273,12 @@ impl Engine {
             self.queue_refresh();
             return Ok(json!(outcome));
         }
-        let result = github::action(&account, &token, &pr, kind, payload.clone()).await?;
-        if matches!(kind, "conversationPage") {
+        let result = match kind {
+            "checkDiagnostics" => github::check_diagnostics(&account, &token, &pr, &payload).await,
+            "rerunVerifiedJob" => github::rerun_verified_job(&account, &token, &pr, &payload).await,
+            _ => github::action(&account, &token, &pr, kind, payload.clone()).await,
+        }?;
+        if matches!(kind, "conversationPage" | "checkDiagnostics") {
             let state = self.0.state.lock().await;
             if !state.has_account(&account, account_epoch) {
                 return Err("The GitHub account changed while loading this pull request.".into());
@@ -4164,6 +4169,7 @@ fn success(kind: &str, payload: &Value) -> &'static str {
         "resolve" | "resolveThread" => "Resolved thread",
         "unresolve" | "unresolveThread" => "Reopened thread",
         "requestReview" => "Requested review",
+        "rerunVerifiedJob" => "GitHub accepted the job re-run",
         _ => "Updated pull request",
     }
 }

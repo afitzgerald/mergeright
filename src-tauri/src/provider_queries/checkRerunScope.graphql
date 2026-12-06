@@ -1,0 +1,8 @@
+query CheckRerunScope($id: ID!) {
+  node(id: $id) {
+    ... on PullRequest {
+      headRefOid
+      repository { nameWithOwner viewerPermission }
+    }
+  }
+}

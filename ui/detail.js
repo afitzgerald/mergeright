@@ -194,7 +194,23 @@ function fileMark(file) {
   return String(file.status ?? "M").charAt(0).toUpperCase();
 }
 
-function patchView(file, threads, split, wrap, highlightsSyntax, hideWhitespace, {target, queued, mobile, allowsComments, inlineError, expandedThreads, rows, context, renderThread}) {
+function annotationLine(lines, annotation) {
+  let start = 0;
+  let end = lines.length;
+  while (start < end) {
+    const middle = start + Math.floor((end - start) / 2);
+    if (lines[middle].right < annotation.startLine) start = middle + 1;
+    else end = middle;
+  }
+  return lines[start]?.right <= annotation.endLine ? lines[start] : undefined;
+}
+
+function annotationText(item) {
+  const range = item.startLine === item.endLine ? item.startLine : `${item.startLine}–${item.endLine}`;
+  return `${item.path}:${range}`;
+}
+
+function patchView(file, threads, split, wrap, highlightsSyntax, hideWhitespace, {target, queued, mobile, allowsComments, inlineError, expandedThreads, rows, context, renderThread, annotations}) {
   const byLine = new Map();
   for (const thread of threads) {
     if (thread.path !== file.path || !thread.line || thread.outdated || thread.subjectType === "FILE") continue;
@@ -234,6 +250,9 @@ function patchView(file, threads, split, wrap, highlightsSyntax, hideWhitespace,
         inDiff: true, showOutdated: !mobile, expanded: expandedThreads.has(thread.id),
         anchor: index === 0 ? key : undefined,
       })).join("");
+      if (side === "RIGHT") existing += (annotations?.get(number) ?? []).map(item =>
+        `<aside class="check-annotation"><strong>${escape(label(item.level))} · ${escape(item.checkName)}</strong>
+          <p>${escape(item.message)}</p></aside>`).join("");
       pending += (pendingByLine.get(key) ?? []).map(({comment, index}) =>
         `<article class="pending-line"><strong>Pending</strong> ${comment.startLine ? `Lines ${escape(lineLabel(comment))}` : ""}
           <p>${escape(comment.body)}</p>${button("Remove", "removeLine", index)}</article>`).join("");
@@ -286,6 +305,8 @@ export function createDetail({ element, engine, onClose, onUpdate, onSelect, onS
   let message = "";
   let busy = false;
   let mergeVisible = false;
+  const diagnostics = new Map();
+  const annotationRows = new WeakMap();
   let commit;
   let commitFiles;
   let scopeRequest = 0;
@@ -491,6 +512,7 @@ export function createDetail({ element, engine, onClose, onUpdate, onSelect, onS
     queued = drafts.get(id)?.lines ?? [];
     inlineTarget = undefined;
     mergeVisible = false;
+    diagnostics.clear();
     composer = undefined;
     draftQuote = "";
     diffFind = false;
@@ -659,6 +681,9 @@ export function createDetail({ element, engine, onClose, onUpdate, onSelect, onS
       // the list pick up the row from local state (no request).
       const moved = next?.pr?.updatedSha && summary?.updatedSha && (next.pr.updatedSha !== summary.updatedSha || next.pr.baseRef !== summary.baseRef);
       if (moved) summary = {...summary, updatedSha: next.pr.updatedSha, baseRef: next.pr.baseRef};
+      if (moved) {
+        diagnostics.clear();
+      }
       if (data) scroll = scrollPosition();
       // A refresh keeps the ticket on screen while `detailTicket` fetches it again.
       if (next?.ticketPending && data?.pr?.id === id && data.linear) next.linear ??= data.linear;
@@ -1812,10 +1837,76 @@ export function createDetail({ element, engine, onClose, onUpdate, onSelect, onS
   function fileListInfo(files) {
     const unresolved = countFileThreads(data?.threads);
     const reports = fileIndicators.state();
-    const failing = filesNamedByChecks(files, reports.failures);
+    const inferred = filesNamedByChecks(files, reports.failures.filter(report =>
+      !diagnosticFor(report.checkId)?.value?.annotations?.length));
+    const exact = new Set((data?.checks ?? []).filter(check => failingCheck.test(checkState(check)))
+      .flatMap(check => diagnosticFor(check.id)?.value?.annotations?.map(item => item.path) ?? []));
+    const failing = new Set([...exact, ...inferred]);
     const conflicts = filesConflictingWithBase(data?.files ?? files, reports.basePaths);
     const bookmarks = new Set(data?.bookmarks ?? []);
-    return {bookmarks, unresolved, failing, conflicts};
+    return {bookmarks, unresolved, failing, conflicts, exact};
+  }
+
+  function diagnosticFor(id) {
+    const pr = source();
+    const check = data?.checks?.find(item => item.id === id);
+    const entry = diagnostics.get(id);
+    if (entry && check && entry.key === diagnosticKey(pr, check)) return entry;
+  }
+
+  function diagnosticKey(pr, check) {
+    return JSON.stringify([pr.id, pr.updatedSha, pr.baseRef, check.id, check.state, check.completedAt]);
+  }
+
+  async function loadCheckDiagnostics(checkId) {
+    const pr = source();
+    const check = data?.checks?.find(item => item.id === checkId);
+    if (!check || !pr.updatedSha || !pr.baseRef || diagnosticFor(checkId)?.loading) return;
+    const key = diagnosticKey(pr, check);
+    const entry = {key, loading: true};
+    diagnostics.set(checkId, entry);
+    refreshFailureAndFileIndicators();
+    try {
+      const result = await engine("checkDiagnostics", {
+        id: pr.id, head: pr.updatedSha, base: pr.baseRef, checkId,
+      });
+      if (diagnosticFor(checkId) !== entry) return;
+      if (result?.headSha !== pr.updatedSha || result.checkId !== checkId) throw new Error(revisionChanged);
+      entry.value = result;
+    } catch (cause) {
+      entry.error = String(cause);
+    } finally {
+      entry.loading = false;
+    }
+  }
+
+  function annotationTarget(item) {
+    if (!item) return;
+    const file = data?.files?.find(file => file.path === item.path);
+    if (!file) return;
+    const patch = effectiveFile(file, rebuilt.state(source(), file, {commit: undefined}));
+    return annotationLine(annotationLines(patch), item);
+  }
+
+  function annotationLines(file) {
+    const cached = annotationRows.get(file);
+    if (cached && cached.hideWhitespace === hideWhitespace) return cached.lines;
+    const lines = patchRows(file, false, hideWhitespace).flat().filter(line => Number.isInteger(line?.right));
+    annotationRows.set(file, {hideWhitespace, lines});
+    return lines;
+  }
+
+  function annotationsFor(file) {
+    if (commit || !diagnostics.size) return undefined;
+    const byLine = new Map();
+    for (const check of data.checks ?? []) {
+      for (const item of diagnosticFor(check.id)?.value?.annotations ?? []) {
+        if (item.path !== file.path) continue;
+        const line = annotationLine(annotationLines(file), item);
+        if (line) byLine.set(line.right, [...byLine.get(line.right) ?? [], {...item, checkName: check.name}]);
+      }
+    }
+    return byLine;
   }
 
   function selectCheckIndicators(includeBase = true) {
@@ -1996,7 +2087,7 @@ export function createDetail({ element, engine, onClose, onUpdate, onSelect, onS
   }
 
   function macFileRows(listed, info) {
-    const {bookmarks, unresolved, failing, conflicts} = info;
+    const {bookmarks, unresolved, failing, conflicts, exact} = info;
     const memory = fileListState;
     const baseChanged = escape(`${source().baseRef} also changed this file. A conflict is likely here.`);
     return fileTreeRows(listed, memory).map(row => {
@@ -2019,8 +2110,9 @@ export function createDetail({ element, engine, onClose, onUpdate, onSelect, onS
         ${threadCount ? `<button type="button" class="file-comment-count" data-detail="fileComments" data-value="${fullPath}"
           aria-label="Show ${threadCount} unresolved review thread${threadCount === 1 ? "" : "s"} in ${fullPath}"
           title="Jump to the first unresolved review thread">${icon("bubble", "", "bubble.left.fill")}${threadCount}</button>` : ""}
-        ${failing.has(file.path) ? `<span class="file-check-warning" role="img" aria-label="Named in a failing check's output"
-          title="Named in a failing check's output">${icon("warning", "", "exclamationmark.triangle.fill")}</span>` : ""}
+        ${failing.has(file.path) ? `<span class="file-check-warning" role="img"
+          aria-label="${exact.has(file.path) ? "CI annotation" : "Inferred from a failing check's log"}"
+          title="${exact.has(file.path) ? "CI annotation" : "Inferred from a failing check's log"}">${icon("warning", "", "exclamationmark.triangle.fill")}</span>` : ""}
         ${conflicts.has(file.path) ? `<span class="file-conflict-warning" role="img" aria-label="${baseChanged}" title="${baseChanged}">${icon("merge")}</span>` : ""}
         ${diffStats(file, true)}</div>`;
     }).join("") || emptyFileList();
@@ -2458,7 +2550,7 @@ export function createDetail({ element, engine, onClose, onUpdate, onSelect, onS
     const body = folded ? startsFolded(file) ? `<div class="folded-note"><span>${file.status === "removed" ? "Deleted file" : mobile ?
         `Large diff · ${size} lines` : `Large diff — ${size.toLocaleString("en-US")} changed lines`}</span>${button("Show diff", "foldFile")}</div>` : ""
       : contents === undefined ? preview ?? unavailable ?? patchView(shown, data.threads ?? [], split, wrap, highlightsSyntax, hideWhitespace, {
-        target: draft?.subjectType === "FILE" ? undefined : draft, queued, mobile, allowsComments: !commit, inlineError: message, expandedThreads, rows, context, renderThread,
+        target: draft?.subjectType === "FILE" ? undefined : draft, queued, mobile, allowsComments: !commit, inlineError: message, expandedThreads, rows, context, renderThread, annotations: annotationsFor(shown),
       }) : `<pre class="patch full-file"><code>${highlightsSyntax ? highlightFile(contents, file.path) : escape(contents)}</code></pre>`;
     return `<section class="file-panel">${part === "all" ? header : ""}${part === "all" || part === "body" ? intro : ""}${body}</section>`;
   }
@@ -2650,7 +2742,8 @@ ${escape(text)}</pre>` : "";
   }
 
   function checksPanel() {
-    return `<div data-check-panel>${checkRows()}</div>`;
+    return `<p class="muted check-provenance">CI on the pull request head. GitHub may check a separate test merge revision.</p>
+      <div data-check-panel>${checkRows()}</div>`;
   }
 
   function refreshCheckDurations() {
@@ -2673,6 +2766,38 @@ ${escape(text)}</pre>` : "";
     return "";
   }
 
+  function checkProvenance(item) {
+    if (!item.kind) return "";
+    return [item.kind === "statusContext" ? "Commit status" : "Check run",
+      item.producer, item.required === true ? "Required" : item.required === false ? "Optional" : ""]
+      .filter(Boolean).join(" · ");
+  }
+
+  function diagnosticsPanel(check) {
+    if (check.kind !== "checkRun" && !check.databaseId) return "";
+    const state = diagnosticFor(check.id);
+    if (state?.loading) return '<p class="muted" role="status">Loading CI diagnostics…</p>';
+    const load = button(state ? "Reload diagnostics" : "Show CI diagnostics", "checkDiagnostics", check.id);
+    if (!state?.value) return `${load}${state?.error ? `<p class="muted">${escape(state.error)}</p>` : ""}`;
+    const result = state.value;
+    const annotations = result.annotations ?? [];
+    const list = annotations.map((item, index) => {
+      const where = annotationText(item);
+      const destination = annotationTarget(item)
+        ? button(where, "jumpAnnotation", JSON.stringify([check.id, index]))
+        : `<span>${escape(where)} <small class="muted">· Outside the loaded diff</small></span>`;
+      return `<li>${destination}<small>${escape(label(item.level))}</small><p>${escape(item.message)}</p></li>`;
+    }).join("");
+    return `<section class="check-diagnostics" aria-label="CI diagnostics">
+      ${list ? `<ul>${list}</ul>` : result.annotationError ? "" : '<p class="muted">GitHub returned no annotations.</p>'}
+      ${result.annotationError ? `<p class="muted">${escape(result.annotationError)}</p>` : ""}
+      ${result.annotationsTruncated ? '<p class="muted">More annotations are available on GitHub.</p>' : ""}
+      ${result.rerunError ? `<p class="muted">${escape(result.rerunError)}</p>` : ""}
+      <div class="activity-actions">${result.canRerun ? button("Re-run job and dependents…", "rerunVerifiedJob", check.id) : ""}
+        ${result.providerUrl ? externalLink("Open check on provider", result.providerUrl) : ""}${load}</div>
+    </section>`;
+  }
+
   function phoneCheckRow(item) {
     const state = checkState(item);
     const appearance = failingCheck.test(state) ? ["negative", "failureCheck", "xmark.octagon.fill"]
@@ -2684,11 +2809,14 @@ ${escape(text)}</pre>` : "";
     const [tone, glyph, symbol] = appearance;
     const { text: duration, clock = "" } = checkDuration(item, true);
     const workflow = item.workflow && item.workflow !== item.name ? item.workflow :
-      item.appName || (item.actionsJob ? "GitHub Actions" : "");
+      item.appName || (item.producer === "github-actions" ? "GitHub Actions" : item.producer) ||
+      (!item.kind && item.actionsJob ? "GitHub Actions" : "");
+    const provenance = checkProvenance(item);
     return `<article class="phone-check-row">
       <span class="phone-check-status ${tone}" role="img" aria-label="${escape(label(state))}">${icon(glyph, "", symbol)}</span>
       <div class="phone-check-text"><span>${escape(item.name)}</span>
-        ${workflow || duration ? `<small>${workflow ? `<span>${escape(workflow)}</span>` : ""}${duration ? `<span${clock}>${duration}</span>` : ""}</small>` : ""}</div>
+        ${workflow || duration ? `<small>${workflow ? `<span>${escape(workflow)}</span>` : ""}${duration ? `<span${clock}>${duration}</span>` : ""}</small>` : ""}
+        ${provenance ? `<small>${escape(provenance)}</small>` : ""}${diagnosticsPanel(item)}</div>
       ${checkRunLink(item, "phone-check-link", "arrow.up.forward.app")}</article>`;
   }
 
@@ -2745,6 +2873,7 @@ ${escape(text)}</pre>` : "";
       const [tone, glyph, symbol] = appearance;
       const heading = `<span class="check-status ${tone}" role="img" aria-label="${escape(label(state))}">${icon(glyph, "", symbol)}</span>
         <span class="check-name">${escape(item.name)}</span>${report?.stepName ? `<small class="check-step">${escape(report.stepName)}</small>` : ""}
+        ${checkProvenance(item) ? `<small class="check-provenance">${escape(checkProvenance(item))}</small>` : ""}
         <small class="check-duration"${clock}>${duration}</small>`;
       return `<article class="check-record">
         ${expandable ? `<button type="button" class="check-heading" data-detail="toggleFailure" data-value="${escape(item.id)}"
@@ -2756,22 +2885,19 @@ ${escape(text)}</pre>` : "";
           <div class="failure-actions">${failureText(report) ? `<button type="button" class="check-copy" data-detail="copyFailure"
             data-value="${escape(item.id)}">${icon("files", "", "doc.on.doc")}Copy excerpt</button>` : ""}
           ${logLink}</div>` : `<small class="muted">${!failures || failures.loading ? "Reading logs…" : "No log excerpt could be extracted for this check."}</small>
-          ${failures && !failures.loading ? logLink : ""}`}</div>` : ""}</article>`;
+          ${logLink}`}</div>` : ""}${diagnosticsPanel(item)}</article>`;
     };
     const suspect = [...reports.values()].filter(({category}) => category === "timeout" || category === "infrastructure").length;
     const hint = !suspect ? "" : suspect === reports.size ? "All failures look like infrastructure or timeouts — a re-run may be enough"
       : `${suspect} of ${reports.size} failures look infrastructural`;
     const failed = checks.find(check => failingCheck.test(checkState(check)));
-    const checkURL = check => check?.url || check?.detailsUrl;
-    const rerunURL = checkURL(failed) || checks.map(checkURL).find(Boolean);
     const rollup = source().checks;
     const failedRollup = Boolean(failed) || failingCheck.test(rollup ?? "");
     const runningRollup = runningCheck.test(rollup ?? "");
     return truncated + `<p class="check-summary">
       <span class="${failedRollup ? "negative" : runningRollup ? "pending" : "positive"}">${failedRollup ? icon("failureCheck", "", "xmark.octagon.fill")
         : runningRollup ? icon("clock") : icon("successCheck", "", "checkmark.circle.fill")}</span>
-      ${checkCounts(checks) || "No results yet"}${hint ? `<small>${escape(hint)}</small>` : ""}
-      ${rerunURL ? `<span class="check-rerun" title="Open the CI run so you can re-run failed jobs">${externalLink("Re-run", rerunURL)}</span>` : ""}</p>` + groupOrder.map(([title, items]) => {
+      ${checkCounts(checks) || "No results yet"}${hint ? `<small>${escape(hint)}</small>` : ""}</p>` + groupOrder.map(([title, items]) => {
       const ordered = [...items].sort((a, b) => stateWeight(checkState(a)) - stateWeight(checkState(b)) || (a.name ?? "").localeCompare(b.name ?? ""));
       return `<section class="review-block check-group"><h3>${escape(title)}</h3><div class="check-list">${ordered.map(checkRow).join("")}</div></section>`;
     }).join("");
@@ -3206,6 +3332,43 @@ ${escape(text)}</pre>` : "";
         scopeRequest++;
         inlineTarget = {path, subjectType: "FILE", body: ""};
         break;
+      case "checkDiagnostics":
+        await loadCheckDiagnostics(value);
+        break;
+      case "jumpAnnotation": {
+        const [checkId, index] = JSON.parse(value);
+        const item = diagnosticFor(checkId)?.value?.annotations?.[index];
+        const line = annotationTarget(item);
+        if (!line) return;
+        if (commit) await selectDiffScope("");
+        if (selected !== id || diagnosticFor(checkId)?.value?.annotations?.[index] !== item) return;
+        changeTab("files");
+        fileListState.scope = "all";
+        fileListState.filter = "";
+        bookmarkFilter = false;
+        switchFile(item.path);
+        fileFolds.set(path, false);
+        renderedMarkdown.delete(path);
+        render();
+        stream.jump(path, line.id, "RIGHT");
+        return;
+      }
+      case "rerunVerifiedJob": {
+        const entry = diagnosticFor(value);
+        if (!entry?.value?.canRerun) return;
+        const pr = source();
+        const check = data.checks.find(item => item.id === value);
+        if (!await confirmPullRequestAction({title: "Re-run job and dependents?", action: "Re-run job",
+          description: [check.name, "GitHub will start another attempt for this job and jobs that depend on it."]}) ||
+          diagnosticFor(value) !== entry) return;
+        await write("rerunVerifiedJob", {checkId: value, head: pr.updatedSha, base: pr.baseRef}, {reload: false});
+        if (diagnosticFor(value) === entry) {
+          entry.value.canRerun = false;
+          showMessage("GitHub accepted the re-run request.");
+          await onUpdate();
+        }
+        break;
+      }
       case "inlineForm": {
         if (!value) inlineTarget = undefined;
         else if (!commit && fileContents === undefined) {

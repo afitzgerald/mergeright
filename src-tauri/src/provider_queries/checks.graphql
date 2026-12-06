@@ -2,7 +2,7 @@ query Checks($id: ID!) {
   rateLimit { limit remaining resetAt cost }
   node(id: $id) {
     ... on PullRequest {
-      state
+      state baseRefName
       commits(last: 1) {
         nodes {
           commit {
@@ -11,13 +11,15 @@ query Checks($id: ID!) {
               state
               contexts(first: 100) {
                 totalCount
+                pageInfo { hasNextPage }
                 nodes {
                   __typename
                   ... on CheckRun {
-                    id name conclusion status detailsUrl startedAt completedAt
-                    checkSuite { workflowRun { workflow { name } } }
+                    id databaseId name conclusion status detailsUrl startedAt completedAt
+                    isRequired(pullRequestId: $id)
+                    checkSuite { app { slug } workflowRun { workflow { name } } }
                   }
-                  ... on StatusContext { context state targetUrl createdAt }
+                  ... on StatusContext { id context state targetUrl createdAt creator { login } isRequired(pullRequestId: $id) }
                 }
               }
             }

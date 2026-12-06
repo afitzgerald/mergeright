@@ -130,6 +130,11 @@ In Files, **Comment on file** opens a comment on the whole file. Line threads wh
 moved remain under changed-code comments. The reviewer picker starts with GitHub's suggestions
 for this pull request; type to search for other people or teams.
 
+In Checks, **Show CI diagnostics** loads annotations for a check. An annotation links to the Files
+diff when its exact path and line range match the current revision. Log-derived file warnings
+are marked as inferred. Where GitHub verifies an Actions job and the viewer has access,
+**Re-run job and dependents** requests another attempt.
+
 ### Re-reviewing a pull request
 
 A re-review opens Files at **Changes since my last review** when the head has changed.

@@ -31,8 +31,10 @@ macro_rules! query {
 }
 
 mod conversation;
+mod diagnostics;
 mod merge;
 mod traffic;
+pub(crate) use diagnostics::{check_diagnostics, rerun_verified_job};
 pub(crate) use merge::{merge_preview, poll_merge, prepare_merge};
 
 static HTTP: LazyLock<Result<Client, String>> = LazyLock::new(|| {
@@ -2438,47 +2440,22 @@ fn collect_checks(rollup: &Value, host: &str) -> Checks {
         .as_u64()
         .and_then(|value| u32::try_from(value).ok())
         .map(|total| total.saturating_sub((decoded - runs.len()) as u32));
-    let complete = count.is_none_or(|count| count as usize <= runs.len());
     Checks {
-        rollup: check_rollup(text(&rollup["state"]), &runs, complete),
+        rollup: match text(&rollup["state"]) {
+            "SUCCESS" => "success",
+            "PENDING" | "EXPECTED" => "pending",
+            "FAILURE" | "ERROR" => "failure",
+            _ => "none",
+        },
         count,
         runs,
         ..Checks::default()
     }
 }
 
-fn check_rollup(raw: &str, checks: &[Value], complete: bool) -> &'static str {
-    match raw {
-        "SUCCESS" => return "success",
-        "PENDING" | "EXPECTED" => return "pending",
-        "FAILURE" | "ERROR" => {}
-        _ => return "none",
-    }
-    if !complete {
-        return "failure";
-    }
-    if checks.is_empty()
-        || checks.iter().any(|check| {
-            matches!(
-                text(&check["state"]),
-                "failure" | "timed_out" | "action_required"
-            )
-        })
-    {
-        return "failure";
-    }
-    if checks.iter().any(|check| check["state"] == "pending") {
-        "pending"
-    } else if checks.iter().any(|check| check["state"] == "success") {
-        "success"
-    } else {
-        "none"
-    }
-}
-
 fn check_rows(rollup: &Value, host: &str) -> (Vec<Value>, usize) {
     let mut checks = Vec::<Value>::new();
-    let mut by_name = HashMap::new();
+    let mut seen_ids = HashSet::new();
     let mut decoded = 0;
     for check in nodes(&rollup["contexts"]) {
         let name = check["name"]
@@ -2489,6 +2466,12 @@ fn check_rows(rollup: &Value, host: &str) -> (Vec<Value>, usize) {
             continue;
         }
         decoded += 1;
+        let kind = if check["name"].is_string() { "checkRun" } else { "statusContext" };
+        if let Some(id) = check["id"].as_str() {
+            if !seen_ids.insert((kind, id)) {
+                continue;
+            }
+        }
         let workflow = &check["checkSuite"]["workflowRun"]["workflow"]["name"];
         let url = check["detailsUrl"]
             .as_str()
@@ -2515,21 +2498,12 @@ fn check_rows(rollup: &Value, host: &str) -> (Vec<Value>, usize) {
             None if check["status"] == "COMPLETED" => "neutral".to_owned(),
             None => "pending".to_owned(),
         };
-        let row = json!({ "id": check["id"].as_str().map(str::to_owned).unwrap_or_else(|| format!("status:{name}")),
+        let producer = check["checkSuite"]["app"]["slug"].as_str().or_else(|| check["creator"]["login"].as_str());
+        checks.push(json!({ "id": check["id"].as_str().map(str::to_owned).unwrap_or_else(|| format!("{kind}:{decoded}:{name}")),
             "name": name, "state": status, "url": url, "workflow": workflow, "startedAt": started,
             "completedAt": completed, "externalId": external_id, "jobId": external_id.as_ref().filter(|_| actions_job),
-            "runId": run_id, "actionsJob": actions_job });
-        let key = (name, text(workflow));
-        if let Some(&index) = by_name.get(&key) {
-            let previous: &Value = &checks[index];
-            let previous_started = previous["startedAt"].as_str();
-            if started.is_none() || (previous_started.is_some() && started >= previous_started) {
-                checks[index] = row;
-            }
-        } else {
-            by_name.insert(key, checks.len());
-            checks.push(row);
-        }
+            "runId": run_id, "actionsJob": actions_job, "kind": kind, "producer": producer,
+            "databaseId": check["databaseId"], "required": check["isRequired"] }));
     }
     (checks, decoded)
 }
@@ -2543,7 +2517,8 @@ fn selected_checks(response: &Value, pr: &PullRequest, host: &str) -> Result<Che
         _ => return Err("GitHub did not return the selected pull request’s state.".into()),
     };
     let head = &nodes(&node["commits"]).last().unwrap_or(&Value::Null)["commit"];
-    let head_matches = !pr.updated_sha.is_empty() && head["oid"].as_str() == Some(&pr.updated_sha);
+    let head_matches = !pr.updated_sha.is_empty() && head["oid"].as_str() == Some(&pr.updated_sha)
+        && (pr.base_ref.is_empty() || node["baseRefName"].as_str() == Some(&pr.base_ref));
     let mut checks = if head_matches {
         collect_checks(&head["statusCheckRollup"], host)
     } else {
@@ -2640,7 +2615,7 @@ pub async fn detail(account: &Account, token: &str, pr: &PullRequest) -> Result<
     };
     let (result, (alerts, checks)) = tokio::try_join!(
         conversation,
-        async { Ok(tokio::join!(alerts, github.graphql(query!("checks"), json!({ "id": pr.node_id })))) },
+        async { Ok(tokio::join!(alerts, github.checks_for(pr, &account.host))) },
     )?;
     let repository = &result["repository"];
     let detail = &repository["pullRequest"];
@@ -2663,22 +2638,13 @@ pub async fn detail(account: &Account, token: &str, pr: &PullRequest) -> Result<
         }
     }
     let checks = match checks {
-        Ok(checks) => {
-            let head = &nodes(&checks["node"]["commits"])
-                .last()
-                .unwrap_or(&Value::Null)["commit"];
-            if pr.updated_sha.is_empty() || head["oid"].as_str() == Some(&pr.updated_sha) {
-                collect_checks(&head["statusCheckRollup"], &account.host)
-            } else {
-                errors.insert(
-                    "checks".into(),
-                    json!("GitHub returned checks for a different revision."),
-                );
-                Checks::default()
-            }
+        Ok(checks) if checks.head_matches => checks,
+        Ok(_) => {
+            errors.insert("checks".into(), json!("GitHub returned checks for a different revision."));
+            Checks::default()
         }
         Err(error) => {
-            errors.insert("checks".into(), json!(error));
+            errors.insert("checks".into(), json!(error.message));
             Checks::default()
         }
     };
@@ -3230,15 +3196,6 @@ pub async fn action(
         }
         "labels" => github.rest(Method::PUT, github.endpoint(&["repos", owner, repo, "issues", &number, "labels"])?,
             Some(json!({ "labels": payload["labels"].as_array().ok_or("Missing labels")? }))).await,
-        "rerun" => {
-            let url = if let Ok(job) = positive_id(&payload, "jobId") {
-                github.endpoint(&["repos", owner, repo, "actions", "jobs", &job, "rerun"])?
-            } else {
-                let run = positive_id(&payload, "runId")?;
-                github.endpoint(&["repos", owner, repo, "actions", "runs", &run, "rerun-failed-jobs"])?
-            };
-            github.rest(Method::POST, url, None).await
-        }
         "checkLog" => check_log(&github, owner, repo, &payload).await,
         "fileContents" => {
             let path = required(&payload, "path")?;
@@ -4499,7 +4456,7 @@ mod tests {
     }
 
     #[test]
-    fn selected_checks_report_deduplicated_counts_and_pr_state_for_exact_head() {
+    fn selected_checks_preserve_distinct_runs_and_pr_state_for_exact_head() {
         let pr = PullRequest {
             updated_sha: "selected-head".into(),
             ..PullRequest::default()
@@ -4515,9 +4472,10 @@ mod tests {
         let selected = selected_checks(&response, &pr, "github.com").unwrap();
         assert!(selected.head_matches);
         assert_eq!(selected.state.as_deref(), Some("open"));
-        assert_eq!(selected.count, Some(1));
-        assert_eq!(selected.rollup, "success");
-        assert_eq!(selected.runs[0]["id"], "b");
+        assert_eq!(selected.count, Some(2));
+        assert_eq!(selected.rollup, "failure");
+        assert_eq!(selected.runs[0]["id"], "a");
+        assert_eq!(selected.runs[1]["id"], "b");
         response["node"]["commits"]["nodes"][0]["commit"]["statusCheckRollup"]["contexts"]
             ["totalCount"] = json!(3);
         assert_eq!(
@@ -4945,12 +4903,13 @@ mod tests {
     }
 
     #[test]
-    fn a_queued_rerun_supersedes_an_old_failure() {
+    fn distinct_check_runs_preserve_the_provider_rollup() {
         let mut rollup = json!({"state":"FAILURE","contexts":{"totalCount":2,"nodes":[
             {"id":"old","name":"unit","conclusion":"FAILURE","startedAt":"2026-01-01T00:00:00Z"},
             {"id":"new","name":"unit","status":"QUEUED"}
         ]}});
-        assert_eq!(collect_checks(&rollup, "github.com").rollup, "pending");
+        assert_eq!(collect_checks(&rollup, "github.com").runs.len(), 2);
+        assert_eq!(collect_checks(&rollup, "github.com").rollup, "failure");
         rollup["contexts"]["totalCount"] = json!(3);
         assert_eq!(collect_checks(&rollup, "github.com").rollup, "failure");
     }
