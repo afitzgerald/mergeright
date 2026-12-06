@@ -162,7 +162,7 @@ test("the Mac file filter narrows the diff stream but keeps the open file", asyn
   assert.match(open.html(), /class="diff-file-count">3 files</);
 });
 
-test("an outdated anchored thread labels a Mac diff row and the iPhone line sheet", async () => {
+test("an outdated anchored thread stays in changed-code comments on Mac and iPhone", async () => {
   const file = {path:"status.rb", patch:"@@ -1 +1 @@\n-old\n+new"};
   const createdAt = new Date(Date.now() - 90_000).toISOString();
   const url = "https://example.test/comment";
@@ -172,17 +172,17 @@ test("an outdated anchored thread labels a Mac diff row and the iPhone line shee
       comments:[{author:"reviewer", body:"On earlier code", createdAt, url}]}],
   } : null;
   const mac = detailScreen("desktop", "files", false, fixture);
-  const label = /class="muted">Outdated<\/span>/;
   const macDiff = await mac("p");
-  assert.match(macDiff, label);
+  assert.match(macDiff, /outdated-strip[\s\S]*On earlier code/);
   const phone = detailScreen("mobile", "files", false, fixture);
   await phone("p");
   await phone.click("tab", "files");
   const diff = await phone.click("file", file.path);
-  assert.doesNotMatch(diff, label);
+  assert.match(diff, /class="outdated-bar"/);
   const sheet = await phone.click("inlineForm", "RIGHT:1");
-  assert.match(sheet, /iphone-inline-sheet[\s\S]*class="muted">Outdated<\/span>/);
-  for (const markup of [macDiff, diff, sheet.split('<dialog class="iphone-inline-sheet"')[1]]) {
+  assert.doesNotMatch(sheet, /iphone-inline-sheet[\s\S]*On earlier code/);
+  const changed = await phone.click("outdated");
+  for (const markup of [macDiff, changed]) {
     assert.ok(markup.includes(`<time datetime="${createdAt}" title="`));
     assert.match(markup, /<a href="https:\/\/example\.test\/comment"[^>]*>1m<\/a><\/time>/);
   }
@@ -605,7 +605,7 @@ test("an inbox conflict blocks a merge while the mergeability recheck is in flig
   assert.deepEqual(writes, []);
 });
 
-test("Mac Re-run links to the first failing run and falls back to the first run link", async () => {
+test("a CI link by itself cannot offer a job rerun", async () => {
   const fallback = "https://ci.example.test/runs/1";
   const failure = "https://ci.example.test/runs/2";
   const checks = [
@@ -617,15 +617,9 @@ test("Mac Re-run links to the first failing run and falls back to the first run 
     pr: {id: "pr", state: "open"}, checks, preferences: {firstDetailTab: "checks"},
   } : null;
   const mac = detailScreen("desktop", "checks", false, engine);
-  const summaryLink = html => html.match(/class="check-rerun"[^>]*><a href="([^"]+)" data-external>Re-run<\/a>/)?.[1];
   const failed = await mac("pr");
-  assert.equal(summaryLink(failed), failure);
-  assert.doesNotMatch(failed, /data-detail="rerun"/);
-  checks[1].url = "";
-  assert.equal(summaryLink(await mac.click("reload")), fallback);
-  checks.splice(0, 1);
-  checks[1].url = "";
-  assert.equal(summaryLink(await mac.click("reload")), undefined);
+  assert.ok(failed.includes(`href="${failure}"`));
+  assert.doesNotMatch(failed, /data-detail="rerunVerifiedJob"/);
 
   checks[0].url = failure;
   const phone = detailScreen("mobile", "conversation", false, engine);
@@ -985,7 +979,7 @@ for (const platform of ["desktop", "mobile"]) {
     assert.doesNotMatch(blocked, /data-write="merge"/);
     if (platform === "desktop") assert.match(blocked, /data-detail="mergeForm"[^>]*disabled/);
     else assert.doesNotMatch(blocked, /data-detail="mergeForm"/);
-    assert.deepEqual(calls, ["settings", "mergePreview"]);
+    assert.deepEqual(calls, ["mergeLaterOptions", "settings", "mergePreview"]);
   });
 }
 

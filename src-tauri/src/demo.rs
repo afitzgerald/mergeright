@@ -1634,7 +1634,8 @@ pub fn write(
     for item in inline {
         let id = Uuid::new_v4().to_string();
         conversation.push(json!({"fixtureType":"thread","id":id,"path":item["path"],"line":item["line"],"side":item["side"],"startLine":item["startLine"],
-            "resolved":false,"comments":[{"id":id,"author":"octocat","body":item["body"],"createdAt":chrono::Utc::now().to_rfc3339()}]}));
+            "subjectType":item["subjectType"],"resolved":false,
+            "comments":[{"id":id,"author":"octocat","body":item["body"],"createdAt":chrono::Utc::now().to_rfc3339()}]}));
         pr.unresolved_threads += 1;
     }
     if kind == "inlineComment" {

@@ -112,6 +112,7 @@ pub struct NativeStack {
 #[serde(tag = "status", rename_all = "camelCase")]
 pub enum MergeOutcome {
     Pending { uuid: String },
+    Existing { uuid: String, message: String },
     Enqueued,
     Merged,
     Failed { message: String },
@@ -122,6 +123,7 @@ impl MergeOutcome {
     pub fn message(&self) -> String {
         match self {
             Self::Pending { .. } => "Merge request pending".into(),
+            Self::Existing { message, .. } => message.clone(),
             Self::Enqueued => "In the merge queue".into(),
             Self::Merged => "Merged pull request".into(),
             Self::Failed { message } => format!("Merge failed — {message}"),
@@ -130,7 +132,7 @@ impl MergeOutcome {
     }
 
     pub fn active(&self) -> bool {
-        matches!(self, Self::Pending { .. } | Self::Enqueued | Self::Unknown)
+        matches!(self, Self::Pending { .. } | Self::Existing { .. } | Self::Enqueued | Self::Unknown)
     }
 }
 
@@ -160,6 +162,9 @@ pub struct PullRequest {
     #[serde(skip)]
     pub merge_request: Option<MergeOutcome>,
     pub checks: String,
+    pub required_checks: Option<String>,
+    #[serde(skip)]
+    pub merge_checks_sha: Option<String>,
     pub check_runs: Vec<serde_json::Value>,
     pub check_count: Option<u32>,
     pub review_decision: String,

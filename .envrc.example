@@ -1,4 +1,7 @@
 # Copy to .envrc and fill in, then `direnv allow`. .envrc is gitignored.
+# Public GitHub OAuth app client ID (device flow enabled). Leave unset if not registered.
+# export MERGERIGHT_GITHUB_CLIENT_ID=
+
 # TestFlight requires an App Store Connect team API key with the Admin role (see docs/signing.md).
 # Keep the .p8 outside the repo. Apple lets you download it once.
 export ASC_KEY_PATH=$HOME/.private_keys/AuthKey_XXXXXXXXXX.p8

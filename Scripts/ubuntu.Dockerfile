@@ -20,6 +20,7 @@ COPY LICENSE THIRD_PARTY_NOTICES.md WhatsNew.md ./
 ARG VERSION
 # The release's build number: What's New is compiled in with it (src-tauri/src/whats_new.rs).
 ARG XC_BUILD
+ARG MERGERIGHT_GITHUB_CLIENT_ID
 ARG TARGETARCH
 RUN --mount=type=cache,target=/usr/local/cargo/registry \
     --mount=type=cache,id=mergeright-target-${TARGETARCH},target=/src/src-tauri/target,sharing=locked \

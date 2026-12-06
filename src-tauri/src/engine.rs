@@ -1,6 +1,8 @@
 use crate::model::{now, Account, Label, MergeOutcome, Preferences, PullRequest, SavedFilter};
 use crate::{
-    attachment, demo, file_preview, github, linear, platform, rebuilt_patch,
+    attachment, demo, file_preview, github,
+    github_credentials::{self, Credentials, DevicePoll},
+    linear, platform, rebuilt_patch,
     storage::{self, MergeAttempt, ReviewMark, Storage, Stored},
     triage,
 };
@@ -57,6 +59,7 @@ struct Core {
     refresh_gate: Mutex<()>,
     write_gate: Mutex<()>,
     linear_gate: Mutex<()>,
+    github_credentials: Credentials,
     storage: Storage,
     app: Option<AppHandle>,
     demo: bool,
@@ -290,6 +293,16 @@ impl Engine {
             stored.accounts = vec![demo::account()];
             stored.pull_requests = demo::pull_requests();
             stored.synced_at = Some(now());
+        } else {
+            let mut unsupported = HashSet::new();
+            for account in &mut stored.accounts {
+                if !github::is_supported_host(&account.host) {
+                    account.enabled = false;
+                    unsupported.insert(account.id.clone());
+                }
+            }
+            stored.pull_requests.retain(|pr| !unsupported.contains(&pr.account_id));
+            stored.inbox_omissions.retain(|id, _| !unsupported.contains(id));
         }
         stored.apply_merge_requests();
         drop_redundant_follows(&mut stored.pull_requests);
@@ -347,6 +360,7 @@ impl Engine {
             }),
             refresh_gate: Mutex::new(()),
             write_gate: Mutex::new(()),
+            github_credentials: Credentials::default(),
             storage,
             linear_gate: Mutex::new(()),
             app,
@@ -450,7 +464,7 @@ impl Engine {
         let Some(request) = self.begin_check_request().await else {
             return;
         };
-        let Some(token) = storage::secret(&request.account.id) else {
+        let Ok(token) = self.account_token(&request.account, request.account_epoch).await else {
             return;
         };
         let checks = github::fetch_checks(&request.account, &token, &request.pr).await;
@@ -677,10 +691,11 @@ impl Engine {
                 .filter(|(_, a)| a.account_id == account.id && a.outcome.active())
                 .map(|(id, a)| (id.clone(), a.clone()))
                 .collect();
+            let engine = self.clone();
             tasks.spawn(async move {
                 let mut merge_updates = Vec::new();
-                let result = match storage::secret(&account.id) {
-                    Some(token) => {
+                let result = match engine.account_token(&account, account_epoch).await {
+                    Ok(token) => {
                         for (id, attempt) in attempts {
                             match github::poll_merge(&account, &token, &attempt).await {
                                 Ok(Some(outcome)) if outcome != attempt.outcome => {
@@ -692,11 +707,7 @@ impl Engine {
                         }
                         github::fetch_inbox(&account, &token, &followed, refresh).await
                     }
-                    None => Err(
-                        "Open Settings and reconnect this account to restore Keychain access."
-                            .to_owned()
-                            .into(),
-                    ),
+                    Err(error) => Err(error.into()),
                 };
                 ((account, account_epoch, result), merge_updates)
             });
@@ -1212,27 +1223,26 @@ impl Engine {
             }
             "deviceCode" => {
                 self.real_mode()?;
-                let client_id =
-                    oauth_id().ok_or("GitHub device flow is disabled in this build.")?;
-                let host = account_host(field(&payload, "host")?)?;
-                github::request_device_code(&host, &client_id).await
+                let client_id = github_credentials::client_id()
+                    .ok_or("GitHub device flow is disabled in this build.")?;
+                let host = payload["host"].as_str().unwrap_or("github.com");
+                self.0.github_credentials.request_code(host, &client_id).await
             }
             "devicePoll" => {
                 self.real_mode()?;
-                let client_id =
-                    oauth_id().ok_or("GitHub device flow is disabled in this build.")?;
-                let host = account_host(field(&payload, "host")?)?;
-                let response =
-                    github::poll_device_code(&host, &client_id, field(&payload, "deviceCode")?)
-                        .await?;
-                if let Some(token) = response["access_token"]
-                    .as_str()
-                    .filter(|token| !token.is_empty())
+                let client_id = github_credentials::client_id()
+                    .ok_or("GitHub device flow is disabled in this build.")?;
+                let host = github::github_dot_com(payload["host"].as_str().unwrap_or("github.com"))?;
+                match self.0.github_credentials
+                    .poll_code(&host, &client_id, field(&payload, "deviceCode")?)
+                    .await?
                 {
-                    self.add_account(&host, token).await?;
-                    Ok(json!({"authorized":true}))
-                } else {
-                    Ok(response)
+                    DevicePoll::Authorized(credential) => {
+                        self.store_github_account(host, &credential.access_token, &credential.encode()?)
+                            .await?;
+                        Ok(json!({"authorized":true}))
+                    }
+                    DevicePoll::Status(response) => Ok(response),
                 }
             }
             "requestNotifications" => {
@@ -1277,6 +1287,10 @@ impl Engine {
             "fileFailures" => self.file_failures(&payload).await,
             "baseChangedPaths" => self.base_changed_paths(&payload).await,
             "attachment" => self.attachment(&payload).await,
+            "conversationPage" | "checkDiagnostics" | "queueDetail" | "mergeLaterOptions" => {
+                let pr = self.pull_request(payload["id"].as_str()).await?;
+                self.perform_write_unlocked(pr, action, payload).await
+            }
             "bookmark" => self.toggle_bookmark(&payload).await,
             "muteRepo" | "muteAuthor" => self.mute(action, &payload).await,
             "mergePreview" => {
@@ -1604,7 +1618,7 @@ impl Engine {
                 .stored
                 .accounts
                 .iter()
-                .filter(|account| storage::secret(&account.id).is_none())
+                .filter(|account| github::is_supported_host(&account.host) && storage::secret(&account.id).is_none())
                 .map(|account| account.id.clone())
                 .collect()
         };
@@ -1618,7 +1632,7 @@ impl Engine {
             "preferences":state.stored.preferences,
             "demo":self.0.demo,
             "linearConfigured":state.linear_configured,
-            "oauthAvailable":oauth_id().is_some(),
+            "oauthAvailable":github_credentials::client_id().is_some(),
             "whatsNewAvailable":!crate::whats_new::bundled().is_empty(),
             "syncedAt":state.stored.synced_at,
             "syncError":state.error,
@@ -1715,23 +1729,39 @@ impl Engine {
         if token.is_empty() {
             return Err("Enter a GitHub token.".into());
         }
-        let host = account_host(host)?;
+        let host = github::github_dot_com(host)?;
+        self.store_github_account(host, token, token).await
+    }
+
+    async fn store_github_account(
+        &self,
+        host: String,
+        token: &str,
+        saved: &str,
+    ) -> Result<Value, String> {
         let profile = github::account(&host, token).await?;
         let account = {
             let _guard = self.0.write_gate.lock().await;
+            let id = self.0.state.lock().await.stored.accounts.iter()
+                .find(|account| {
+                    github::is_supported_host(&account.host)
+                        && account.login.eq_ignore_ascii_case(&profile.login)
+                })
+                .map(|account| account.id.clone())
+                .unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
+            let mut credential = self.0.github_credentials.lock(&id).await;
             let mut state = self.0.state.lock().await;
             let mut candidate = state.stored.clone();
-            let existing = candidate.accounts.iter_mut().find(|account| {
-                account.host == host && account.login.eq_ignore_ascii_case(&profile.login)
-            });
+            let existing = candidate.accounts.iter_mut().find(|account| account.id == id);
             let account = if let Some(existing) = existing {
                 existing.enabled = true;
+                existing.host = host;
                 existing.display_name = profile.display_name;
                 existing.avatar_url = profile.avatar_url;
                 existing.clone()
             } else {
                 let added = Account {
-                    id: uuid::Uuid::new_v4().to_string(),
+                    id,
                     host,
                     login: profile.login,
                     display_name: profile.display_name,
@@ -1743,7 +1773,7 @@ impl Engine {
             };
             candidate.had_accounts = true;
             let old = storage::secret(&account.id);
-            storage::save_secret(&account.id, token)?;
+            storage::save_secret(&account.id, saved)?;
             if let Err(error) = self.commit(&mut state, candidate) {
                 if let Some(old) = old {
                     let _ = storage::save_secret(&account.id, &old);
@@ -1752,6 +1782,7 @@ impl Engine {
                 }
                 return Err(error);
             }
+            credential.clear_pending();
             state.invalidate_account(&account.id);
             self.publish_account_configuration(&state);
             account
@@ -1791,6 +1822,11 @@ impl Engine {
         let id = field(payload, "id")?;
         {
             let _guard = self.0.write_gate.lock().await;
+            let mut credential = if action == "removeAccount" {
+                Some(self.0.github_credentials.lock(id).await)
+            } else {
+                None
+            };
             let mut state = self.0.state.lock().await;
             let mut candidate = state.stored.clone();
             let account = candidate
@@ -1828,6 +1864,9 @@ impl Engine {
                     .iter_mut()
                     .find(|account| account.id == id)
                     .ok_or("Account unavailable.")?;
+                if !github::is_supported_host(&account.host) {
+                    return Err("MergeRight supports accounts on GitHub.com only.".into());
+                }
                 account.enabled = payload["enabled"]
                     .as_bool()
                     .ok_or("Account status is required.")?;
@@ -1839,9 +1878,10 @@ impl Engine {
             if candidate.accounts.iter().all(|account| !account.enabled) {
                 candidate.synced_at = None;
             }
-            if action == "removeAccount" {
+            if let Some(credential) = credential.as_mut() {
                 // Keep the account available for retry if Keychain or cache cleanup fails.
                 remove_credential(id)?;
+                credential.clear_pending();
                 self.0.storage.remove_files(&account)?;
             }
             self.commit(&mut state, candidate)?;
@@ -2222,8 +2262,7 @@ impl Engine {
             };
             return Ok((load(revisions.before, false), load(revisions.after, true)));
         }
-        let token = storage::secret(&request.account.id)
-            .ok_or("Reconnect this GitHub account in Settings.")?;
+        let token = self.account_token(&request.account, request.account_epoch).await?;
         github::file_revisions(&request.account, &token, &request.pr, revisions).await
     }
 
@@ -2303,10 +2342,18 @@ impl Engine {
         let authorization = if self.0.demo {
             None
         } else {
+            let github_token = if github::is_supported_host(&account.host)
+                && attachment::https(&account.host)
+                    .is_some_and(|host| attachment::same_origin(&url, &host))
+            {
+                self.optional_account_token(&account, epoch).await?
+            } else {
+                None
+            };
             attachment::authorization(
                 &url,
                 &account.host,
-                || storage::secret(&account.id),
+                || github_token,
                 || storage::secret(storage::LINEAR),
             )?
         };
@@ -2399,8 +2446,7 @@ impl Engine {
             github::sort_failure_reports(&mut reports);
             reports
         } else {
-            let token =
-                storage::secret(&account.id).ok_or("Reconnect this GitHub account in Settings.")?;
+            let token = self.account_token(&account, epoch).await?;
             github::failure_excerpts(&account, &token, &pr, &checks).await?
         };
         let state = self.0.state.lock().await;
@@ -2423,8 +2469,7 @@ impl Engine {
         let paths = if self.0.demo {
             demo::base_changed_paths(&pr)
         } else {
-            let token =
-                storage::secret(&account.id).ok_or("Reconnect this GitHub account in Settings.")?;
+            let token = self.account_token(&account, epoch).await?;
             github::base_changed_paths(&account, &token, &pr).await?
         };
         let state = self.0.state.lock().await;
@@ -2486,15 +2531,13 @@ impl Engine {
         loop {
             let (request, cached_files) = self.begin_detail(&pr).await?;
             let pending = cached_files.is_none();
-            let (remote, files) = match storage::secret(&request.account.id) {
-                Some(token) => (
+            let (remote, files) = match self.account_token(&request.account, request.account_epoch).await
+            {
+                Ok(token) => (
                     github::detail(&request.account, &token, &pr).await,
                     cached_files.ok_or_else(|| FILES_PENDING.to_owned()),
                 ),
-                None => {
-                    let error = "Reconnect this GitHub account in Settings.".to_owned();
-                    (Err(error.clone()), cached_files.ok_or(error))
-                }
+                Err(error) => (Err(error.clone()), cached_files.ok_or(error)),
             };
             if !synced
                 && remote.as_ref().is_err_and(|error| error == github::REVISION_CHANGED)
@@ -2548,8 +2591,7 @@ impl Engine {
         if let Some(files) = self.cached_files(&pr).await {
             return Ok(if payload["onlyMissing"] == true { Value::Null } else { json!(files) });
         }
-        let (account, token) = self.credentials(&pr).await?;
-        let epoch = self.0.state.lock().await.account_epoch(&account.id);
+        let (account, token, epoch) = self.credentials_for(&pr).await?;
         let files = github::files(&account, &token, &pr).await;
         let mut state = self.0.state.lock().await;
         if !state.has_account(&account, epoch) {
@@ -2726,17 +2768,42 @@ impl Engine {
     }
 
     async fn credentials(&self, pr: &PullRequest) -> Result<(Account, String), String> {
-        let state = self.0.state.lock().await;
-        let account = state
-            .stored
-            .accounts
-            .iter()
-            .find(|account| account.id == pr.account_id && account.enabled)
-            .cloned()
-            .ok_or("The GitHub account is disabled or unavailable.")?;
-        let token =
-            storage::secret(&account.id).ok_or("Reconnect this GitHub account in Settings.")?;
+        let (account, token, _) = self.credentials_for(pr).await?;
         Ok((account, token))
+    }
+
+    async fn credentials_for(&self, pr: &PullRequest) -> Result<(Account, String, u64), String> {
+        let (account, epoch) = {
+            let state = self.0.state.lock().await;
+            let account = state
+                .stored
+                .accounts
+                .iter()
+                .find(|account| account.id == pr.account_id && account.enabled)
+                .cloned()
+                .ok_or("The GitHub account is disabled or unavailable.")?;
+            let epoch = state.account_epoch(&account.id);
+            (account, epoch)
+        };
+        let token = self.account_token(&account, epoch).await?;
+        Ok((account, token, epoch))
+    }
+
+    async fn account_token(&self, account: &Account, epoch: u64) -> Result<String, String> {
+        self.optional_account_token(account, epoch).await?
+            .ok_or_else(|| "Reconnect this GitHub account in Settings.".into())
+    }
+
+    async fn optional_account_token(
+        &self,
+        account: &Account,
+        epoch: u64,
+    ) -> Result<Option<String>, String> {
+        let token = self.0.github_credentials.token(account).await?;
+        if !self.0.state.lock().await.has_account(account, epoch) {
+            return Err("The GitHub account changed while loading its credentials.".into());
+        }
+        Ok(token)
     }
 
     async fn toggle_bookmark(&self, payload: &Value) -> Result<Value, String> {
@@ -2986,7 +3053,8 @@ impl Engine {
                 triage::check_merge(&current, &payload["bypassReasons"])?;
             }
             current
-        } else if matches!(kind, "review" | "inlineComment") {
+        } else if matches!(kind, "review" | "inlineComment" | "conversationPage" | "checkDiagnostics"
+            | "rerunVerifiedJob" | "queueDetail" | "mergeLaterOptions" | "updateBranch" | "autoMerge") {
             let current = self.pull_request(Some(&pr.id)).await?;
             if !current.same_file_revision(&pr)
                 || payload["head"]
@@ -3012,6 +3080,10 @@ impl Engine {
                 | "basePaths"
                 | "reviewChanges"
                 | "commitFiles"
+                | "conversationPage"
+                | "checkDiagnostics"
+                | "queueDetail"
+                | "mergeLaterOptions"
         );
         let can_move_inbox_selection = matches!(
             kind,
@@ -3129,7 +3201,7 @@ impl Engine {
                 }
             }
         }
-        let (account, token) = self.credentials(&pr).await?;
+        let (account, token, account_epoch) = self.credentials_for(&pr).await?;
         if can_move_inbox_selection {
             let mut state = self.0.state.lock().await;
             record_recent_write(&mut state, &pr.id);
@@ -3204,7 +3276,21 @@ impl Engine {
             self.queue_refresh();
             return Ok(json!(outcome));
         }
-        let result = github::action(&account, &token, &pr, kind, payload.clone()).await?;
+        let result = match kind {
+            "checkDiagnostics" => github::check_diagnostics(&account, &token, &pr, &payload).await,
+            "rerunVerifiedJob" => github::rerun_verified_job(&account, &token, &pr, &payload).await,
+            "queueDetail" => github::queue_detail(&account, &token, &pr).await,
+            "mergeLaterOptions" => github::merge_later_options(&account, &token, &pr).await,
+            "updateBranch" | "autoMerge" => github::merge_later_action(&account, &token, &pr, kind, &payload).await,
+            _ => github::action(&account, &token, &pr, kind, payload.clone()).await,
+        }?;
+        if matches!(kind, "checkDiagnostics" | "conversationPage" | "queueDetail" | "mergeLaterOptions") {
+            let state = self.0.state.lock().await;
+            if !state.has_account(&account, account_epoch) {
+                return Err("The GitHub account changed while loading this pull request.".into());
+            }
+            ensure_file_revision(&state.stored, &pr)?;
+        }
         if let Some(key) = commit_key {
             if result.as_array().is_some_and(|files| !files.is_empty()) {
                 let mut state = self.0.state.lock().await;
@@ -3413,18 +3499,6 @@ fn field<'a>(payload: &'a Value, name: &str) -> Result<&'a str, String> {
         .ok_or_else(|| format!("{name} is required."))
 }
 
-fn oauth_id() -> Option<String> {
-    std::env::var("MERGERIGHT_GITHUB_CLIENT_ID")
-        .ok()
-        .filter(|value| !value.trim().is_empty())
-        .or_else(|| {
-            option_env!("MERGERIGHT_GITHUB_CLIENT_ID")
-                .filter(|value| !value.trim().is_empty())
-                .map(str::to_owned)
-        })
-        .map(|value| value.trim().to_owned())
-}
-
 async fn refresh_expired(expires: &mut Option<oneshot::Receiver<()>>) {
     if let Some(expires) = expires {
         let _ = expires.await;
@@ -3599,6 +3673,9 @@ fn apply_merge_outcome(state: &mut State, id: &str, outcome: MergeOutcome) {
             }
         }
     } else if let Some(request) = state.stored.merge_requests.get_mut(id) {
+        if matches!(outcome, MergeOutcome::Existing { .. }) {
+            request.affected = vec![request.number];
+        }
         request.outcome = outcome.clone();
     }
     state.mark_checks_changed(id.to_string());
@@ -4095,6 +4172,9 @@ fn success(kind: &str, payload: &Value) -> &'static str {
         "resolve" | "resolveThread" => "Resolved thread",
         "unresolve" | "unresolveThread" => "Reopened thread",
         "requestReview" => "Requested review",
+        "updateBranch" => "GitHub accepted the branch update",
+        "autoMerge" => "GitHub auto-merge enabled",
+        "rerunVerifiedJob" => "GitHub accepted the job re-run",
         _ => "Updated pull request",
     }
 }
@@ -4406,6 +4486,7 @@ mod tests {
         let mut blocked = pr(4, true);
         blocked.review_decision = "approved".into();
         blocked.checks = "failure".into();
+        blocked.required_checks = Some("failure".into());
         let since = 1_766_709_300;
         let previous = Stored {
             synced_at: Some(since),
@@ -4417,10 +4498,12 @@ mod tests {
         next.pull_requests[1].rerequested = true;
         next.pull_requests[2].comment_count = 1;
         next.pull_requests[2].checks = "failure".into();
+        next.pull_requests[2].required_checks = Some("failure".into());
         next.pull_requests[2].check_runs = vec![json!({"state":"failure","name":"Unit"})];
         next.pull_requests[2].review_decision = "approved".into();
         next.pull_requests[2].approver_names = vec!["Ada".into()];
         next.pull_requests[3].checks = "success".into();
+        next.pull_requests[3].required_checks = None;
 
         let engine = fixture();
         let categories = [
@@ -4526,6 +4609,7 @@ mod tests {
         for pr in &mut updated.pull_requests {
             pr.review_decision = "approved".into();
             pr.checks = "failure".into();
+            pr.required_checks = Some("failure".into());
             pr.comment_count = 1;
         }
         assert!(notifications(&Stored::default(), &mut updated, 100).is_empty());
@@ -4599,6 +4683,34 @@ mod tests {
         account: Account,
         pr: PullRequest,
         engine: Engine,
+    }
+
+    #[tokio::test]
+    async fn existing_non_public_accounts_are_paused_without_consuming_their_identity() {
+        let fixture = OfflineFixture::new();
+        let mut stored = fixture.engine.0.storage.load().unwrap();
+        let old = Account {
+            id: "github|git.example.test|reviewer".into(),
+            host: "https://git.example.test".into(),
+            login: fixture.account.login.clone(),
+            enabled: true,
+            ..Account::default()
+        };
+        stored.accounts.push(old.clone());
+        stored.pull_requests.push(PullRequest {
+            id: "enterprise-pull".into(),
+            account_id: old.id.clone(),
+            ..PullRequest::default()
+        });
+        fixture.engine.0.storage.save(&stored).unwrap();
+        let reopened = Engine::new(None, &fixture.root, false);
+        let state = reopened.0.state.lock().await;
+        assert_eq!(state.stored.accounts, [fixture.account.clone(), Account { enabled: false, ..old.clone() }]);
+        assert_eq!(state.stored.pull_requests, [fixture.pr.clone()]);
+        drop(state);
+        assert!(reopened.persist_account_change("toggleAccount", &json!({"id":old.id,"enabled":true}),
+            |_| panic!("Pausing an unsupported account must not touch its credential")).await.is_err());
+        assert_eq!(reopened.0.storage.load().unwrap().accounts[1], old);
     }
 
     #[tokio::test]
@@ -5969,15 +6081,15 @@ mod tests {
         let engine = fixture();
         let accounts = ["alpha", "beta"].map(|id| Account {
             id: id.into(),
-            host: format!("https://{id}.example.test"),
-            login: "viewer".into(),
+            host: "https://github.com".into(),
+            login: id.into(),
             enabled: true,
             ..Default::default()
         });
         let prs = accounts.each_ref().map(|account| PullRequest {
-            id: format!("{}#shared-node", account.id),
+            id: format!("{}#{}-node", account.id, account.id),
             account_id: account.id.clone(),
-            node_id: "shared-node".into(),
+            node_id: format!("{}-node", account.id),
             repo: "example/project".into(),
             owner: "example".into(),
             number: 42,

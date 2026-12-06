@@ -1,0 +1,18 @@
+query QueueDetail($id: ID!) {
+  node(id: $id) {
+    ... on PullRequest {
+      state
+      headRefOid
+      baseRefName
+      isInMergeQueue
+      mergeQueueEntry {
+        position
+        state
+        estimatedTimeToMerge
+        enqueuedAt
+        headCommit { oid }
+        mergeQueue { id }
+      }
+    }
+  }
+}

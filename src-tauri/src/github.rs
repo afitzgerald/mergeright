@@ -19,7 +19,7 @@ use serde_json::{json, Value};
 use url::Url;
 
 use crate::{
-    model::{Account, InboxOmissions, Label, Mergeability, PullRequest},
+    model::{now, Account, InboxOmissions, Label, Mergeability, PullRequest},
     provider_diagnostics,
     ttl_cache::{self, TtlCache},
 };
@@ -30,14 +30,19 @@ macro_rules! query {
     };
 }
 
+mod conversation;
+mod diagnostics;
 mod merge;
-pub(crate) use merge::{merge_preview, poll_merge, prepare_merge};
+mod traffic;
+pub(crate) use diagnostics::{check_diagnostics, rerun_verified_job};
+pub(crate) use merge::{merge_later_action, merge_later_options, merge_preview, poll_merge, prepare_merge, queue_detail};
 
 static HTTP: LazyLock<Result<Client, String>> = LazyLock::new(|| {
     let builder = Client::builder()
         .user_agent("MergeRight")
         .connect_timeout(Duration::from_secs(12))
         .timeout(Duration::from_secs(35))
+        .retry(reqwest::retry::never())
         .redirect(reqwest::redirect::Policy::none());
     #[cfg(target_os = "android")]
     let builder = builder.tls_certs_only(android_roots()?);
@@ -235,32 +240,29 @@ impl JsonReply {
             .then_some(Duration::from_secs(1))
     }
 
-    fn throttled(&self, epoch: i64) -> Option<ProviderFailure> {
-        let graphql_error = self.status == StatusCode::OK && self.errors().next().is_some();
-        if !graphql_error
-            && !matches!(
-                self.status,
-                StatusCode::FORBIDDEN | StatusCode::TOO_MANY_REQUESTS
-            )
-        {
-            return None;
-        }
+    fn is_secondary(&self) -> bool {
         let secondary_message = |message: &Value| {
             text(message)
                 .to_ascii_lowercase()
                 .contains("secondary rate limit")
         };
-        let secondary_message_found = self
-            .errors()
-            .any(|error| secondary_message(&error["message"]))
+        self.retry_after().is_some()
+            || self.errors().any(|error| secondary_message(&error["message"]))
             || self
                 .body
                 .as_ref()
-                .is_ok_and(|body| secondary_message(&body["message"]));
+                .is_ok_and(|body| secondary_message(&body["message"]))
+    }
+
+    fn throttled(&self, epoch: i64) -> Option<ProviderFailure> {
+        let graphql_error = self.status == StatusCode::OK && self.errors().next().is_some();
+        if !graphql_error && !matches!(self.status, StatusCode::FORBIDDEN | StatusCode::TOO_MANY_REQUESTS) {
+            return None;
+        }
         let retry_after = self.retry_after();
         let remaining = self.header("x-ratelimit-remaining");
         let rate_limited = self.errors().any(|error| error["type"] == "RATE_LIMITED");
-        let secondary = secondary_message_found || retry_after.is_some();
+        let secondary = self.is_secondary();
         let primary = remaining == Some("0") || remaining.is_none() && rate_limited && !secondary;
         if !(primary || secondary || rate_limited || self.status == StatusCode::TOO_MANY_REQUESTS) {
             return None;
@@ -335,17 +337,42 @@ impl JsonReply {
     }
 }
 
+async fn send_scoped(
+    scope: &str,
+    operation: &'static str,
+    request: RequestBuilder,
+    attempt: u8,
+    background: bool,
+) -> Result<(Response, traffic::RequestSlot, std::time::Instant), ProviderFailure> {
+    let (client, request) = request.build_split();
+    let request = request.map_err(|_| "Could not build the GitHub request".to_owned())?;
+    let slot = traffic::reserve(scope, traffic::Resource::for_url(request.url()), background).await?;
+    let started = std::time::Instant::now();
+    let response = match client.execute(request).await {
+        Ok(response) => response,
+        Err(error) => {
+            provider_diagnostics::github_traffic(operation, attempt, 0, started.elapsed(), None, false);
+            return Err(ProviderFailure {
+                message: "Could not connect to GitHub".into(),
+                offline: error.is_connect(),
+                retry_at: None,
+                rate_limit: None,
+            });
+        }
+    };
+    Ok((response, slot, started))
+}
+
 async fn json_reply(
+    scope: &str,
     operation: &'static str,
     request: RequestBuilder,
     attempt: u8,
 ) -> Result<JsonReply, ProviderFailure> {
-    let response = request.send().await.map_err(|error| ProviderFailure {
-        message: "Could not connect to GitHub".into(),
-        offline: error.is_connect(),
-        retry_at: None,
-        rate_limit: None,
-    })?;
+    let background = operation.starts_with("github.inbox.")
+        && !matches!(operation, "github.inbox.requested" | "github.inbox.authored" | "github.inbox.involved")
+        || matches!(operation, "github.branch_rules" | "github.review_resolution" | "github.dependabot_alerts");
+    let (response, slot, started) = send_scoped(scope, operation, request, attempt, background).await?;
     let status = response.status();
     let headers = response.headers().clone();
     let url = response.url().clone();
@@ -361,24 +388,31 @@ async fn json_reply(
         body,
     };
     // The scheduler uses whole seconds. Round up so a relative delay cannot end early.
-    let received = chrono::Utc::now();
-    let epoch = received.timestamp() + i64::from(received.timestamp_subsec_nanos() != 0);
-    if let Some(error) = reply.throttled(epoch) {
+    let throttle = reply.throttled(rounded_epoch());
+    let cost = slot.record(&reply, throttle.as_ref());
+    provider_diagnostics::github_traffic(operation, attempt, status.as_u16(), started.elapsed(), cost, throttle.is_some());
+    if let Some(error) = throttle {
         return Err(error);
     }
     Ok(reply)
 }
 
+fn rounded_epoch() -> i64 {
+    let received = chrono::Utc::now();
+    received.timestamp() + i64::from(received.timestamp_subsec_nanos() != 0)
+}
+
 async fn json_request(
+    scope: &str,
     operation: &'static str,
     request: RequestBuilder,
     read: bool,
 ) -> Result<JsonReply, ProviderFailure> {
     let retry = read.then(|| request.try_clone()).flatten();
-    let reply = json_reply(operation, request, 1).await?;
+    let reply = json_reply(scope, operation, request, 1).await?;
     if let Some((retry, delay)) = retry.zip(reply.read_retry_delay()) {
         tokio::time::sleep(delay).await;
-        return json_reply(operation, retry, 2).await;
+        return json_reply(scope, operation, retry, 2).await;
     }
     Ok(reply)
 }
@@ -421,40 +455,25 @@ struct GitHub<'a> {
     scope: String,
 }
 
+pub(crate) fn github_dot_com(host: &str) -> Result<String, String> {
+    match crate::engine::account_host(host)?.as_str() {
+        "https://github.com" | "https://api.github.com" => Ok("https://github.com".into()),
+        _ => Err("MergeRight supports accounts on GitHub.com only.".into()),
+    }
+}
+
+pub(crate) fn is_supported_host(host: &str) -> bool {
+    github_dot_com(host).is_ok()
+}
+
 impl<'a> GitHub<'a> {
     fn build(host: &str, token: &'a str, scope: Option<String>) -> Result<Self, String> {
-        let host = host.trim();
-        let normalized = if host.contains("://") {
-            host.to_owned()
-        } else {
-            format!("https://{host}")
-        };
-        let mut root = Url::parse(&normalized).map_err(|_| "Enter a valid GitHub host")?;
-        if root.scheme() != "https"
-            || root.host_str().is_none()
-            || !root.username().is_empty()
-            || root.password().is_some()
-            || root.query().is_some()
-            || root.fragment().is_some()
-            || root.path() != "/"
-        {
-            return Err("Enter a GitHub host with HTTPS and no path or credentials".into());
-        }
+        github_dot_com(host)?;
         if token.trim().is_empty() {
             return Err("A GitHub token is required".into());
         }
-        let (rest, graphql) = if matches!(root.host_str(), Some("github.com" | "api.github.com")) {
-            (
-                Url::parse("https://api.github.com/").unwrap(),
-                Url::parse("https://api.github.com/graphql").unwrap(),
-            )
-        } else {
-            root.set_path("/api/v3/");
-            let graphql = root
-                .join("/api/graphql")
-                .map_err(|_| "Invalid GitHub API address")?;
-            (root, graphql)
-        };
+        let rest = Url::parse("https://api.github.com/").unwrap();
+        let graphql = rest.join("graphql").unwrap();
         Ok(Self {
             scope: scope.unwrap_or_else(|| ttl_cache::scope(&format!("{rest}\n{token}"))),
             rest,
@@ -503,10 +522,13 @@ impl<'a> GitHub<'a> {
         {
             return Err("GitHub returned an API link on another host".into());
         }
-        Ok(client()?
+        let versioned = url != self.graphql
+            && !url.path_segments().is_some_and(|mut segments| segments.any(|part| part == "merge-async"));
+        let request = client()?
             .request(method, url)
             .header(header::AUTHORIZATION, self.authorization.clone())
-            .header(header::ACCEPT, accept))
+            .header(header::ACCEPT, accept);
+        Ok(if versioned { request.header("X-GitHub-Api-Version", "2022-11-28") } else { request })
     }
 
     async fn graphql(&self, query: &str, variables: Value) -> Result<Value, String> {
@@ -537,7 +559,7 @@ impl<'a> GitHub<'a> {
         let request = self
             .request(Method::POST, self.graphql.clone())?
             .json(&json!({"query": query, "variables": variables}));
-        json_request(operation, request, retry).await
+        json_request(&self.scope, operation, request, retry).await
     }
 
     async fn rest(
@@ -551,7 +573,7 @@ impl<'a> GitHub<'a> {
         if let Some(payload) = payload {
             request = request.json(&payload);
         }
-        json_request("github.rest", request, read)
+        json_request(&self.scope, "github.rest", request, read)
             .await
             .and_then(|reply| reply.checked(self.token))
             .map_err(|error| error.message)
@@ -573,7 +595,7 @@ impl<'a> GitHub<'a> {
         if let Some(etag) = cached.as_ref().and_then(|page| HeaderValue::from_str(&page.etag).ok()) {
             request = request.header(header::IF_NONE_MATCH, etag);
         }
-        let reply = json_request(operation, request, true).await?;
+        let reply = json_request(&self.scope, operation, request, true).await?;
         if reply.status == StatusCode::NOT_MODIFIED {
             if let Some(page) = cached {
                 let mut headers = HeaderMap::new();
@@ -625,7 +647,7 @@ impl<'a> GitHub<'a> {
             let reply = if paging == Paging::Cached {
                 self.conditional_get(operation, url.clone()).await?
             } else {
-                json_request(operation, self.request(Method::GET, url.clone())?, true).await?
+                json_request(&self.scope, operation, self.request(Method::GET, url.clone())?, true).await?
             };
             let next_url = reply.header("link").and_then(|link| next_page(link, &url));
             let mut page = reply.checked(self.token)?;
@@ -913,7 +935,7 @@ fn check_account_reply(reply: JsonReply, token: &str) -> Result<Value, String> {
 pub async fn account(host: &str, token: &str) -> Result<Profile, String> {
     let github = GitHub::new(host, token)?;
     let request = github.request(Method::GET, github.endpoint(&["user"])?)?;
-    let reply = json_request("github.account", request, true)
+    let reply = json_request(&github.scope, "github.account", request, true)
         .await
         .map_err(|error| error.message)?;
     let result = check_account_reply(reply, token)?;
@@ -1109,8 +1131,8 @@ fn mergeability(node: &Value) -> Option<Mergeability> {
         Some("BEHIND") => Some(Mergeability::Behind),
         Some("BLOCKED") => Some(Mergeability::Blocked),
         Some("CLEAN" | "UNSTABLE" | "HAS_HOOKS") => Some(Mergeability::Clear),
-        Some("UNKNOWN") => Some(Mergeability::Computing),
-        _ => None,
+        Some("DIRTY" | "DRAFT") => None,
+        _ => Some(Mergeability::Computing),
     }
 }
 
@@ -1193,6 +1215,7 @@ pub(crate) fn purge_forgotten() {
 static FORGOTTEN: LazyLock<Mutex<HashSet<String>>> = LazyLock::new(|| Mutex::new(HashSet::new()));
 
 fn retain_scopes(keep: impl Fn(&str) -> bool) {
+    traffic::retain_scopes(&keep);
     RULES.retain(|key| keep(&key.0));
     BYPASS.retain(|key| keep(&key.0));
     TEAMS.retain(|key| keep(key));
@@ -1250,7 +1273,7 @@ fn security_alert(alert: &Value, pr: &PullRequest) -> Option<Value> {
 impl GitHub<'_> {
     /// The repository's open Dependabot alerts, unfiltered. Every Dependabot PR in a repository
     /// reads the same list, so it is kept for a few minutes per token and repository.
-    async fn security_alerts(&self, owner: &str, repo: &str) -> Result<Vec<Value>, String> {
+    async fn security_alerts(&self, owner: &str, repo: &str) -> Result<Vec<Value>, ProviderFailure> {
         let key = (self.scope.clone(), owner.to_ascii_lowercase(), repo.to_ascii_lowercase());
         if let Some(alerts) = ALERTS.fresh(&key) {
             return Ok(alerts);
@@ -1260,7 +1283,8 @@ impl GitHub<'_> {
         let mut after = None;
         for _ in 0..10 {
             let response = self
-                .graphql(
+                .graphql_request(
+                    "github.dependabot_alerts",
                     query!("dependabotAlerts"),
                     json!({
                         "owner": owner, "name": repo, "after": after
@@ -1269,19 +1293,17 @@ impl GitHub<'_> {
                 .await?;
             let list = &response["repository"]["vulnerabilityAlerts"];
             alerts.extend(nodes(list).iter().cloned());
-            if !flag(&list["pageInfo"]["hasNextPage"]) {
-                break;
+            if list["pageInfo"]["hasNextPage"] == false {
+                ALERTS.put(key, alerts.clone(), Duration::from_secs(300));
+                return Ok(alerts);
             }
-            let Some(cursor) = list["pageInfo"]["endCursor"].as_str() else {
-                break;
-            };
+            let cursor = required(&list["pageInfo"], "endCursor")?;
             if !seen.insert(cursor.to_owned()) {
-                break;
+                return Err("GitHub repeated a Dependabot alerts page.".to_owned().into());
             }
             after = Some(cursor.to_owned());
         }
-        ALERTS.put(key, alerts.clone(), Duration::from_secs(300));
-        Ok(alerts)
+        Err("GitHub returned too many Dependabot alerts to verify this pull request.".to_owned().into())
     }
 
     async fn inbox_page(
@@ -1557,7 +1579,12 @@ pub(crate) async fn fetch_inbox(
         .flat_map(|org| nodes(&org["teams"]))
         .filter_map(|team| {
             let id = team["databaseId"].as_u64()?;
-            let members = nodes(&team["members"])
+            let connection = &team["members"];
+            let listed = nodes(connection);
+            if has_more_nodes(connection, listed.len()) || listed.iter().any(|member| !member["login"].is_string()) {
+                return None;
+            }
+            let members = listed
                 .iter()
                 .filter_map(|member| member["login"].as_str())
                 .map(str::to_ascii_lowercase)
@@ -1631,7 +1658,14 @@ pub(crate) async fn fetch_inbox(
         omissions: InboxOmissions {
             review: omitted(&requested),
             authored: omitted(&[authored]),
-            team_search_limited: flag(&team_slice["search"]["pageInfo"]["hasNextPage"]),
+            team_search_limited: flag(&team_slice["search"]["pageInfo"]["hasNextPage"])
+                || has_more_nodes(&teams["viewer"]["organizations"], orgs.len())
+                || orgs.iter().any(|org| {
+                    has_more_nodes(&org["teams"], nodes(&org["teams"]).len())
+                        || nodes(&org["teams"]).iter().any(|team| {
+                            has_more_nodes(&team["members"], nodes(&team["members"]).len())
+                        })
+                }),
         },
         rate_limit: budget,
         page_failure,
@@ -1711,6 +1745,17 @@ async fn load_inbox_rows(
             matched_rule,
             team_members,
         );
+        // The inbox never assumes the unseen prefix is resolved. Only fetch that prefix
+        // for the rows where a zero could change the author's next action.
+        if pr.mine && pr.changes_addressed && pr.unresolved_threads == 0 && pr.unresolved_count_is_partial {
+            if let Some(unresolved) = optional_inbox_data(
+                github.complete_thread_resolution(&pr, &node["reviewThreads"], 1).await,
+            )?.flatten() {
+                pr.unresolved_threads = unresolved;
+                pr.unresolved_count_is_partial = false;
+                pr.awaiting_rereview = unresolved == 0 && rereview_requested(node, &pr.requested_logins);
+            }
+        }
         if team_only && !pr.requested {
             continue;
         }
@@ -1748,12 +1793,57 @@ fn inbox_candidates<'a>(
 }
 
 fn has_more_nodes(connection: &Value, loaded: usize) -> bool {
-    connection["totalCount"]
-        .as_u64()
-        .is_some_and(|total| total > loaded as u64)
+    connection["pageInfo"]["hasNextPage"] == true
+        || connection["pageInfo"]["hasPreviousPage"] == true
+        || connection["totalCount"].as_u64().is_some_and(|total| total > loaded as u64)
 }
 
 impl GitHub<'_> {
+    async fn complete_thread_resolution(
+        &self,
+        pr: &PullRequest,
+        first: &Value,
+        max_extra_pages: usize,
+    ) -> Result<Option<u32>, ProviderFailure> {
+        let Some(total) = first["totalCount"].as_u64() else { return Ok(None) };
+        let mut page = first.clone();
+        let mut cursors = HashSet::new();
+        let mut threads = HashSet::new();
+        let mut unresolved = 0;
+        for page_number in 0..=max_extra_pages {
+            if page["totalCount"] != total {
+                return Ok(None);
+            }
+            for thread in nodes(&page) {
+                let (Some(id), Some(resolved)) = (thread["id"].as_str(), thread["isResolved"].as_bool()) else {
+                    return Ok(None);
+                };
+                if !threads.insert(id.to_owned()) {
+                    return Ok(None);
+                }
+                unresolved += u32::from(!resolved);
+            }
+            if page["pageInfo"]["hasPreviousPage"] == false {
+                return Ok((threads.len() as u64 == total).then_some(unresolved));
+            }
+            if page_number == max_extra_pages {
+                break;
+            }
+            let Some(cursor) = page["pageInfo"]["startCursor"].as_str().filter(|cursor| !cursor.is_empty()) else {
+                break;
+            };
+            if !cursors.insert(cursor.to_owned()) {
+                break;
+            }
+            let response = self.graphql_request("github.review_resolution", query!("reviewResolutionPage"),
+                json!({"id":pr.node_id,"before":cursor})).await?;
+            let node = &response["node"];
+            verify_revision(&node["headRefOid"], &node["baseRefName"], pr)?;
+            page = node["reviewThreads"].clone();
+        }
+        Ok(None)
+    }
+
     async fn complete_review_timing<'a>(
         &self,
         pr: &'a Value,
@@ -1925,6 +2015,7 @@ fn map_pull_request(
     let owed_by_team = !mine
         && !flag(&node["isDraft"])
         && !gave_verdict
+        && !has_more_nodes(&node["reviews"], reviews.len())
         && rules.is_some_and(|rule| {
             rule.teams.iter().any(|(team, minimum)| {
                 team_members.get(team).is_some_and(|members| {
@@ -1996,13 +2087,12 @@ fn map_pull_request(
     let changes_addressed = node["reviewDecision"] == "CHANGES_REQUESTED"
         && dates.peek().is_some()
         && dates.all(|date| head_at > date);
+    let unresolved_count_is_partial = !node["reviewThreads"]["totalCount"].is_u64()
+        || has_more_nodes(&node["reviewThreads"], threads.iter().filter(|thread| thread["isResolved"].is_boolean()).count());
     let awaiting_rereview = unresolved == 0
+        && !unresolved_count_is_partial
         && changes_addressed
-        && askers.iter().all(|(login, _)| {
-            requested_logins
-                .iter()
-                .any(|requested: &String| requested.eq_ignore_ascii_case(login))
-        });
+        && rereview_requested(node, &requested_logins);
     let rollup = &commit["statusCheckRollup"];
     let checks = collect_checks(rollup, &account.host);
     let owner = text(&node["repository"]["owner"]["login"]);
@@ -2035,10 +2125,7 @@ fn map_pull_request(
         deletions: count(&node["deletions"]),
         changed_files: count(&node["changedFiles"]),
         unresolved_threads: unresolved,
-        unresolved_count_is_partial: has_more_nodes(
-            &node["reviewThreads"],
-            threads.iter().filter(|thread| thread.is_object()).count(),
-        ),
+        unresolved_count_is_partial,
         updated,
         last_activity_at: Some(last_activity_at),
         created: time(&node["createdAt"]),
@@ -2121,6 +2208,14 @@ fn map_pull_request(
     }
 }
 
+fn rereview_requested(node: &Value, requested: &[String]) -> bool {
+    let reviews = nodes(&node["reviews"]);
+    !has_more_nodes(&node["reviews"], reviews.len())
+        && standing_reviews(reviews).iter()
+            .filter(|(_, (_, state))| *state == "CHANGES_REQUESTED")
+            .all(|(login, _)| requested.iter().any(|name| name.eq_ignore_ascii_case(login)))
+}
+
 fn bot_actor(author: &Value) -> bool {
     let login = text(&author["login"]);
     author["__typename"] == "Bot" || login.ends_with("[bot]") || login.ends_with("-bot")
@@ -2182,21 +2277,6 @@ fn repository(pr: &PullRequest) -> Result<(&str, &str), String> {
         .ok_or_else(|| "The pull request repository is missing".into())
 }
 
-// The UI shows only the opening comment's hunk, so the query asks for that one alone.
-fn thread_comments(thread: &Value) -> Vec<Value> {
-    let mut comments = nodes(&thread["comments"])
-        .iter()
-        .filter(|comment| comment.is_object())
-        .map(activity)
-        .collect::<Vec<_>>();
-    if let Some(first) = comments.first_mut() {
-        first["diffHunk"] = nodes(&thread["hunk"])
-            .first()
-            .map_or(Value::Null, |node| node["diffHunk"].clone());
-    }
-    comments
-}
-
 fn actor(node: &Value) -> Value {
     json!({ "id": node["id"], "login": node["login"].as_str().or_else(|| node["slug"].as_str()),
         "name": node["name"].as_str().or_else(|| node["teamName"].as_str()), "avatarUrl": node["avatarUrl"].as_str().or_else(|| node["avatar_url"].as_str()),
@@ -2221,6 +2301,30 @@ fn file(node: &Value) -> Value {
 }
 
 impl GitHub<'_> {
+    async fn raw_read(
+        &self,
+        operation: &'static str,
+        request: RequestBuilder,
+        background: bool,
+    ) -> Result<(Response, traffic::RequestSlot), String> {
+        let (response, slot, started) = send_scoped(&self.scope, operation, request, 1, background)
+            .await.map_err(|error| error.message)?;
+        let status = response.status();
+        let headers = response.headers().clone();
+        let response = if matches!(status, StatusCode::FORBIDDEN | StatusCode::TOO_MANY_REQUESTS) {
+            let reply = JsonReply { status, headers, body: response_json(response, operation, 1).await };
+            let throttle = reply.throttled(rounded_epoch());
+            slot.record(&reply, throttle.as_ref());
+            provider_diagnostics::github_traffic(operation, 1, status.as_u16(), started.elapsed(), None, throttle.is_some());
+            return Err(throttle.map(|error| error.message).unwrap_or_else(|| format!("GitHub returned HTTP {status}")));
+        } else {
+            response
+        };
+        slot.record(&JsonReply { status, headers, body: Ok(Value::Null) }, None);
+        provider_diagnostics::github_traffic(operation, 1, status.as_u16(), started.elapsed(), None, false);
+        Ok((response, slot))
+    }
+
     async fn file_bytes(
         &self,
         owner: &str,
@@ -2235,11 +2339,8 @@ impl GitHub<'_> {
         segments.extend(path.split('/'));
         let mut url = self.endpoint(&segments)?;
         url.query_pairs_mut().append_pair("ref", reference);
-        let mut response = self
-            .request_with_accept(Method::GET, url, "application/vnd.github.raw+json")?
-            .send()
-            .await
-            .map_err(|_| "Could not load the GitHub file contents")?;
+        let request = self.request_with_accept(Method::GET, url, "application/vnd.github.raw+json")?;
+        let (mut response, _slot) = self.raw_read("github.file_contents", request, false).await?;
         if !response.status().is_success() {
             return Err("GitHub did not return the file".into());
         }
@@ -2339,47 +2440,22 @@ fn collect_checks(rollup: &Value, host: &str) -> Checks {
         .as_u64()
         .and_then(|value| u32::try_from(value).ok())
         .map(|total| total.saturating_sub((decoded - runs.len()) as u32));
-    let complete = count.is_none_or(|count| count as usize <= runs.len());
     Checks {
-        rollup: check_rollup(text(&rollup["state"]), &runs, complete),
+        rollup: match text(&rollup["state"]) {
+            "SUCCESS" => "success",
+            "PENDING" | "EXPECTED" => "pending",
+            "FAILURE" | "ERROR" => "failure",
+            _ => "none",
+        },
         count,
         runs,
         ..Checks::default()
     }
 }
 
-fn check_rollup(raw: &str, checks: &[Value], complete: bool) -> &'static str {
-    match raw {
-        "SUCCESS" => return "success",
-        "PENDING" | "EXPECTED" => return "pending",
-        "FAILURE" | "ERROR" => {}
-        _ => return "none",
-    }
-    if !complete {
-        return "failure";
-    }
-    if checks.is_empty()
-        || checks.iter().any(|check| {
-            matches!(
-                text(&check["state"]),
-                "failure" | "timed_out" | "action_required"
-            )
-        })
-    {
-        return "failure";
-    }
-    if checks.iter().any(|check| check["state"] == "pending") {
-        "pending"
-    } else if checks.iter().any(|check| check["state"] == "success") {
-        "success"
-    } else {
-        "none"
-    }
-}
-
 fn check_rows(rollup: &Value, host: &str) -> (Vec<Value>, usize) {
     let mut checks = Vec::<Value>::new();
-    let mut by_name = HashMap::new();
+    let mut seen_ids = HashSet::new();
     let mut decoded = 0;
     for check in nodes(&rollup["contexts"]) {
         let name = check["name"]
@@ -2390,6 +2466,12 @@ fn check_rows(rollup: &Value, host: &str) -> (Vec<Value>, usize) {
             continue;
         }
         decoded += 1;
+        let kind = if check["name"].is_string() { "checkRun" } else { "statusContext" };
+        if let Some(id) = check["id"].as_str() {
+            if !seen_ids.insert((kind, id)) {
+                continue;
+            }
+        }
         let workflow = &check["checkSuite"]["workflowRun"]["workflow"]["name"];
         let url = check["detailsUrl"]
             .as_str()
@@ -2416,23 +2498,40 @@ fn check_rows(rollup: &Value, host: &str) -> (Vec<Value>, usize) {
             None if check["status"] == "COMPLETED" => "neutral".to_owned(),
             None => "pending".to_owned(),
         };
-        let row = json!({ "id": check["id"].as_str().map(str::to_owned).unwrap_or_else(|| format!("status:{name}")),
+        let producer = check["checkSuite"]["app"]["slug"].as_str().or_else(|| check["creator"]["login"].as_str());
+        checks.push(json!({ "id": check["id"].as_str().map(str::to_owned).unwrap_or_else(|| format!("{kind}:{decoded}:{name}")),
             "name": name, "state": status, "url": url, "workflow": workflow, "startedAt": started,
             "completedAt": completed, "externalId": external_id, "jobId": external_id.as_ref().filter(|_| actions_job),
-            "runId": run_id, "actionsJob": actions_job });
-        let key = (name, text(workflow));
-        if let Some(&index) = by_name.get(&key) {
-            let previous: &Value = &checks[index];
-            let previous_started = previous["startedAt"].as_str();
-            if started.is_none() || (previous_started.is_some() && started >= previous_started) {
-                checks[index] = row;
-            }
-        } else {
-            by_name.insert(key, checks.len());
-            checks.push(row);
-        }
+            "runId": run_id, "actionsJob": actions_job, "kind": kind, "producer": producer,
+            "databaseId": check["databaseId"], "required": check["isRequired"] }));
     }
     (checks, decoded)
+}
+
+// A complete page can explain a blocker. Passing rows cannot prove all requirements appeared.
+fn required_check_problem(rollup: &Value, host: &str) -> Option<String> {
+    let contexts = &rollup["contexts"];
+    let (rows, decoded) = check_rows(rollup, host);
+    if !contexts["totalCount"].is_u64() || has_more_nodes(contexts, decoded)
+        || rows.iter().any(|row| !row["required"].is_boolean())
+    {
+        return None;
+    }
+    let required = || rows.iter().filter(|row| row["required"] == true);
+    if required().any(|row| matches!(text(&row["state"]),
+        "failure" | "timed_out" | "action_required" | "cancelled" | "stale")) {
+        Some("failure".into())
+    } else if required().any(|row| row["state"] == "pending") {
+        Some("pending".into())
+    } else {
+        None
+    }
+}
+
+fn applicable_merge_rollup<'a>(pull: &'a Value, head: &'a Value) -> &'a Value {
+    pull["potentialMergeCommit"].get("statusCheckRollup")
+        .filter(|rollup| rollup.is_object())
+        .unwrap_or(&head["statusCheckRollup"])
 }
 
 fn selected_checks(response: &Value, pr: &PullRequest, host: &str) -> Result<Checks, String> {
@@ -2444,7 +2543,8 @@ fn selected_checks(response: &Value, pr: &PullRequest, host: &str) -> Result<Che
         _ => return Err("GitHub did not return the selected pull request’s state.".into()),
     };
     let head = &nodes(&node["commits"]).last().unwrap_or(&Value::Null)["commit"];
-    let head_matches = !pr.updated_sha.is_empty() && head["oid"].as_str() == Some(&pr.updated_sha);
+    let head_matches = !pr.updated_sha.is_empty() && head["oid"].as_str() == Some(&pr.updated_sha)
+        && (pr.base_ref.is_empty() || node["baseRefName"].as_str() == Some(&pr.base_ref));
     let mut checks = if head_matches {
         collect_checks(&head["statusCheckRollup"], host)
     } else {
@@ -2524,7 +2624,7 @@ pub async fn detail(account: &Account, token: &str, pr: &PullRequest) -> Result<
     let dependabot = pr.author.eq_ignore_ascii_case("dependabot[bot]")
         || pr.author.eq_ignore_ascii_case("dependabot");
     let conversation = async {
-        let result = github.graphql(query!("detail"), vars).await?;
+        let result = github.graphql_request("github.detail", query!("detail"), vars).await.map_err(|error| error.message)?;
         let detail = &result["repository"]["pullRequest"];
         if !detail.is_object() {
             return Err("The pull request is no longer available on GitHub".to_owned());
@@ -2537,27 +2637,26 @@ pub async fn detail(account: &Account, token: &str, pr: &PullRequest) -> Result<
     };
     // Alerts load alongside the conversation, and a failed conversation cancels them.
     let alerts = async {
-        Ok(if dependabot { github.security_alerts(owner, repo).await.unwrap_or_default() } else { Vec::new() })
+        if dependabot { github.security_alerts(owner, repo).await } else { Ok(Vec::new()) }
     };
-    let (both, checks) = tokio::join!(
-        async { tokio::try_join!(conversation, alerts) },
-        github.graphql(query!("checks"), json!({ "id": pr.node_id })),
-    );
-    let (result, alerts) = both?;
+    let (result, (alerts, checks)) = tokio::try_join!(
+        conversation,
+        async { Ok(tokio::join!(alerts, github.checks_for(pr, &account.host))) },
+    )?;
     let repository = &result["repository"];
     let detail = &repository["pullRequest"];
     if detail["state"] == "MERGED" {
         return Ok(json!({"state":"merged"}));
     }
     let mut errors = serde_json::Map::new();
-    let mut labels = nodes(&detail["labels"]).to_vec();
-    if has_more_nodes(&detail["labels"], labels.len()) {
+    let mut all_labels = None;
+    if has_more_nodes(&detail["labels"], nodes(&detail["labels"]).len()) {
         match github.applied_labels(owner, repo, &number).await {
             Ok(applied) => {
-                labels = applied
+                all_labels = Some(applied
                     .into_iter()
                     .map(|label| json!({ "name": label.name, "color": label.color }))
-                    .collect()
+                    .collect())
             }
             Err(error) => {
                 errors.insert("labels".into(), json!(error.message));
@@ -2565,55 +2664,33 @@ pub async fn detail(account: &Account, token: &str, pr: &PullRequest) -> Result<
         }
     }
     let checks = match checks {
-        Ok(checks) => {
-            let head = &nodes(&checks["node"]["commits"])
-                .last()
-                .unwrap_or(&Value::Null)["commit"];
-            if pr.updated_sha.is_empty() || head["oid"].as_str() == Some(&pr.updated_sha) {
-                collect_checks(&head["statusCheckRollup"], &account.host)
-            } else {
-                errors.insert(
-                    "checks".into(),
-                    json!("GitHub returned checks for a different revision."),
-                );
-                Checks::default()
-            }
+        Ok(checks) if checks.head_matches => checks,
+        Ok(_) => {
+            errors.insert("checks".into(), json!("GitHub returned checks for a different revision."));
+            Checks::default()
         }
         Err(error) => {
-            errors.insert("checks".into(), json!(error));
+            errors.insert("checks".into(), json!(error.message));
             Checks::default()
         }
     };
-    let threads = nodes(&detail["reviewThreads"]).iter().filter(|thread| thread.is_object()).map(|thread| {
-        json!({ "id": thread["id"], "path": thread["path"], "line": thread["line"], "side": thread["diffSide"], "startLine": thread["startLine"],
-            "resolved": thread["isResolved"], "outdated": thread["isOutdated"],
-            "comments": thread_comments(thread) })
-    }).collect::<Vec<_>>();
-    let commits = nodes(&detail["commits"]).iter().filter_map(|node| node["commit"].as_object()).map(|commit| {
-        json!({ "sha": commit.get("oid"), "message": commit.get("message"), "createdAt": commit.get("committedDate"), "author": commit.get("author") })
-    }).collect::<Vec<_>>();
-    let reviewers = nodes(&detail["reviewRequests"])
-        .iter()
-        .map(|node| &node["requestedReviewer"])
-        .filter(|node| node.is_object())
-        .map(actor)
-        .collect::<Vec<_>>();
     let merge_methods = merge_methods(repository);
-    let alerts = alerts
-        .iter()
-        .filter_map(|alert| security_alert(alert, pr))
-        .collect::<Vec<_>>();
-    Ok(
-        json!({ "body": detail["bodyText"], "author": detail["author"]["login"], "authorAvatar": detail["author"]["avatarUrl"],
+    let alerts = match alerts {
+        Ok(alerts) => alerts.iter().filter_map(|alert| security_alert(alert, pr)).collect::<Vec<_>>(),
+        Err(error) => {
+            errors.insert("securityAlerts".into(), json!(error.message));
+            Vec::new()
+        }
+    };
+    let mut response = json!({ "body": detail["bodyText"], "author": detail["author"]["login"], "authorAvatar": detail["author"]["avatarUrl"],
         "state": text(&detail["state"]).to_ascii_lowercase(), "draft": detail["isDraft"], "canUpdate": detail["viewerCanUpdate"],
         "number": pr.number, "additions": pr.additions, "deletions": pr.deletions, "baseRef": pr.base_ref, "headRef": pr.head_ref,
         "mergeable": detail["mergeable"] == "MERGEABLE", "reviewDecision": text(&detail["reviewDecision"]).to_ascii_lowercase(),
-        "comments": nodes(&detail["comments"]).iter().filter(|node| node.is_object()).map(activity).collect::<Vec<_>>(),
-        "reviews": nodes(&detail["reviews"]).iter().filter(|node| node.is_object()).map(activity).collect::<Vec<_>>(),
-        "threads": threads, "checks": checks.runs, "checkCount": checks.count, "labels": labels, "reviewers": reviewers,
-        "assignees": nodes(&detail["assignees"]).iter().filter(|node| node.is_object()).map(actor).collect::<Vec<_>>(),
-        "commits": commits, "timeline": nodes(&detail["timelineItems"]), "mergeMethods": merge_methods, "securityAlerts": alerts, "errors": errors }),
-    )
+        "checks": checks.runs, "checkCount": checks.count, "mergeMethods": merge_methods, "securityAlerts": alerts, "errors": errors });
+    if let Some(object) = response.as_object_mut() {
+        object.extend(conversation::initial_sections(detail, all_labels));
+    }
+    Ok(response)
 }
 
 fn merge_methods(repository: &Value) -> Vec<&'static str> {
@@ -2648,7 +2725,7 @@ impl GitHub<'_> {
         let data = self
             .graphql(
                 query!("mergePreflight"),
-                json!({"owner":owner,"name":name,"number":pr.number}),
+                json!({"owner":owner,"name":name,"number":pr.number,"id":pr.node_id}),
             )
             .await?;
         let repository = &data["repository"];
@@ -2671,14 +2748,18 @@ impl GitHub<'_> {
         }
         let commit = &nodes(&item["commits"]).last().unwrap_or(&Value::Null)["commit"];
         verify_revision(&commit["oid"], &item["baseRefName"], pr)?;
-        fresh.checks = collect_checks(&commit["statusCheckRollup"], &account.host)
-            .rollup
-            .into();
+        let applicable = applicable_merge_rollup(item, commit);
+        fresh.required_checks = required_check_problem(applicable, &account.host);
+        if item["potentialMergeCommit"]["statusCheckRollup"].is_object() {
+            fresh.merge_checks_sha = item["potentialMergeCommit"]["oid"].as_str().map(str::to_owned);
+        }
         let threads = &item["reviewThreads"];
         fresh.unresolved_threads = nodes(threads)
             .iter()
             .filter(|thread| thread["isResolved"] == false)
             .count() as u32;
+        fresh.unresolved_count_is_partial = !threads["totalCount"].is_u64()
+            || has_more_nodes(threads, nodes(threads).iter().filter(|thread| thread["isResolved"].is_boolean()).count());
         if matches!(
             fresh.mergeability,
             Some(Mergeability::Blocked | Mergeability::Behind)
@@ -2699,9 +2780,11 @@ impl GitHub<'_> {
         }
         if fresh.mergeability != Some(Mergeability::Clear)
             && fresh.requires_resolving_threads == Some(true)
-            && has_more_nodes(threads, nodes(threads).len())
+            && fresh.unresolved_count_is_partial
         {
-            return Err("GitHub did not return all review threads. Check the remaining threads before merging.".into());
+            let count = self.complete_thread_resolution(pr, threads, 10).await.map_err(|error| error.message)?;
+            fresh.unresolved_threads = count.ok_or("GitHub did not return all review threads. Check the remaining threads before merging.")?;
+            fresh.unresolved_count_is_partial = false;
         }
         Ok((fresh, methods))
     }
@@ -2730,27 +2813,6 @@ pub(crate) fn require_change_content(body: &str, has_threads: bool) -> Result<()
     Ok(())
 }
 
-fn review_thread(value: &Value) -> Result<Value, String> {
-    let path = required(value, "path")?;
-    let body = required(value, "body")?;
-    let line = count(&value["line"]);
-    if line == 0 {
-        return Err("An inline comment needs a diff line".into());
-    }
-    let side = match text(&value["side"]).to_ascii_uppercase().as_str() {
-        "LEFT" | "OLD" => "LEFT",
-        "RIGHT" | "NEW" | "" => "RIGHT",
-        _ => return Err("Invalid inline comment side".into()),
-    };
-    let mut thread = json!({ "path": path, "body": body, "line": line, "side": side });
-    let start = count(&value["startLine"]);
-    if start > 0 && start < line {
-        thread["startLine"] = json!(start);
-        thread["startSide"] = json!(side);
-    }
-    Ok(thread)
-}
-
 const PENDING_REVIEW_CHANGED: &str = "The pending review changed while checking its comments.";
 
 fn reconciled_pending_thread<'a>(
@@ -2774,12 +2836,7 @@ fn reconciled_pending_thread<'a>(
             continue;
         }
         if found.is_some()
-            || thread["path"] != requested["path"]
-            || thread["line"] != requested["line"]
-            || thread["diffSide"] != requested["side"]
-            || thread["startLine"] != requested["startLine"]
-            || (!requested["startLine"].is_null()
-                && thread["startDiffSide"] != requested["startSide"])
+            || !conversation::matches_thread_anchor(thread, requested)
             || comment["body"] != requested["body"]
         {
             return None;
@@ -2855,19 +2912,35 @@ impl GitHub<'_> {
         if threads.is_empty() {
             return Ok(());
         }
-        let mut seen = match self.pending_threads(pr, id).await {
-            Ok(snapshot) => Some(
-                snapshot
-                    .iter()
-                    .filter_map(|thread| thread["id"].as_str().map(str::to_owned))
-                    .collect::<HashSet<_>>(),
-            ),
-            Err(error) if matches!(error.as_str(), REVISION_CHANGED | PENDING_REVIEW_CHANGED) => {
+        let snapshot = match self.pending_threads(pr, id).await {
+            Ok(snapshot) => Some(snapshot),
+            Err(error) if matches!(error.as_str(), REVISION_CHANGED | PENDING_REVIEW_CHANGED)
+                || threads.iter().any(conversation::is_file_thread) =>
+            {
                 return Err(error);
             }
             Err(_) => None,
         };
+        let mut seen = snapshot.as_ref().map(|snapshot|
+                snapshot
+                    .iter()
+                    .filter_map(|thread| thread["id"].as_str().map(str::to_owned))
+                    .collect::<HashSet<_>>());
+        let mut reused = HashSet::new();
         for mut thread in threads {
+            if conversation::is_file_thread(&thread) {
+                let mut matches = snapshot.iter().flatten().filter(|existing| {
+                    let comment = nodes(&existing["comments"]).first().unwrap_or(&Value::Null);
+                    comment["state"] == "PENDING" && comment["pullRequestReview"]["id"] == id
+                        && comment["body"] == thread["body"] && conversation::matches_thread_anchor(existing, &thread)
+                });
+                if let Some(existing) = matches.next() {
+                    let existing_id = required(existing, "id")?;
+                    if matches.next().is_none() && reused.insert(existing_id.to_owned()) {
+                        continue;
+                    }
+                }
+            }
             thread["reviewId"] = json!(id);
             let result = self
                 .graphql(query!("addReviewThread"), thread.clone())
@@ -2912,14 +2985,14 @@ impl GitHub<'_> {
     ) -> Result<Value, String> {
         let body = text(&payload["body"]);
         let threads = if inline {
-            vec![review_thread(payload)?]
+            vec![conversation::review_thread(payload)?]
         } else {
             payload["threads"]
                 .as_array()
                 .or_else(|| payload["comments"].as_array())
                 .into_iter()
                 .flatten()
-                .map(review_thread)
+                .map(conversation::review_thread)
                 .collect::<Result<Vec<_>, _>>()?
         };
         if event == "REQUEST_CHANGES" {
@@ -2928,77 +3001,131 @@ impl GitHub<'_> {
         if event == "COMMENT" && body.trim().is_empty() && threads.is_empty() {
             return Err("Enter a comment first".into());
         }
-        let mut variables = json!({ "pullRequestId": pr.node_id, "event": event, "body": if inline { "" } else { body }, "threads": threads });
-        if !pr.updated_sha.is_empty() {
-            variables["commitOID"] = json!(pr.updated_sha);
-        }
-        match self.graphql(query!("addReview"), variables).await {
+        let body = if inline { "" } else { body };
+        let result = if threads.iter().any(conversation::is_file_thread) {
+            // GitHub's DraftPullRequestReviewThread input has no subjectType. Start a
+            // pending review, then add FILE threads through AddPullRequestReviewThread.
+            self.start_pending_file_review(pr).await
+        } else {
+            let mut variables = json!({
+                "pullRequestId": pr.node_id, "event": event, "body": body, "threads": threads
+            });
+            if !pr.updated_sha.is_empty() {
+                variables["commitOID"] = json!(pr.updated_sha);
+            }
+            match self.graphql(query!("addReview"), variables).await {
+                Err(error) => Err(error),
+                result => return result,
+            }
+        };
+        let id = match result {
+            Ok(id) => id,
             Err(error) if error.to_ascii_lowercase().contains("one pending review") => {
                 if inline {
                     return Err("Submit the pending review on GitHub before adding a standalone inline comment.".into());
                 }
-                let pending = self
+                self.existing_pending_review(pr, !threads.is_empty()).await?
+            }
+            Err(error) => return Err(error),
+        };
+        self.add_pending_threads(pr, &id, threads).await?;
+        self.submit_pending_review(&id, event, body).await
+    }
+
+    async fn start_pending_file_review(&self, pr: &PullRequest) -> Result<String, String> {
+        if pr.node_id.is_empty() || pr.updated_sha.is_empty() || pr.base_ref.is_empty() {
+            return Err(REVISION_CHANGED.into());
+        }
+        let result = match self
+            .graphql(
+                query!("conversationStartPendingReview"),
+                json!({"pullRequestId": pr.node_id, "commitOID": pr.updated_sha}),
+            )
+            .await
+        {
+            Ok(result) => result,
+            Err(error) if error.to_ascii_lowercase().contains("one pending review") => {
+                return Err(error);
+            }
+            Err(error) => {
+                return Err(format!(
+                    "{error}. Check your pending review on GitHub before retrying."
+                ));
+            }
+        };
+        let review = &result["addPullRequestReview"]["pullRequestReview"];
+        if review["state"] != "PENDING" {
+            return Err("GitHub did not confirm the pending review. Check GitHub before retrying.".into());
+        }
+        review["id"]
+            .as_str()
+            .filter(|id| !id.is_empty())
+            .map(str::to_owned)
+            .ok_or("GitHub did not return the pending review ID. Check GitHub before retrying.".into())
+    }
+
+    async fn existing_pending_review(
+        &self,
+        pr: &PullRequest,
+        has_threads: bool,
+    ) -> Result<String, String> {
+        let pending = self
+            .graphql(
+                query!("pendingReview"),
+                json!({ "pullRequestId": pr.node_id }),
+            )
+            .await?;
+        let viewer = text(&pending["viewer"]["login"]);
+        let review = nodes(&pending["node"]["reviews"])
+            .iter()
+            .find(|review| {
+                !viewer.is_empty() && text(&review["author"]["login"]).eq_ignore_ascii_case(viewer)
+            })
+            .ok_or("GitHub did not return your pending review")?;
+        if has_threads && !pr.updated_sha.is_empty() && review["commit"]["oid"] != pr.updated_sha {
+            return Err("Your pending review targets a different commit. Finish it on GitHub before posting these comments.".into());
+        }
+        review["id"]
+            .as_str()
+            .filter(|id| !id.is_empty())
+            .map(str::to_owned)
+            .ok_or("GitHub did not return your pending review ID".into())
+    }
+
+    async fn submit_pending_review(&self, id: &str, event: &str, body: &str) -> Result<Value, String> {
+        let mut variables = json!({ "reviewId": id, "event": event });
+        if !body.trim().is_empty() {
+            variables["body"] = json!(body);
+        }
+        match self.graphql(query!("submitPendingReview"), variables).await {
+            Ok(submitted) => Ok(submitted),
+            Err(error) => {
+                let status = self
                     .graphql(
-                        query!("pendingReview"),
-                        json!({ "pullRequestId": pr.node_id }),
+                        "query SubmittedReview($id: ID!) {
+                           node(id: $id) { ... on PullRequestReview { id state body } }
+                         }",
+                        json!({"id":id}),
                     )
-                    .await?;
-                let viewer = text(&pending["viewer"]["login"]);
-                let review = nodes(&pending["node"]["reviews"])
-                    .iter()
-                    .find(|review| {
-                        !viewer.is_empty()
-                            && text(&review["author"]["login"]).eq_ignore_ascii_case(viewer)
-                    })
-                    .ok_or("GitHub did not return your pending review")?;
-                let id = review["id"]
-                    .as_str()
-                    .ok_or("GitHub did not return your pending review ID")?;
-                if !threads.is_empty()
-                    && !pr.updated_sha.is_empty()
-                    && review["commit"]["oid"] != pr.updated_sha
-                {
-                    return Err("Your pending review targets a different commit. Finish it on GitHub before posting these comments.".into());
-                }
-                self.add_pending_threads(pr, id, threads).await?;
-                let mut variables = json!({ "reviewId": id, "event": event });
-                if !body.trim().is_empty() {
-                    variables["body"] = json!(body);
-                }
-                match self.graphql(query!("submitPendingReview"), variables).await {
-                    Ok(submitted) => Ok(submitted),
-                    Err(error) => {
-                        let status = self
-                            .graphql(
-                                "query SubmittedReview($id: ID!) {
-                               node(id: $id) { ... on PullRequestReview { id state body } }
-                             }",
-                                json!({"id":id}),
-                            )
-                            .await;
-                        let expected = match event {
-                            "APPROVE" => "APPROVED",
-                            "REQUEST_CHANGES" => "CHANGES_REQUESTED",
-                            _ => "COMMENTED",
-                        };
-                        if let Ok(status) = status {
-                            let review = &status["node"];
-                            if review["id"] == id
-                                && review["state"] == expected
-                                && (body.trim().is_empty() || review["body"] == body)
-                            {
-                                return Ok(
-                                    json!({"submitPullRequestReview":{"pullRequestReview":review}}),
-                                );
-                            }
-                        }
-                        Err(format!(
-                            "{error}. Check your pending review on GitHub before retrying."
-                        ))
+                    .await;
+                let expected = match event {
+                    "APPROVE" => "APPROVED",
+                    "REQUEST_CHANGES" => "CHANGES_REQUESTED",
+                    _ => "COMMENTED",
+                };
+                if let Ok(status) = status {
+                    let review = &status["node"];
+                    if review["id"] == id
+                        && review["state"] == expected
+                        && (body.trim().is_empty() || review["body"] == body)
+                    {
+                        return Ok(json!({"submitPullRequestReview":{"pullRequestReview":review}}));
                     }
                 }
+                Err(format!(
+                    "{error}. Check your pending review on GitHub before retrying."
+                ))
             }
-            result => result,
         }
     }
 }
@@ -3080,28 +3207,13 @@ pub async fn action(
             github.rest(Method::POST, github.endpoint(&["repos", owner, repo, "pulls", &number, "requested_reviewers"])?,
                 Some(json!({ "reviewers": users, "team_reviewers": teams }))).await
         }
-        "searchReviewers" | "searchUsers" => {
-            let search = text(&payload["query"]);
-            let variables = json!({ "owner": owner, "name": repo, "q": search });
-            let (data, teams) = if name == "searchReviewers" {
-                let endpoint = github.endpoint(&["repos", owner, repo, "teams"])?;
-                let (users, teams) = tokio::join!(
-                    github.graphql(query!("assignableUsers"), variables),
-                    github.pages(Paging::Cached, "github.repository_teams", endpoint, 3, usize::MAX)
-                );
-                (users?, teams.unwrap_or_default())
-            } else {
-                (github.graphql(query!("mentionableUsers"), variables).await?, Vec::new())
-            };
-            let mut users = nodes(&data["repository"]["users"]).iter().filter(|node| node.is_object())
-                .filter(|node| name != "searchReviewers" || !text(&node["login"]).eq_ignore_ascii_case(&pr.author)).map(actor).collect::<Vec<_>>();
-            if name == "searchReviewers" {
-                let needle = search.to_ascii_lowercase();
-                for team in teams.iter().filter(|node| text(&node["slug"]).to_ascii_lowercase().contains(&needle) || text(&node["name"]).to_ascii_lowercase().contains(&needle)).take(5) {
-                    if !users.iter().any(|user| text(&user["login"]).eq_ignore_ascii_case(text(&team["slug"]))) { users.push(actor(team)); }
-                }
-            }
-            Ok(json!(users))
+        "conversationPage" => conversation::load_page(&github, pr, owner, repo, &payload).await,
+        "searchReviewers" => conversation::search_reviewers(&github, pr, owner, repo, text(&payload["query"])).await,
+        "searchUsers" => {
+            let data = github.graphql(query!("mentionableUsers"),
+                json!({"owner": owner, "name": repo, "q": text(&payload["query"])})).await?;
+            Ok(json!(nodes(&data["repository"]["users"]).iter()
+                .filter(|node| node.is_object()).map(actor).collect::<Vec<_>>()))
         }
         "labelChoices" => Ok(json!(github.label_choices(owner, repo, &number).await?)),
         "createAndApplyLabel" => {
@@ -3116,15 +3228,6 @@ pub async fn action(
         }
         "labels" => github.rest(Method::PUT, github.endpoint(&["repos", owner, repo, "issues", &number, "labels"])?,
             Some(json!({ "labels": payload["labels"].as_array().ok_or("Missing labels")? }))).await,
-        "rerun" => {
-            let url = if let Ok(job) = positive_id(&payload, "jobId") {
-                github.endpoint(&["repos", owner, repo, "actions", "jobs", &job, "rerun"])?
-            } else {
-                let run = positive_id(&payload, "runId")?;
-                github.endpoint(&["repos", owner, repo, "actions", "runs", &run, "rerun-failed-jobs"])?
-            };
-            github.rest(Method::POST, url, None).await
-        }
         "checkLog" => check_log(&github, owner, repo, &payload).await,
         "fileContents" => {
             let path = required(&payload, "path")?;
@@ -3349,14 +3452,11 @@ async fn check_log(
 ) -> Result<Value, String> {
     let job = positive_id(payload, "jobId").ok();
     let log = if let Some(job) = job {
-        let mut response = github
-            .request(
+        let request = github.request(
                 Method::GET,
                 github.endpoint(&["repos", owner, repo, "actions", "jobs", &job, "logs"])?,
-            )?
-            .send()
-            .await
-            .map_err(|_| "Could not load the GitHub Actions log")?;
+            )?;
+        let (mut response, _slot) = github.raw_read("github.actions_log", request, true).await?;
         if response.status().is_redirection() {
             let redirect = response
                 .headers()
@@ -3397,78 +3497,9 @@ async fn check_log(
     Ok(crate::check_log::analyze_log(&log, text(&payload["name"])))
 }
 
-async fn device_post(host: &str, path: &str, fields: &[(&str, &str)]) -> Result<Value, String> {
-    let form = url::form_urlencoded::Serializer::new(String::new())
-        .extend_pairs(fields.iter().copied())
-        .finish();
-    let response = client()?
-        .post(format!("{host}/{path}"))
-        .header(header::ACCEPT, "application/json")
-        .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
-        .body(form)
-        .send()
-        .await
-        .map_err(|_| "Could not connect to GitHub device sign-in")?;
-    let status = response.status();
-    let body = response_json(response, "github.device_sign_in", 1).await?;
-    if !status.is_success() {
-        return Err(format!("GitHub device sign-in returned HTTP {status}"));
-    }
-    Ok(body)
-}
-
-pub async fn request_device_code(host: &str, client_id: &str) -> Result<Value, String> {
-    if client_id.trim().is_empty() {
-        return Err("GitHub device sign-in has no client ID".into());
-    }
-    let response = device_post(
-        host,
-        "login/device/code",
-        &[
-            ("client_id", client_id),
-            ("scope", "repo read:org read:user"),
-        ],
-    )
-    .await?;
-    if let Some(error) = response["error"].as_str() {
-        return Err(response["error_description"]
-            .as_str()
-            .unwrap_or(error)
-            .to_owned());
-    }
-    let nonempty = |field: &str| {
-        response[field]
-            .as_str()
-            .is_some_and(|value| !value.is_empty())
-    };
-    if !nonempty("device_code")
-        || !nonempty("user_code")
-        || !(nonempty("verification_uri") || nonempty("verification_url"))
-    {
-        return Err("Device code response was missing required fields.".into());
-    }
-    Ok(response)
-}
-
-pub async fn poll_device_code(
-    host: &str,
-    client_id: &str,
-    device_code: &str,
-) -> Result<Value, String> {
-    device_post(
-        host,
-        "login/oauth/access_token",
-        &[
-            ("client_id", client_id),
-            ("device_code", device_code),
-            ("grant_type", "urn:ietf:params:oauth:grant-type:device_code"),
-        ],
-    )
-    .await
-}
-
 #[cfg(test)]
 mod tests {
+    use super::conversation::{review_thread, thread_comments};
     use super::*;
     use std::time::Instant;
 
@@ -4022,7 +4053,7 @@ mod tests {
     #[tokio::test]
     #[ignore = "binds a local HTTP fixture server"]
     async fn provider_http_replay() {
-        let (github, server) = replay({
+        let (mut github, server) = replay({
             let ok = |data: Value| (200, "", json!({"data":data}).to_string());
             let rejected =
                 || {
@@ -4177,6 +4208,10 @@ mod tests {
             .unwrap_err();
         assert!(failure.retry_at.unwrap() >= epoch + 5);
         assert_eq!(failure.rate_limit.unwrap().remaining, 0);
+        assert!(github.graphql_request("github.graphql", "query BlockedLocally { ok }", json!({}))
+            .await.unwrap_err().retry_at.is_some());
+        // The rest of this replay tests unrelated replies using a different account.
+        github.scope.push_str("-other-account");
         assert_eq!(
             github
                 .graphql("query Partial { ok }", json!({}))
@@ -4453,7 +4488,7 @@ mod tests {
     }
 
     #[test]
-    fn selected_checks_report_deduplicated_counts_and_pr_state_for_exact_head() {
+    fn selected_checks_preserve_distinct_runs_and_pr_state_for_exact_head() {
         let pr = PullRequest {
             updated_sha: "selected-head".into(),
             ..PullRequest::default()
@@ -4469,9 +4504,10 @@ mod tests {
         let selected = selected_checks(&response, &pr, "github.com").unwrap();
         assert!(selected.head_matches);
         assert_eq!(selected.state.as_deref(), Some("open"));
-        assert_eq!(selected.count, Some(1));
-        assert_eq!(selected.rollup, "success");
-        assert_eq!(selected.runs[0]["id"], "b");
+        assert_eq!(selected.count, Some(2));
+        assert_eq!(selected.rollup, "failure");
+        assert_eq!(selected.runs[0]["id"], "a");
+        assert_eq!(selected.runs[1]["id"], "b");
         response["node"]["commits"]["nodes"][0]["commit"]["statusCheckRollup"]["contexts"]
             ["totalCount"] = json!(3);
         assert_eq!(
@@ -4577,7 +4613,7 @@ mod tests {
     #[test]
     fn inbox_and_detail_queries_report_when_applied_labels_need_pagination() {
         assert!(query!("inboxSlice").contains("labels(first: 20) { totalCount"));
-        assert!(query!("detail").contains("labels(first: 20) { totalCount"));
+        assert!(query!("detail").contains("labels(first: 20, after: $cursor)"));
         assert!(has_more_nodes(&json!({"totalCount":21}), 20));
         assert!(!has_more_nodes(&json!({"totalCount":20}), 20));
         assert!(!has_more_nodes(&json!({}), 20));
@@ -4611,26 +4647,26 @@ mod tests {
     }
 
     #[test]
-    fn enterprise_paths_and_credentials_are_scoped_to_their_origin() {
-        let enterprise = GitHub::new("git.example.test:8443", "fixture-token").unwrap();
-        assert_eq!(
-            enterprise.graphql.as_str(),
-            "https://git.example.test:8443/api/graphql"
-        );
-        let api = enterprise
+    fn github_dot_com_paths_and_credentials_are_scoped_to_the_api_origin() {
+        assert!(GitHub::new("git.example.test:8443", "fixture-token").is_err());
+        assert!(GitHub::new("github.com:8443", "fixture-token").is_err());
+        assert!(GitHub::new("example.ghe.com", "fixture-token").is_err());
+        let github = GitHub::new("github.com", "fixture-token").unwrap();
+        let api = github
             .endpoint(&["repos", "owner", "repo", "contents", "a #b"])
             .unwrap();
         assert_eq!(
             api.as_str(),
-            "https://git.example.test:8443/api/v3/repos/owner/repo/contents/a%20%23b"
+            "https://api.github.com/repos/owner/repo/contents/a%20%23b"
         );
-        assert!(enterprise
+        assert!(github
             .request(
                 Method::GET,
                 Url::parse("https://elsewhere.example.test/").unwrap()
             )
             .is_err());
-        assert!(enterprise.endpoint(&["repos", ".."]).is_err());
+        assert!(github.endpoint(&["repos", ".."]).is_err());
+        assert!(github.request(Method::GET, Url::parse("https://github.com/").unwrap()).is_err());
         assert!(GitHub::new("http://git.example.test", "fixture-token").is_err());
         assert!(GitHub::new("https://me:password@git.example.test", "fixture-token").is_err());
         assert_eq!(
@@ -4899,14 +4935,51 @@ mod tests {
     }
 
     #[test]
-    fn a_queued_rerun_supersedes_an_old_failure() {
-        let mut rollup = json!({"state":"FAILURE","contexts":{"totalCount":2,"nodes":[
-            {"id":"old","name":"unit","conclusion":"FAILURE","startedAt":"2026-01-01T00:00:00Z"},
-            {"id":"new","name":"unit","status":"QUEUED"}
+    fn required_same_name_status_and_run_survive_both_result_orders() {
+        let failed = json!({"id":"status","context":"lint","state":"FAILURE","isRequired":true});
+        let passed = json!({"id":"run","name":"lint","conclusion":"SUCCESS","isRequired":true});
+        for rows in [[failed.clone(), passed.clone()], [passed, failed]] {
+            let mut rollup = json!({"state":"FAILURE","contexts":{"totalCount":2,"nodes":rows}});
+            assert_eq!(collect_checks(&rollup, "github.com").runs.len(), 2);
+            assert_eq!(required_check_problem(&rollup, "github.com").as_deref(), Some("failure"));
+            rollup["contexts"]["pageInfo"]["hasNextPage"] = json!(true);
+            assert_eq!(required_check_problem(&rollup, "github.com"), None);
+        }
+    }
+
+    #[test]
+    fn test_merge_status_takes_precedence_over_head_ci() {
+        let rollup = |state, required| json!({"contexts":{"totalCount":1,"nodes":[
+            {"id":"check","context":"lint","state":state,"isRequired":required}
         ]}});
-        assert_eq!(collect_checks(&rollup, "github.com").rollup, "pending");
-        rollup["contexts"]["totalCount"] = json!(3);
-        assert_eq!(collect_checks(&rollup, "github.com").rollup, "failure");
+        let head = json!({"oid":"head","statusCheckRollup":rollup("SUCCESS", true)});
+        let node = json!({"potentialMergeCommit":{"oid":"test-merge","statusCheckRollup":rollup("FAILURE", true)}});
+        assert_eq!(required_check_problem(applicable_merge_rollup(&node, &head), "github.com").as_deref(), Some("failure"));
+        assert_eq!(required_check_problem(&rollup("FAILURE", false), "github.com"), None);
+    }
+
+    #[test]
+    fn a_hidden_unresolved_thread_cannot_produce_an_inbox_all_clear() {
+        let account = Account { id: "one".into(), ..Default::default() };
+        let recent = vec![json!({"isResolved": true}); 100];
+        let mut pull = json!({
+            "id":"pr","reviewDecision":"CHANGES_REQUESTED",
+            "reviewThreads":{"totalCount":101,"pageInfo":{"hasPreviousPage":true},"nodes":recent},
+            "reviews":{"totalCount":1,"nodes":[{"author":{"login":"reviewer"},"state":"CHANGES_REQUESTED","submittedAt":"2026-11-01T12:00:00Z"}]},
+            "reviewRequests":{"nodes":[{"requestedReviewer":{"login":"reviewer"}}]},
+            "commits":{"nodes":[{"commit":{"committedDate":"2026-11-02T12:00:00Z"}}]}
+        });
+        let map = |node: &Value| map_pull_request(node, &account, "viewer", false, false, None, &HashMap::new());
+        let partial = map(&pull);
+        assert!(partial.unresolved_count_is_partial && partial.changes_addressed);
+        assert_eq!(partial.unresolved_threads, 0);
+        assert!(!partial.awaiting_rereview);
+        pull["reviewThreads"]["nodes"].as_array_mut().unwrap().insert(0, json!({"isResolved": false}));
+        pull["reviewThreads"]["pageInfo"]["hasPreviousPage"] = json!(false);
+        let complete = map(&pull);
+        assert!(!complete.unresolved_count_is_partial);
+        assert_eq!(complete.unresolved_threads, 1);
+        assert!(!complete.awaiting_rereview);
     }
 
     fn inbox_page_fixture(first: usize, size: usize, total: usize, cursor: Option<&str>) -> Value {

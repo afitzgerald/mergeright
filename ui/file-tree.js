@@ -20,7 +20,15 @@ export function countFileThreads(threads) {
 export function filesNamedByChecks(files, reports) {
   const excerpts = reports.flatMap(report => report?.excerpt ?? []);
   const log = excerpts.join("\n");
-  return new Set(log ? files.filter(file => log.includes(file.path) || log.includes(file.path.split("/").at(-1)))
+  const counts = new Map();
+  for (const file of files) {
+    const name = file.path.split("/").at(-1);
+    counts.set(name, (counts.get(name) ?? 0) + 1);
+  }
+  return new Set(log ? files.filter(file => {
+    const name = file.path.split("/").at(-1);
+    return (file.path.includes("/") && log.includes(file.path)) || (counts.get(name) === 1 && log.includes(name));
+  })
     .map(file => file.path) : []);
 }
 

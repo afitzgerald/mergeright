@@ -36,7 +36,7 @@ query InboxSlice($query: String!, $after: String, $first: Int!) {
         reviews(last: 30) { totalCount nodes { id state submittedAt commit { oid } author { login avatarUrl __typename ... on User { name } } } }
         viewerLatestReview { state commit { oid } }
         comments { totalCount }
-        reviewThreads(last: 100) { totalCount nodes { isResolved } }
+        reviewThreads(last: 100) { totalCount pageInfo { hasPreviousPage startCursor } nodes { id isResolved } }
         commits(last: 1) {
           nodes {
             commit {
@@ -49,9 +49,9 @@ query InboxSlice($query: String!, $after: String, $first: Int!) {
                     __typename
                     ... on CheckRun {
                       id name conclusion status detailsUrl startedAt completedAt
-                      checkSuite { workflowRun { workflow { name } } }
+                      checkSuite { app { slug } workflowRun { workflow { name } } }
                     }
-                    ... on StatusContext { context state targetUrl createdAt }
+                    ... on StatusContext { id context state targetUrl createdAt creator { login } }
                   }
                 }
               }

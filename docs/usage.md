@@ -5,9 +5,17 @@ Shortcuts are for the Mac app. The iPhone app has no keyboard shortcuts.
 
 ## Connecting an account
 
-Use Settings → Accounts → Add Account, or the first-run sheet. Enter the host
-(`github.com` by default) and a personal access token. The "Create a token with the right
-scopes" link opens that host's token page with the scopes already selected.
+Open Settings → Accounts → Add Account, or the first-run sheet. Choose how to connect GitHub.com:
+
+1. **Sign in with GitHub.** Open GitHub in your browser, enter the displayed code, and authorize
+   MergeRight. The app finishes sign-in after GitHub confirms authorization. This choice requires
+   a configured GitHub OAuth app; when it is unavailable, the sign-in screen explains why.
+2. **Use a personal access token.** Paste a token you already have, or use **Create a token with the
+   right scopes** to open GitHub's token page with the scopes selected.
+
+Accounts on other GitHub hosts are paused and remain removable in Settings. Their tokens
+stay associated with their original accounts until you remove them. To connect GitHub.com,
+add a separate account with a GitHub.com credential.
 
 - **Classic personal access token:** `repo`, `read:org`, `read:user`. This is the tested path.
   MergeRight rejects a classic token that lacks `repo`, or lacks all of `read:org`,
@@ -15,13 +23,13 @@ scopes" link opens that host's token page with the scopes already selected.
 - **Fine-grained token:** MergeRight does not check fine-grained permissions when you add the
   account. A token that cannot read what the app asks for fails later, at sync time. The token
   needs the same access as the classic scopes above.
-- **Sign in with device flow:** the button appears only when a GitHub OAuth app client ID is
-  set in `MERGERIGHT_GITHUB_CLIENT_ID`, at run time or at build time. It is not set by default,
-  so a token is the only path. Personal access tokens work without it.
 - **Linear (optional):** Settings → Linear takes a personal API key. Create one at
   linear.app under Settings → Account → Security & access. It adds a Linear tab to each pull
   request that Linear's GitHub integration links to an issue. GitHub stays the only source of
   pull requests.
+
+See [GitHub authentication](github-authentication.md) for feature-specific permissions, token renewal,
+and when to choose a fine-grained token or optional device sign-in.
 
 The token lives in the system credential store, under the service name `app.mergeright.token`: the macOS Keychain, Windows Credential Manager or the Linux Secret Service. Removing an
 account deletes its token.
@@ -115,7 +123,19 @@ branch and excludes drafts. Repeated negated terms on one field exclude every li
 The sidebar also has an organization scope menu. Use it to show one organization, or to hide
 one.
 
-## Re-reviewing a pull request
+## Reviewing a pull request
+
+Use **Load more replies** on a long thread or **Load more** at the end of a partial conversation.
+In Files, **Comment on file** opens a comment on the whole file. Line threads whose anchors have
+moved remain under changed-code comments. The reviewer picker starts with GitHub's suggestions
+for this pull request; type to search for other people or teams.
+
+In Checks, **Show CI diagnostics** loads annotations for a check. An annotation links to the Files
+diff when its exact path and line range match the current revision. Log-derived file warnings
+are marked as inferred. Where GitHub verifies an Actions job and the viewer has access,
+**Re-run job and dependents** requests another attempt.
+
+### Re-reviewing a pull request
 
 A re-review opens Files at **Changes since my last review** when the head has changed.
 The comparison shows the net changes from your reviewed commit to the current head.
@@ -131,8 +151,13 @@ is off. On a branch with a merge queue, GitHub chooses the queue's merge method.
 
 A pending request stays in the inbox while GitHub checks the merge. An enqueued pull request
 stays open until the queue merges it. Refresh checks the result and shows any failure from GitHub.
+The selected PR shows its queue position and wait estimate when GitHub provides them.
 If a submission response is lost, MergeRight checks the pull request on subsequent
 refreshes. You can also open the pull request on GitHub to check its status.
+
+Checks shows CI on the PR head. GitHub can use the test merge revision for its merge decision;
+optional failures are not merge blockers. **Update branch** requests an update and waits for
+the refreshed revision. **Merge when ready** enables GitHub auto-merge for the selected PR.
 
 ## Keyboard
 
@@ -159,6 +184,9 @@ on sample data and touches no account, and `--snapshot`, which draws the window 
   interval is 90 seconds while active and 600 seconds after 5 minutes without activity. Both
   are settings (30 s to 1 h, and 60 s to 24 h). Failures back off, and a low rate-limit budget
   slows the poll further.
+  For local troubleshooting, start a desktop build with `MERGERIGHT_GITHUB_TRAFFIC=1`.
+  The rotating `provider-json.log` records request attempts, latency, reported GraphQL cost,
+  conditional cache hits and throttles without URLs or credentials.
 - **iPhone refresh is system-scheduled** and can be tens of minutes apart. Pull down to
   refresh.
 - **Inbox search limits.** Each search starts with up to 50 results per account. The review-requested

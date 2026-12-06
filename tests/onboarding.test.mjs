@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { createSettings } from "../ui/settings.js";
 
-test("device authorization polls immediately, keeps the grant host, and honors slow down", async (t) => {
+test("device authorization waits before polling GitHub.com and honors slow down", async (t) => {
   globalThis.document = { addEventListener() {} };
   globalThis.window = { addEventListener() {} };
   const scheduled = [];
@@ -29,33 +29,29 @@ test("device authorization polls immediately, keeps the grant host, and honors s
     calls.push([action, payload]);
     if (action === "deviceCode") return {
       device_code: "fixture-device", user_code: "ABCD-1234",
-      verification_url: "https://enterprise.example.test/login/device", interval: 1,
+      verification_url: "https://github.com/login/device", interval: 1,
     };
     return responses.shift();
   };
   await createSettings({ dialog, engine, desktop: true }).open(true);
   const click = settings => handlers.get("click")({ target: { closest: () => ({ dataset: { settings } }) } });
-  const link = { href: "" };
-  const form = { dataset: { settingsForm: "account" }, elements: {}, querySelector: selector => selector === "a[data-external]" ? link : null };
-  const input = value => handlers.get("input")({ target: {
-    name: "host", value, dataset: {}, form,
-  } });
   click("continue");
-  input("enterprise.example.test");
+  assert.doesNotMatch(article.innerHTML, /name="host"/);
+  assert.match(article.innerHTML, /data-settings="deviceCode"[^>]*>Sign in with GitHub<\/button>\s*<button[^>]*data-settings="chooseToken"[^>]*>Use a personal access token<\/button>/);
   click("deviceCode");
   await new Promise(resolve => setImmediate(resolve));
   assert.match(article.innerHTML, /ABCD-1234/);
   assert.equal(scheduled[0].delay, 1_000);
-  link.href = "https://enterprise.example.test/login/device";
-  input("other.example.test");
-  assert.equal(link.href, "https://enterprise.example.test/login/device");
+  assert.equal(calls.length, 1);
   await scheduled[0].poll();
-  assert.equal(scheduled[1].delay, 7_000);
+  assert.equal(scheduled[1].delay, 1_000);
   await scheduled[1].poll();
+  assert.equal(scheduled[2].delay, 7_000);
+  await scheduled[2].poll();
   assert.equal(message.textContent, "Sign-in was denied on the authorization page.");
   assert.deepEqual(calls, [
-    ["deviceCode", { host: "enterprise.example.test" }],
-    ...Array.from({ length: 3 }, () => ["devicePoll", { host: "enterprise.example.test", deviceCode: "fixture-device" }]),
+    ["deviceCode", { host: "https://github.com" }],
+    ...Array.from({ length: 3 }, () => ["devicePoll", { host: "https://github.com", deviceCode: "fixture-device" }]),
   ]);
 });
 
@@ -106,6 +102,9 @@ test("phone onboarding stays modal through GitHub sign-in and lets users skip Li
   const settings = createSettings({dialog, engine, desktop:false, onUpdate:async()=>{}});
   await settings.open(true);
   assert.equal(dialog.modal, true);
+  assert.match(body.innerHTML, /data-settings="deviceCode"[^>]* disabled>Sign in with GitHub<\/button>/);
+  assert.match(body.innerHTML, /data-settings="chooseToken"[^>]*>Use a personal access token<\/button>/);
+  assert.match(body.innerHTML, /MERGERIGHT_GITHUB_CLIENT_ID/);
   assert.equal(dialog.dispatchEvent(new Event("cancel", {cancelable:true})), false);
   settings.observeAccounts(0);
   assert.equal(dialog.open, true);
@@ -198,7 +197,10 @@ for (const [formKind, actionName] of [["account", "addAccount"], ["linear", "con
   });
 }
 
-test("desktop onboarding explains the five buckets and offers Linear after device sign-in", async () => {
+test("desktop onboarding explains the five buckets and offers Linear after device sign-in", async (t) => {
+  const scheduled = [];
+  t.mock.method(globalThis, "setTimeout", callback => scheduled.push(callback));
+  t.mock.method(globalThis, "clearTimeout", () => {});
   globalThis.document = { addEventListener() {} };
   globalThis.window = { addEventListener() {} };
   const article = { querySelector: () => null };
@@ -232,6 +234,7 @@ test("desktop onboarding explains the five buckets and offers Linear after devic
   click("continue");
   click("deviceCode");
   await new Promise(resolve => setImmediate(resolve));
+  await scheduled.shift()();
   assert.match(article.innerHTML, /Connect Linear/);
   assert.match(article.innerHTML, /Step 4 of 4/);
   click("skipLinear");

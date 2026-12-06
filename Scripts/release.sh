@@ -302,6 +302,7 @@ if [[ $with_testflight = true && $platform != macos ]]; then
     export_options "$options"
     if xcodebuild -project src-tauri/gen/apple/mergeright.xcodeproj -scheme mergeright_iOS \
         -destination 'generic/platform=iOS' -configuration Release -archivePath "$archive" \
+        MERGERIGHT_GITHUB_CLIENT_ID="${MERGERIGHT_GITHUB_CLIENT_ID:-}" \
         DEVELOPMENT_TEAM="$DEVELOPMENT_TEAM" CURRENT_PROJECT_VERSION="$XC_BUILD" MARKETING_VERSION="$mac_version" "${asc_auth[@]}" \
         -allowProvisioningUpdates archive &&
         xcodebuild -exportArchive -archivePath "$archive" -exportOptionsPlist "$options" \

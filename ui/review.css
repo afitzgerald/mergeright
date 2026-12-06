@@ -111,6 +111,15 @@
 .detail .check-summary .ui-icon { width: 13px; height: 13px; }
 .check-summary small { color: var(--warning); }
 .check-summary .check-rerun { margin-inline-start: auto; }
+.check-provenance { color: var(--muted); }
+.check-diagnostics { margin: 6px 0 10px; }
+.check-diagnostics ul { list-style: none; margin: 0 0 8px; padding: 0; }
+.check-diagnostics li { padding: 5px 0; overflow-wrap: anywhere; }
+.check-diagnostics li > small { margin-inline-start: 8px; }
+.check-diagnostics p, .check-annotation p { margin: 4px 0; white-space: pre-wrap; }
+.check-annotation { padding: 6px 10px; border-inline-start: 3px solid currentColor; overflow-wrap: anywhere; }
+.conversation-pages { flex-wrap: wrap; }
+.merge-progress { margin: 4px 0; }
 .phone-failure { display: grid; min-width: 0; gap: 6px; margin-block: 0 14px; }
 .failure-meta, .failure-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
 .failure-meta { justify-content: space-between; }
@@ -295,6 +304,8 @@ button.reviewer-chip:hover { color: var(--accent); }
 }
 .reviewer-match:is(:hover, :focus-visible) { background: var(--hover); }
 .reviewer-match small { color: var(--muted); }
+.reviewer-match small:not(.reviewer-suggestion-reason) { margin-inline-start: 5px; }
+.reviewer-suggestion-reason { display: block; }
 .reviewer-sheet .reviewer-query { flex-direction: column; }
 .reviewer-sheet .reviewer-query input { min-height: 39px; font-size: 16px; }
 .reviewer-sheet .reviewer-match, .reviewer-sheet [data-reviewer-direct] { min-height: 42px; }
@@ -377,6 +388,7 @@ button.reviewer-chip:hover { color: var(--accent); }
 .review-control.pr-number { font-variant-numeric: tabular-nums; }
 .review-actions { flex: none; padding: 8px 14px; border-bottom: 1px solid var(--review-rule); }
 .review-actions-row { display: flex; align-items: center; flex-wrap: wrap; gap: 7px; }
+.desktop-actions .review-actions-row:has([data-detail="updateBranch"], [data-detail="autoMerge"]) .pr-action-menu { margin-inline-start: auto; }
 .desktop-actions .review-control { font-size: 12px; }
 .review-more { position: relative; z-index: 4; flex: none; }
 .review-more summary { display: grid; place-items: center; min-width: 26px; min-height: 24px; border: 1px solid var(--review-rule); border-radius: 5px; background: var(--review-panel); }
