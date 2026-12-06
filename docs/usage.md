@@ -151,8 +151,13 @@ is off. On a branch with a merge queue, GitHub chooses the queue's merge method.
 
 A pending request stays in the inbox while GitHub checks the merge. An enqueued pull request
 stays open until the queue merges it. Refresh checks the result and shows any failure from GitHub.
+The selected PR shows its queue position and wait estimate when GitHub provides them.
 If a submission response is lost, MergeRight checks the pull request on subsequent
 refreshes. You can also open the pull request on GitHub to check its status.
+
+Checks shows CI on the PR head. GitHub can use the test merge revision for its merge decision;
+optional failures are not merge blockers. **Update branch** requests an update and waits for
+the refreshed revision. **Merge when ready** enables GitHub auto-merge for the selected PR.
 
 ## Keyboard
 

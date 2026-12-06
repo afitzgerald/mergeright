@@ -1,5 +1,0 @@
-mutation EnqueuePullRequest($id: ID!, $head: GitObjectID!) {
-  enqueuePullRequest(input: { pullRequestId: $id, expectedHeadOid: $head }) {
-    mergeQueueEntry { id }
-  }
-}

@@ -1287,7 +1287,7 @@ impl Engine {
             "fileFailures" => self.file_failures(&payload).await,
             "baseChangedPaths" => self.base_changed_paths(&payload).await,
             "attachment" => self.attachment(&payload).await,
-            "conversationPage" | "checkDiagnostics" => {
+            "conversationPage" | "checkDiagnostics" | "queueDetail" | "mergeLaterOptions" => {
                 let pr = self.pull_request(payload["id"].as_str()).await?;
                 self.perform_write_unlocked(pr, action, payload).await
             }
@@ -3053,7 +3053,8 @@ impl Engine {
                 triage::check_merge(&current, &payload["bypassReasons"])?;
             }
             current
-        } else if matches!(kind, "review" | "inlineComment" | "conversationPage" | "checkDiagnostics" | "rerunVerifiedJob") {
+        } else if matches!(kind, "review" | "inlineComment" | "conversationPage" | "checkDiagnostics"
+            | "rerunVerifiedJob" | "queueDetail" | "mergeLaterOptions" | "updateBranch" | "autoMerge") {
             let current = self.pull_request(Some(&pr.id)).await?;
             if !current.same_file_revision(&pr)
                 || payload["head"]
@@ -3081,6 +3082,8 @@ impl Engine {
                 | "commitFiles"
                 | "conversationPage"
                 | "checkDiagnostics"
+                | "queueDetail"
+                | "mergeLaterOptions"
         );
         let can_move_inbox_selection = matches!(
             kind,
@@ -3276,9 +3279,12 @@ impl Engine {
         let result = match kind {
             "checkDiagnostics" => github::check_diagnostics(&account, &token, &pr, &payload).await,
             "rerunVerifiedJob" => github::rerun_verified_job(&account, &token, &pr, &payload).await,
+            "queueDetail" => github::queue_detail(&account, &token, &pr).await,
+            "mergeLaterOptions" => github::merge_later_options(&account, &token, &pr).await,
+            "updateBranch" | "autoMerge" => github::merge_later_action(&account, &token, &pr, kind, &payload).await,
             _ => github::action(&account, &token, &pr, kind, payload.clone()).await,
         }?;
-        if matches!(kind, "conversationPage" | "checkDiagnostics") {
+        if matches!(kind, "checkDiagnostics" | "conversationPage" | "queueDetail" | "mergeLaterOptions") {
             let state = self.0.state.lock().await;
             if !state.has_account(&account, account_epoch) {
                 return Err("The GitHub account changed while loading this pull request.".into());
@@ -3667,6 +3673,9 @@ fn apply_merge_outcome(state: &mut State, id: &str, outcome: MergeOutcome) {
             }
         }
     } else if let Some(request) = state.stored.merge_requests.get_mut(id) {
+        if matches!(outcome, MergeOutcome::Existing { .. }) {
+            request.affected = vec![request.number];
+        }
         request.outcome = outcome.clone();
     }
     state.mark_checks_changed(id.to_string());
@@ -4169,6 +4178,8 @@ fn success(kind: &str, payload: &Value) -> &'static str {
         "resolve" | "resolveThread" => "Resolved thread",
         "unresolve" | "unresolveThread" => "Reopened thread",
         "requestReview" => "Requested review",
+        "updateBranch" => "GitHub accepted the branch update",
+        "autoMerge" => "GitHub auto-merge enabled",
         "rerunVerifiedJob" => "GitHub accepted the job re-run",
         _ => "Updated pull request",
     }
@@ -4481,6 +4492,7 @@ mod tests {
         let mut blocked = pr(4, true);
         blocked.review_decision = "approved".into();
         blocked.checks = "failure".into();
+        blocked.required_checks = Some("failure".into());
         let since = 1_766_709_300;
         let previous = Stored {
             synced_at: Some(since),
@@ -4492,10 +4504,12 @@ mod tests {
         next.pull_requests[1].rerequested = true;
         next.pull_requests[2].comment_count = 1;
         next.pull_requests[2].checks = "failure".into();
+        next.pull_requests[2].required_checks = Some("failure".into());
         next.pull_requests[2].check_runs = vec![json!({"state":"failure","name":"Unit"})];
         next.pull_requests[2].review_decision = "approved".into();
         next.pull_requests[2].approver_names = vec!["Ada".into()];
         next.pull_requests[3].checks = "success".into();
+        next.pull_requests[3].required_checks = None;
 
         let engine = fixture();
         let categories = [
@@ -4601,6 +4615,7 @@ mod tests {
         for pr in &mut updated.pull_requests {
             pr.review_decision = "approved".into();
             pr.checks = "failure".into();
+            pr.required_checks = Some("failure".into());
             pr.comment_count = 1;
         }
         assert!(notifications(&Stored::default(), &mut updated, 100).is_empty());

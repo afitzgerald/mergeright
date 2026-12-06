@@ -118,11 +118,11 @@ order. Ready means the list is empty.
 | 1 | Merged or closed (`Finished`, returned alone) | yes |
 | 2 | Draft | yes |
 | 3 | Conflicts | yes |
-| 4 | Checks failing | no |
+| 4 | Required checks failing | no |
 | 5 | Changes requested | no |
 | 6 | Needs an approving review | no |
 | 7 | Unresolved threads | no |
-| 8 | Checks still running | no |
+| 8 | Required checks still running | no |
 | 9 | Behind the base branch | no |
 | 10 | Branch rules not satisfied (`Rules`) | no |
 | 11 | GitHub still computing (`Computing`) | no |
@@ -135,7 +135,10 @@ Rules 10 and 11 apply only when rules 2 to 9 found nothing. Rule 10 needs
   `Some(false)` only when the app read the branch rules and they require none. Unknown keeps
   "ready means approved".
 - **Unresolved threads** blocks only when the ruleset requires resolving them
-  (`requires_resolving_threads == Some(true)`).
+  (`requires_resolving_threads == Some(true)`). A partial thread count cannot establish
+  that all requested changes are fixed and the PR is waiting for re-review.
+- The merge decision uses required checks on the test merge revision when applicable.
+  Head CI remains visible even when it includes optional failures.
 - GitHub's detailed merge state supplies `Behind` and `Blocked`. For the merge action, `CLEAN`,
   `UNSTABLE` and `HAS_HOOKS` distinguish a mergeable PR from one that needs a bypass, even if
   it has a failing optional check. `UNKNOWN` waits for GitHub to finish computing. Triage still

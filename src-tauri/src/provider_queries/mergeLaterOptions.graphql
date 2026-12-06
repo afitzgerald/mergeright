@@ -1,0 +1,21 @@
+query MergeLaterOptions($id: ID!) {
+  node(id: $id) {
+    ... on PullRequest {
+      state
+      isDraft
+      headRefOid
+      baseRefName
+      isInMergeQueue
+      isMergeQueueEnabled
+      viewerCanUpdateBranch
+      viewerCanEnableAutoMerge(includeStack: false)
+      autoMergeRequest { enabledAt }
+      repository {
+        autoMergeAllowed
+        mergeCommitAllowed
+        squashMergeAllowed
+        rebaseMergeAllowed
+      }
+    }
+  }
+}

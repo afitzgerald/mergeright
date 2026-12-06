@@ -35,7 +35,7 @@ mod diagnostics;
 mod merge;
 mod traffic;
 pub(crate) use diagnostics::{check_diagnostics, rerun_verified_job};
-pub(crate) use merge::{merge_preview, poll_merge, prepare_merge};
+pub(crate) use merge::{merge_later_action, merge_later_options, merge_preview, poll_merge, prepare_merge, queue_detail};
 
 static HTTP: LazyLock<Result<Client, String>> = LazyLock::new(|| {
     let builder = Client::builder()
@@ -1131,8 +1131,8 @@ fn mergeability(node: &Value) -> Option<Mergeability> {
         Some("BEHIND") => Some(Mergeability::Behind),
         Some("BLOCKED") => Some(Mergeability::Blocked),
         Some("CLEAN" | "UNSTABLE" | "HAS_HOOKS") => Some(Mergeability::Clear),
-        Some("UNKNOWN") => Some(Mergeability::Computing),
-        _ => None,
+        Some("DIRTY" | "DRAFT") => None,
+        _ => Some(Mergeability::Computing),
     }
 }
 
@@ -2508,6 +2508,32 @@ fn check_rows(rollup: &Value, host: &str) -> (Vec<Value>, usize) {
     (checks, decoded)
 }
 
+// A complete page can explain a blocker. Passing rows cannot prove all requirements appeared.
+fn required_check_problem(rollup: &Value, host: &str) -> Option<String> {
+    let contexts = &rollup["contexts"];
+    let (rows, decoded) = check_rows(rollup, host);
+    if !contexts["totalCount"].is_u64() || has_more_nodes(contexts, decoded)
+        || rows.iter().any(|row| !row["required"].is_boolean())
+    {
+        return None;
+    }
+    let required = || rows.iter().filter(|row| row["required"] == true);
+    if required().any(|row| matches!(text(&row["state"]),
+        "failure" | "timed_out" | "action_required" | "cancelled" | "stale")) {
+        Some("failure".into())
+    } else if required().any(|row| row["state"] == "pending") {
+        Some("pending".into())
+    } else {
+        None
+    }
+}
+
+fn applicable_merge_rollup<'a>(pull: &'a Value, head: &'a Value) -> &'a Value {
+    pull["potentialMergeCommit"].get("statusCheckRollup")
+        .filter(|rollup| rollup.is_object())
+        .unwrap_or(&head["statusCheckRollup"])
+}
+
 fn selected_checks(response: &Value, pr: &PullRequest, host: &str) -> Result<Checks, String> {
     let node = &response["node"];
     let state = match node["state"].as_str() {
@@ -2699,7 +2725,7 @@ impl GitHub<'_> {
         let data = self
             .graphql(
                 query!("mergePreflight"),
-                json!({"owner":owner,"name":name,"number":pr.number}),
+                json!({"owner":owner,"name":name,"number":pr.number,"id":pr.node_id}),
             )
             .await?;
         let repository = &data["repository"];
@@ -2722,14 +2748,18 @@ impl GitHub<'_> {
         }
         let commit = &nodes(&item["commits"]).last().unwrap_or(&Value::Null)["commit"];
         verify_revision(&commit["oid"], &item["baseRefName"], pr)?;
-        fresh.checks = collect_checks(&commit["statusCheckRollup"], &account.host)
-            .rollup
-            .into();
+        let applicable = applicable_merge_rollup(item, commit);
+        fresh.required_checks = required_check_problem(applicable, &account.host);
+        if item["potentialMergeCommit"]["statusCheckRollup"].is_object() {
+            fresh.merge_checks_sha = item["potentialMergeCommit"]["oid"].as_str().map(str::to_owned);
+        }
         let threads = &item["reviewThreads"];
         fresh.unresolved_threads = nodes(threads)
             .iter()
             .filter(|thread| thread["isResolved"] == false)
             .count() as u32;
+        fresh.unresolved_count_is_partial = !threads["totalCount"].is_u64()
+            || has_more_nodes(threads, nodes(threads).iter().filter(|thread| thread["isResolved"].is_boolean()).count());
         if matches!(
             fresh.mergeability,
             Some(Mergeability::Blocked | Mergeability::Behind)
@@ -2750,9 +2780,11 @@ impl GitHub<'_> {
         }
         if fresh.mergeability != Some(Mergeability::Clear)
             && fresh.requires_resolving_threads == Some(true)
-            && has_more_nodes(threads, nodes(threads).len())
+            && fresh.unresolved_count_is_partial
         {
-            return Err("GitHub did not return all review threads. Check the remaining threads before merging.".into());
+            let count = self.complete_thread_resolution(pr, threads, 10).await.map_err(|error| error.message)?;
+            fresh.unresolved_threads = count.ok_or("GitHub did not return all review threads. Check the remaining threads before merging.")?;
+            fresh.unresolved_count_is_partial = false;
         }
         Ok((fresh, methods))
     }
@@ -4903,16 +4935,29 @@ mod tests {
     }
 
     #[test]
-    fn distinct_check_runs_preserve_the_provider_rollup() {
-        let mut rollup = json!({"state":"FAILURE","contexts":{"totalCount":2,"nodes":[
-            {"id":"old","name":"unit","conclusion":"FAILURE","startedAt":"2026-01-01T00:00:00Z"},
-            {"id":"new","name":"unit","status":"QUEUED"}
-        ]}});
-        assert_eq!(collect_checks(&rollup, "github.com").runs.len(), 2);
-        assert_eq!(collect_checks(&rollup, "github.com").rollup, "failure");
-        rollup["contexts"]["totalCount"] = json!(3);
-        assert_eq!(collect_checks(&rollup, "github.com").rollup, "failure");
+    fn required_same_name_status_and_run_survive_both_result_orders() {
+        let failed = json!({"id":"status","context":"lint","state":"FAILURE","isRequired":true});
+        let passed = json!({"id":"run","name":"lint","conclusion":"SUCCESS","isRequired":true});
+        for rows in [[failed.clone(), passed.clone()], [passed, failed]] {
+            let mut rollup = json!({"state":"FAILURE","contexts":{"totalCount":2,"nodes":rows}});
+            assert_eq!(collect_checks(&rollup, "github.com").runs.len(), 2);
+            assert_eq!(required_check_problem(&rollup, "github.com").as_deref(), Some("failure"));
+            rollup["contexts"]["pageInfo"]["hasNextPage"] = json!(true);
+            assert_eq!(required_check_problem(&rollup, "github.com"), None);
+        }
     }
+
+    #[test]
+    fn test_merge_status_takes_precedence_over_head_ci() {
+        let rollup = |state, required| json!({"contexts":{"totalCount":1,"nodes":[
+            {"id":"check","context":"lint","state":state,"isRequired":required}
+        ]}});
+        let head = json!({"oid":"head","statusCheckRollup":rollup("SUCCESS", true)});
+        let node = json!({"potentialMergeCommit":{"oid":"test-merge","statusCheckRollup":rollup("FAILURE", true)}});
+        assert_eq!(required_check_problem(applicable_merge_rollup(&node, &head), "github.com").as_deref(), Some("failure"));
+        assert_eq!(required_check_problem(&rollup("FAILURE", false), "github.com"), None);
+    }
+
     #[test]
     fn a_hidden_unresolved_thread_cannot_produce_an_inbox_all_clear() {
         let account = Account { id: "one".into(), ..Default::default() };

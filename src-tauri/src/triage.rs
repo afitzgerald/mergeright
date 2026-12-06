@@ -148,6 +148,7 @@ impl Rank<'_> {
             "stackPosition": (pr.native_stack.is_some() || self.stack.len() > 1).then_some(self.stack_position + 1),
         });
         summary["mergeQueueEnabled"] = json!(pr.merge_queue_enabled);
+        summary["inMergeQueue"] = json!(pr.in_merge_queue);
         summary["unresolvedCountIsPartial"] = json!(pr.unresolved_count_is_partial);
         summary["nativeStack"] = json!(pr.native_stack);
         let stack_base = self.stack.first().filter(|base| {
@@ -227,7 +228,7 @@ impl Blocker {
             Self::Finished => return format!("Already {}", pr.state),
             Self::Draft => "Still a draft — mark it ready for review first",
             Self::Conflicts => "Conflicts to resolve",
-            Self::ChecksFailing => "Checks are failing",
+            Self::ChecksFailing => "Required checks are failing",
             Self::ChangesRequested => "Changes requested",
             Self::NeedsApproval => "Needs an approving review",
             Self::UnresolvedThreads => {
@@ -238,7 +239,7 @@ impl Blocker {
                 };
                 return format!("{} unresolved {noun}", pr.unresolved_threads);
             }
-            Self::ChecksRunning => "Checks still running",
+            Self::ChecksRunning => "Required checks still running",
             Self::Behind => return format!("Behind {} — update the branch first", pr.base_ref),
             Self::Rules => "Branch rules are not satisfied yet",
             Self::Computing => "GitHub is still checking mergeability",
@@ -265,7 +266,7 @@ fn merge_blockers(pr: &PullRequest) -> Vec<Blocker> {
     for (blocked, reason) in [
         (pr.draft, Blocker::Draft),
         (pr.conflicted, Blocker::Conflicts),
-        (is_red(&pr.checks), Blocker::ChecksFailing),
+        (pr.required_checks.as_deref().is_some_and(is_red), Blocker::ChecksFailing),
         (
             pr.review_decision == "changes_requested",
             Blocker::ChangesRequested,
@@ -275,7 +276,7 @@ fn merge_blockers(pr: &PullRequest) -> Vec<Blocker> {
             pr.unresolved_threads > 0 && pr.requires_resolving_threads == Some(true),
             Blocker::UnresolvedThreads,
         ),
-        (is_pending(&pr.checks), Blocker::ChecksRunning),
+        (pr.required_checks.as_deref().is_some_and(is_pending), Blocker::ChecksRunning),
         (
             pr.mergeability == Some(Mergeability::Behind),
             Blocker::Behind,
@@ -288,7 +289,7 @@ fn merge_blockers(pr: &PullRequest) -> Vec<Blocker> {
     if blockers.is_empty() {
         if pr.mergeability == Some(Mergeability::Blocked) {
             blockers.push(Blocker::Rules);
-        } else if !pr.mergeable {
+        } else if !pr.mergeable || pr.mergeability == Some(Mergeability::Computing) {
             blockers.push(Blocker::Computing);
         }
     }
@@ -309,7 +310,7 @@ fn merge_action_blockers(pr: &PullRequest) -> Vec<Blocker> {
         return blockers;
     }
     match pr.mergeability {
-        Some(Mergeability::Clear) if pr.mergeable => blockers.clear(),
+        Some(Mergeability::Clear) if pr.mergeable && pr.required_checks.is_none() => blockers.clear(),
         Some(Mergeability::Computing) => return vec![Blocker::Computing],
         _ => {}
     }
@@ -323,6 +324,7 @@ pub(crate) fn merge_status(pr: &PullRequest) -> Value {
         "final": blockers.first().is_some_and(|blocker| blocker.is_final()),
         "computing": blockers.first() == Some(&Blocker::Computing),
         "needsApproval": blockers.contains(&Blocker::NeedsApproval),
+        "testMergeSha": pr.merge_checks_sha,
         "showInVerdict": blockers.iter().any(|blocker| matches!(blocker, Blocker::ActiveMerge | Blocker::Behind | Blocker::Rules | Blocker::Computing)),
         "verdictIcon": match blockers.first() {
             None => "merge",
@@ -744,7 +746,7 @@ pub fn rank<'a>(
                     ""
                 };
                 format!("{}{partial} unresolved {noun}", pr.unresolved_threads)
-            } else if pr.awaiting_rereview {
+            } else if pr.awaiting_rereview && !pr.unresolved_count_is_partial {
                 format!(
                     "changes requested — fixed, waiting on {}",
                     pr.awaiting_reviewer.as_deref().unwrap_or("the reviewer")
@@ -829,7 +831,7 @@ pub fn rank<'a>(
                 ordinary_placement.into(),
             )
         };
-        let re_review_pending = tier == 4 && pr.awaiting_rereview;
+        let re_review_pending = tier == 4 && pr.awaiting_rereview && !pr.unresolved_count_is_partial;
         let mut explanation = vec![explain_bucket(bucket, pr, !mine && bot_settling), tier_rule];
         if let Some(label) = urgency {
             reason.push_str(&format!(" · promoted to the top by the “{label}” label"));
@@ -1367,6 +1369,7 @@ mod tests {
                 mine: true,
                 author: "viewer".into(),
                 checks: "pending".into(),
+                required_checks: Some("pending".into()),
                 review_decision: "approved".into(),
                 ..sample(3, 2)
             },
@@ -1680,6 +1683,7 @@ mod tests {
         pr.approvals_required = Some(true);
         pr.review_decision = "approved".into();
         pr.checks = "pending".into();
+        pr.required_checks = Some("pending".into());
         let rows = rank(std::slice::from_ref(&pr), &Preferences::default(), &[], 100);
         assert_eq!((rows[0].tier, rows[0].ready), (0, false));
         let groups = sections(rows.iter());
@@ -1703,7 +1707,7 @@ mod tests {
         // Not the viewer's PR: the Mine tier's `ready` stays false, the status strip still merges.
         assert_eq!((row["ready"].clone(), row["looksReadyToMerge"].clone()), (json!(false), json!(true)));
 
-        let failing = PullRequest { checks: "failure".into(), ..pr };
+        let failing = PullRequest { checks: "failure".into(), required_checks: Some("failure".into()), ..pr };
         let rows = rank(std::slice::from_ref(&failing), &Preferences::default(), &[], 100);
         assert_eq!(sections(rows.iter())[0]["rows"][0]["looksReadyToMerge"], false);
     }
@@ -1717,6 +1721,7 @@ mod tests {
             mine: true,
             mergeable: true,
             checks: "pending".into(),
+            required_checks: Some("pending".into()),
             review_decision: "approved".into(),
             ..PullRequest::default()
         };
@@ -1760,6 +1765,7 @@ mod tests {
         let mut pr = PullRequest {
             state: "open".into(),
             checks: "failure".into(),
+            required_checks: Some("failure".into()),
             review_decision: "changes_requested".into(),
             unresolved_threads: 2,
             requires_resolving_threads: Some(true),
@@ -1768,7 +1774,7 @@ mod tests {
             ..PullRequest::default()
         };
         let expected = json!([
-            "Checks are failing",
+            "Required checks are failing",
             "Changes requested",
             "2 unresolved threads",
             "Behind main — update the branch first"
@@ -1801,11 +1807,13 @@ mod tests {
             0
         );
         pending.mergeability = None;
+        pending.required_checks = Some("pending".into());
         assert_eq!(
             rank(std::slice::from_ref(&pending), &prefs, &[], 100)[0].tier,
             0
         );
         pending.checks = "success".into();
+        pending.required_checks = None;
         assert_eq!(merge_status(&pending)["computing"], true);
         assert!(check_merge(&pending, &Value::Null).is_err());
     }

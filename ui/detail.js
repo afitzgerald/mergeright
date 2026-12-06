@@ -305,6 +305,9 @@ export function createDetail({ element, engine, onClose, onUpdate, onSelect, onS
   let message = "";
   let busy = false;
   let mergeVisible = false;
+  let mergeLater;
+  let queueDetail;
+  let mergeInfoRequest = 0;
   const diagnostics = new Map();
   const annotationRows = new WeakMap();
   let commit;
@@ -512,6 +515,8 @@ export function createDetail({ element, engine, onClose, onUpdate, onSelect, onS
     queued = drafts.get(id)?.lines ?? [];
     inlineTarget = undefined;
     mergeVisible = false;
+    mergeLater = queueDetail = undefined;
+    mergeInfoRequest++;
     diagnostics.clear();
     composer = undefined;
     draftQuote = "";
@@ -682,6 +687,7 @@ export function createDetail({ element, engine, onClose, onUpdate, onSelect, onS
       const moved = next?.pr?.updatedSha && summary?.updatedSha && (next.pr.updatedSha !== summary.updatedSha || next.pr.baseRef !== summary.baseRef);
       if (moved) summary = {...summary, updatedSha: next.pr.updatedSha, baseRef: next.pr.baseRef};
       if (moved) {
+        queueDetail = mergeLater = undefined;
         diagnostics.clear();
       }
       if (data) scroll = scrollPosition();
@@ -690,6 +696,7 @@ export function createDetail({ element, engine, onClose, onUpdate, onSelect, onS
       if (displayData(next, route)) scroll = route.position;
       error = undefined;
       loadPending(id, next, early);
+      void loadMergeInfo();
       if (moved) void onUpdate();
       const pr = source();
       const followComparison = mobile && followsComparison(route) &&
@@ -728,6 +735,44 @@ export function createDetail({ element, engine, onClose, onUpdate, onSelect, onS
         restoreScroll(scroll);
       }
     }
+  }
+
+  async function loadMergeInfo({queueOnly = false} = {}) {
+    const pr = source();
+    if (!data || !isOpen(pr) || !pr.updatedSha || !pr.baseRef) return;
+    const context = {id: pr.id, head: pr.updatedSha, base: pr.baseRef};
+    const generation = ++mergeInfoRequest;
+    const current = () => generation === mergeInfoRequest && selected === context.id &&
+      source().updatedSha === context.head && source().baseRef === context.base;
+    const queue = (pr.inMergeQueue || queueDetail?.inQueue)
+      ? engine("queueDetail", context).then(result => {
+          if (current() && result) {
+            queueDetail = result;
+            renderStatusUpdate();
+          }
+        }).catch(() => {}) : Promise.resolve();
+    if (queueOnly || pr.inMergeQueue || pr.draft ||
+        !(data.canUpdate || pr.canUpdate || pr.mine || mergeLater)) return queue;
+    const options = engine("mergeLaterOptions", context).then(result => {
+      if (current() && result) {
+        mergeLater = {...result, ...context};
+        renderStatusUpdate();
+      }
+    }).catch(() => {});
+    await Promise.all([queue, options]);
+  }
+
+  function queueStatus() {
+    if (!queueDetail?.inQueue) {
+      return queueDetail?.exitReason ? `Left the merge queue: ${label(queueDetail.exitReason)}` : "";
+    }
+    const wait = Number(queueDetail.estimatedTimeToMerge);
+    return [
+      Number.isInteger(queueDetail.position) ? `Queue position ${queueDetail.position}` : "In the merge queue",
+      queueDetail.state && label(queueDetail.state),
+      wait > 0 && `About ${Math.ceil(wait / 60)} min`,
+      "GitHub checks the combined merge revision",
+    ].filter(Boolean).join(" · ");
   }
 
   // The pull request moved between two requests (say, a push between the conversation and
@@ -1350,6 +1395,10 @@ export function createDetail({ element, engine, onClose, onUpdate, onSelect, onS
   function finalMergeBlock(pr) {
     const finished = finishedMergeState(pr);
     if (finished) return `Already ${finished}`;
+    if (queueDetail?.inQueue) return "In the merge queue";
+    if (mergeLater?.updatingBranch && mergeLater.head === pr.updatedSha && mergeLater.base === pr.baseRef) {
+      return "GitHub accepted the branch update. Waiting for the new revision.";
+    }
     if (pr.mergeStatus?.final) return pr.mergeStatus.reasons?.[0] || "This can’t be merged";
     return "";
   }
@@ -1416,6 +1465,11 @@ export function createDetail({ element, engine, onClose, onUpdate, onSelect, onS
       }
     }
     const draftLabel = draftTitle + (authoredByViewer(pr) ? "" : "…");
+    const mergeLaterActions = [
+      ...(mergeLater?.autoMerge ? (mergeLater.queue ? ["queue"] : mergeLater.methods ?? []).map(method =>
+        reviewButton(mergeLater.methods?.length > 1 ? `Merge when ready (${label(method)})…` : "Merge when ready…",
+          "autoMerge", "clock", {value:method})) : []),
+    ].join("");
     const moreMenu = mobile ? `
       ${reviewButton("Close pull request", "close", "cross", {kind:"negative"})}
       <hr>
@@ -1424,12 +1478,14 @@ export function createDetail({ element, engine, onClose, onUpdate, onSelect, onS
       <hr>
       ${canSetDraft ? reviewButton(draftLabel, draftAction, pr.draft ? "paperPlane" : "pencil", {symbol:pr.draft ? "paperplane" : "pencil.and.outline"}) : ""}
       ${mergeChoices}
+      ${mergeLaterActions}
       ${canApprove ? reviewButton("Approve with comment…", "compose", "check", {value:"APPROVE",symbol:"checkmark.bubble"}) : ""}
       ${reviewButton("Comment", "compose", "bubble", {value:"comment",symbol:"bubble.left"})}` : `
         ${reviewButton("Comment", "compose", "bubble", {value:"comment"})}
         ${canApprove ? reviewButton("Approve with comment…", "compose", "check", {value:"APPROVE"}) : ""}
         ${canApprove ? reviewButton("Request changes", "compose", "", {value:"REQUEST_CHANGES"}) : ""}
         ${canSetDraft ? reviewButton(draftLabel, draftAction, "") : ""}
+        ${mergeLaterActions}
         ${reviewButton("Open in browser", "browse", "external")}
         ${reviewButton("Copy link", "copyLink", "")}
         ${reviewButton("Copy Title", "copyTitle", "")}
@@ -1440,6 +1496,7 @@ export function createDetail({ element, engine, onClose, onUpdate, onSelect, onS
     const more = `<details class="review-more pr-action-menu"><summary aria-label="More actions" title="More actions">${icon("more")}</summary>
       <div class="review-menu phone-menu-surface">${moreMenu}</div></details>`;
     return `<div class="review-actions ${mobile ? "phone-actions" : "desktop-actions"}">
+      ${queueStatus() || mergeLater?.autoMergeEnabled ? `<p class="muted merge-progress" role="status">${escape(queueStatus() || "GitHub auto-merge is enabled.")}</p>` : ""}
       ${mobile && queuedLabel ? reviewButton(queuedLabel, "compose", "", {value:"review",kind:"queue-action"}) : ""}
       <div class="review-actions-row">
         ${rerequested}
@@ -1450,6 +1507,7 @@ export function createDetail({ element, engine, onClose, onUpdate, onSelect, onS
           {disabled:!canMerge, label:bypass ? "Merge…" : "Merge", symbol:bypass ? "exclamationmark.shield" : "arrow.triangle.merge"})}${mergeChoices}
           ${stackMergeLink(pr)}
           ${blocker && !(pr.stackBase && blocker === stackBlock) ? `<small class="merge-reason">${escape(blocker)}</small>` : ""}`}
+        ${mergeLater?.updateBranch ? reviewButton("Update branch…", "updateBranch", "refresh") : ""}
         ${more}
         ${!mobile && queuedLabel ? reviewButton(`Draft · ${queued.length}`, "compose", "", {value:"review",kind:"queue-action"}) : ""}
       </div>
@@ -1811,6 +1869,7 @@ export function createDetail({ element, engine, onClose, onUpdate, onSelect, onS
       <h3 id="merge-confirmation-title" ${mobile ? 'tabindex="-1" autofocus' : ""}>${escape(title)}</h3>
       ${bypassReasons ? `<p>${blockedStack ? "Merge requirements" : "Skips"}: ${escape(bypassReasons.join(" · "))}.</p>` :
         `<p>${escape(pr.title)}<br>${lines.toLocaleString()} lines across ${fileCount.toLocaleString()} files.</p>`}
+      ${pr.mergeStatus?.testMergeSha ? `<p class="muted">GitHub evaluated merge checks on test revision <code>${escape(pr.mergeStatus.testMergeSha.slice(0, 7))}</code>.</p>` : ""}
       ${stack ? `<p>GitHub will ${queue ? "queue" : "merge"} these open pull requests into <strong>${escape(stack.base)}</strong>:</p>
         <ol>${stack.pulls.map(pull => `<li>#${escape(pull.number)} ${escape(pull.title)}</li>`).join("")}</ol>` : ""}
       ${blockedStack ? "<p>Resolve the listed requirements before merging this stack. A rule bypass applies to every included pull request.</p>" : ""}
@@ -3393,6 +3452,24 @@ ${escape(text)}</pre>` : "";
         return;
       }
       case "removeLine": queued.splice(Number(value), 1); break;
+      case "updateBranch":
+      case "autoMerge": {
+        const pr = source();
+        const revision = {head: pr.updatedSha, base: pr.baseRef};
+        const update = action === "updateBranch";
+        const title = update ? "Update the pull request branch?" : "Merge when ready?";
+        const confirmation = update ? "Update branch" : "Enable auto-merge";
+        const description = update ? `GitHub will merge ${pr.baseRef} into ${pr.headRef}.` :
+          `GitHub will merge only #${pr.number} once its requirements pass.`;
+        if (!await confirmPullRequestAction({title, action: confirmation, description: [description, ""]}) ||
+            id !== selected || source().updatedSha !== revision.head || source().baseRef !== revision.base) return;
+        const result = await write(action, {...revision, method: value}, {reload: false});
+        if (id !== selected || source().updatedSha !== revision.head || source().baseRef !== revision.base) return;
+        mergeLater = {...mergeLater, ...revision, ...result, [action]:false};
+        await onUpdate();
+        if (id === selected) await load();
+        return;
+      }
       case "mergeForm": {
         const pr = source();
         const blocker = finalMergeBlock(pr) || stackMergeBlock(pr);
