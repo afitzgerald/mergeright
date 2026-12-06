@@ -36,7 +36,7 @@ query InboxSlice($query: String!, $after: String, $first: Int!) {
         reviews(last: 30) { totalCount nodes { id state submittedAt commit { oid } author { login avatarUrl __typename ... on User { name } } } }
         viewerLatestReview { state commit { oid } }
         comments { totalCount }
-        reviewThreads(last: 100) { totalCount nodes { isResolved } }
+        reviewThreads(last: 100) { totalCount pageInfo { hasPreviousPage startCursor } nodes { id isResolved } }
         commits(last: 1) {
           nodes {
             commit {

@@ -11,6 +11,7 @@ function reviewerChoice(value) {
   const login = normalizeReviewer(person?.slug ?? person?.login);
   if (!login) return;
   return {login, name:person.name || person.displayName || login, avatarUrl:person.avatarUrl,
+    asCodeOwner: person.asCodeOwner === true, isAuthor: person.isAuthor === true, isCommenter: person.isCommenter === true,
     isTeam:Boolean(person.isTeam || person.team || person.slug), isBot:Boolean(person.isBot || person.__typename === "Bot" || /\[bot\]$/i.test(login))};
 }
 
@@ -119,7 +120,7 @@ export function createReviewerSearch({search, onChange, delay = 250}) {
     session.query = query;
     session.matches = [];
     onChange(session);
-    if (query.length < 2) return;
+    if (query.length === 1) return;
     timer = setTimeout(async () => {
       let result;
       try {
@@ -208,8 +209,10 @@ export function createReviewerPicker({mobile, search, submit, trigger}) {
     }
     dialog.querySelector("[data-reviewer-matches]").innerHTML = result.matches.map((candidate, index) =>
       `<button type="button" class="reviewer-match" data-reviewer-index="${index}">
-        ${reviewerAvatar(candidate)}<span>${escape(candidate.name)}</span>
-        ${candidate.login !== candidate.name ? `<small>${escape(candidate.login)}</small>` : ""}</button>`).join("");
+        ${reviewerAvatar(candidate)}<span><span>${escape(candidate.name)}</span>
+        ${candidate.login !== candidate.name ? `<small>${escape(candidate.login)}</small>` : ""}
+        ${candidate.isAuthor || candidate.isCommenter ? `<small class="reviewer-suggestion-reason">${[candidate.isAuthor && "Contributed commits", candidate.isCommenter && "Joined the discussion"].filter(Boolean).join(" · ")}</small>` : ""}
+      </span></button>`).join("");
     position();
   }
 
@@ -287,6 +290,7 @@ export function createReviewerPicker({mobile, search, submit, trigger}) {
       window.addEventListener("resize", position);
     }
     document.addEventListener("keydown", escapeKey, true);
+    if (!confirming) query.update("");
   }
 
   return {open, close, position};

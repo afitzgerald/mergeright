@@ -1,0 +1,17 @@
+query ConversationThreadComments($threadId: ID!, $cursor: String!) {
+  node(id: $threadId) {
+    ... on PullRequestReviewThread {
+      id
+      pullRequest { id headRefOid baseRefName state }
+      comments(first: 50, after: $cursor) {
+        totalCount
+        pageInfo { hasNextPage endCursor }
+        nodes {
+          id url bodyText: body createdAt path line
+          author { login avatarUrl __typename }
+          pullRequestReview { id }
+        }
+      }
+    }
+  }
+}

@@ -30,6 +30,7 @@ macro_rules! query {
     };
 }
 
+mod conversation;
 mod merge;
 mod traffic;
 pub(crate) use merge::{merge_preview, poll_merge, prepare_merge};
@@ -1742,6 +1743,17 @@ async fn load_inbox_rows(
             matched_rule,
             team_members,
         );
+        // The inbox never assumes the unseen prefix is resolved. Only fetch that prefix
+        // for the rows where a zero could change the author's next action.
+        if pr.mine && pr.changes_addressed && pr.unresolved_threads == 0 && pr.unresolved_count_is_partial {
+            if let Some(unresolved) = optional_inbox_data(
+                github.complete_thread_resolution(&pr, &node["reviewThreads"], 1).await,
+            )?.flatten() {
+                pr.unresolved_threads = unresolved;
+                pr.unresolved_count_is_partial = false;
+                pr.awaiting_rereview = unresolved == 0 && rereview_requested(node, &pr.requested_logins);
+            }
+        }
         if team_only && !pr.requested {
             continue;
         }
@@ -1779,12 +1791,57 @@ fn inbox_candidates<'a>(
 }
 
 fn has_more_nodes(connection: &Value, loaded: usize) -> bool {
-    connection["totalCount"]
-        .as_u64()
-        .is_some_and(|total| total > loaded as u64)
+    connection["pageInfo"]["hasNextPage"] == true
+        || connection["pageInfo"]["hasPreviousPage"] == true
+        || connection["totalCount"].as_u64().is_some_and(|total| total > loaded as u64)
 }
 
 impl GitHub<'_> {
+    async fn complete_thread_resolution(
+        &self,
+        pr: &PullRequest,
+        first: &Value,
+        max_extra_pages: usize,
+    ) -> Result<Option<u32>, ProviderFailure> {
+        let Some(total) = first["totalCount"].as_u64() else { return Ok(None) };
+        let mut page = first.clone();
+        let mut cursors = HashSet::new();
+        let mut threads = HashSet::new();
+        let mut unresolved = 0;
+        for page_number in 0..=max_extra_pages {
+            if page["totalCount"] != total {
+                return Ok(None);
+            }
+            for thread in nodes(&page) {
+                let (Some(id), Some(resolved)) = (thread["id"].as_str(), thread["isResolved"].as_bool()) else {
+                    return Ok(None);
+                };
+                if !threads.insert(id.to_owned()) {
+                    return Ok(None);
+                }
+                unresolved += u32::from(!resolved);
+            }
+            if page["pageInfo"]["hasPreviousPage"] == false {
+                return Ok((threads.len() as u64 == total).then_some(unresolved));
+            }
+            if page_number == max_extra_pages {
+                break;
+            }
+            let Some(cursor) = page["pageInfo"]["startCursor"].as_str().filter(|cursor| !cursor.is_empty()) else {
+                break;
+            };
+            if !cursors.insert(cursor.to_owned()) {
+                break;
+            }
+            let response = self.graphql_request("github.review_resolution", query!("reviewResolutionPage"),
+                json!({"id":pr.node_id,"before":cursor})).await?;
+            let node = &response["node"];
+            verify_revision(&node["headRefOid"], &node["baseRefName"], pr)?;
+            page = node["reviewThreads"].clone();
+        }
+        Ok(None)
+    }
+
     async fn complete_review_timing<'a>(
         &self,
         pr: &'a Value,
@@ -1956,6 +2013,7 @@ fn map_pull_request(
     let owed_by_team = !mine
         && !flag(&node["isDraft"])
         && !gave_verdict
+        && !has_more_nodes(&node["reviews"], reviews.len())
         && rules.is_some_and(|rule| {
             rule.teams.iter().any(|(team, minimum)| {
                 team_members.get(team).is_some_and(|members| {
@@ -2027,13 +2085,12 @@ fn map_pull_request(
     let changes_addressed = node["reviewDecision"] == "CHANGES_REQUESTED"
         && dates.peek().is_some()
         && dates.all(|date| head_at > date);
+    let unresolved_count_is_partial = !node["reviewThreads"]["totalCount"].is_u64()
+        || has_more_nodes(&node["reviewThreads"], threads.iter().filter(|thread| thread["isResolved"].is_boolean()).count());
     let awaiting_rereview = unresolved == 0
+        && !unresolved_count_is_partial
         && changes_addressed
-        && askers.iter().all(|(login, _)| {
-            requested_logins
-                .iter()
-                .any(|requested: &String| requested.eq_ignore_ascii_case(login))
-        });
+        && rereview_requested(node, &requested_logins);
     let rollup = &commit["statusCheckRollup"];
     let checks = collect_checks(rollup, &account.host);
     let owner = text(&node["repository"]["owner"]["login"]);
@@ -2066,10 +2123,7 @@ fn map_pull_request(
         deletions: count(&node["deletions"]),
         changed_files: count(&node["changedFiles"]),
         unresolved_threads: unresolved,
-        unresolved_count_is_partial: has_more_nodes(
-            &node["reviewThreads"],
-            threads.iter().filter(|thread| thread.is_object()).count(),
-        ),
+        unresolved_count_is_partial,
         updated,
         last_activity_at: Some(last_activity_at),
         created: time(&node["createdAt"]),
@@ -2152,6 +2206,14 @@ fn map_pull_request(
     }
 }
 
+fn rereview_requested(node: &Value, requested: &[String]) -> bool {
+    let reviews = nodes(&node["reviews"]);
+    !has_more_nodes(&node["reviews"], reviews.len())
+        && standing_reviews(reviews).iter()
+            .filter(|(_, (_, state))| *state == "CHANGES_REQUESTED")
+            .all(|(login, _)| requested.iter().any(|name| name.eq_ignore_ascii_case(login)))
+}
+
 fn bot_actor(author: &Value) -> bool {
     let login = text(&author["login"]);
     author["__typename"] == "Bot" || login.ends_with("[bot]") || login.ends_with("-bot")
@@ -2211,21 +2273,6 @@ fn repository(pr: &PullRequest) -> Result<(&str, &str), String> {
         .split_once('/')
         .filter(|(owner, name)| *owner == pr.owner && !name.is_empty() && !name.contains('/'))
         .ok_or_else(|| "The pull request repository is missing".into())
-}
-
-// The UI shows only the opening comment's hunk, so the query asks for that one alone.
-fn thread_comments(thread: &Value) -> Vec<Value> {
-    let mut comments = nodes(&thread["comments"])
-        .iter()
-        .filter(|comment| comment.is_object())
-        .map(activity)
-        .collect::<Vec<_>>();
-    if let Some(first) = comments.first_mut() {
-        first["diffHunk"] = nodes(&thread["hunk"])
-            .first()
-            .map_or(Value::Null, |node| node["diffHunk"].clone());
-    }
-    comments
 }
 
 fn actor(node: &Value) -> Value {
@@ -2601,14 +2648,14 @@ pub async fn detail(account: &Account, token: &str, pr: &PullRequest) -> Result<
         return Ok(json!({"state":"merged"}));
     }
     let mut errors = serde_json::Map::new();
-    let mut labels = nodes(&detail["labels"]).to_vec();
-    if has_more_nodes(&detail["labels"], labels.len()) {
+    let mut all_labels = None;
+    if has_more_nodes(&detail["labels"], nodes(&detail["labels"]).len()) {
         match github.applied_labels(owner, repo, &number).await {
             Ok(applied) => {
-                labels = applied
+                all_labels = Some(applied
                     .into_iter()
                     .map(|label| json!({ "name": label.name, "color": label.color }))
-                    .collect()
+                    .collect())
             }
             Err(error) => {
                 errors.insert("labels".into(), json!(error.message));
@@ -2635,20 +2682,6 @@ pub async fn detail(account: &Account, token: &str, pr: &PullRequest) -> Result<
             Checks::default()
         }
     };
-    let threads = nodes(&detail["reviewThreads"]).iter().filter(|thread| thread.is_object()).map(|thread| {
-        json!({ "id": thread["id"], "path": thread["path"], "line": thread["line"], "side": thread["diffSide"], "startLine": thread["startLine"],
-            "resolved": thread["isResolved"], "outdated": thread["isOutdated"],
-            "comments": thread_comments(thread) })
-    }).collect::<Vec<_>>();
-    let commits = nodes(&detail["commits"]).iter().filter_map(|node| node["commit"].as_object()).map(|commit| {
-        json!({ "sha": commit.get("oid"), "message": commit.get("message"), "createdAt": commit.get("committedDate"), "author": commit.get("author") })
-    }).collect::<Vec<_>>();
-    let reviewers = nodes(&detail["reviewRequests"])
-        .iter()
-        .map(|node| &node["requestedReviewer"])
-        .filter(|node| node.is_object())
-        .map(actor)
-        .collect::<Vec<_>>();
     let merge_methods = merge_methods(repository);
     let alerts = match alerts {
         Ok(alerts) => alerts.iter().filter_map(|alert| security_alert(alert, pr)).collect::<Vec<_>>(),
@@ -2657,17 +2690,15 @@ pub async fn detail(account: &Account, token: &str, pr: &PullRequest) -> Result<
             Vec::new()
         }
     };
-    Ok(
-        json!({ "body": detail["bodyText"], "author": detail["author"]["login"], "authorAvatar": detail["author"]["avatarUrl"],
+    let mut response = json!({ "body": detail["bodyText"], "author": detail["author"]["login"], "authorAvatar": detail["author"]["avatarUrl"],
         "state": text(&detail["state"]).to_ascii_lowercase(), "draft": detail["isDraft"], "canUpdate": detail["viewerCanUpdate"],
         "number": pr.number, "additions": pr.additions, "deletions": pr.deletions, "baseRef": pr.base_ref, "headRef": pr.head_ref,
         "mergeable": detail["mergeable"] == "MERGEABLE", "reviewDecision": text(&detail["reviewDecision"]).to_ascii_lowercase(),
-        "comments": nodes(&detail["comments"]).iter().filter(|node| node.is_object()).map(activity).collect::<Vec<_>>(),
-        "reviews": nodes(&detail["reviews"]).iter().filter(|node| node.is_object()).map(activity).collect::<Vec<_>>(),
-        "threads": threads, "checks": checks.runs, "checkCount": checks.count, "labels": labels, "reviewers": reviewers,
-        "assignees": nodes(&detail["assignees"]).iter().filter(|node| node.is_object()).map(actor).collect::<Vec<_>>(),
-        "commits": commits, "timeline": nodes(&detail["timelineItems"]), "mergeMethods": merge_methods, "securityAlerts": alerts, "errors": errors }),
-    )
+        "checks": checks.runs, "checkCount": checks.count, "mergeMethods": merge_methods, "securityAlerts": alerts, "errors": errors });
+    if let Some(object) = response.as_object_mut() {
+        object.extend(conversation::initial_sections(detail, all_labels));
+    }
+    Ok(response)
 }
 
 fn merge_methods(repository: &Value) -> Vec<&'static str> {
@@ -2784,27 +2815,6 @@ pub(crate) fn require_change_content(body: &str, has_threads: bool) -> Result<()
     Ok(())
 }
 
-fn review_thread(value: &Value) -> Result<Value, String> {
-    let path = required(value, "path")?;
-    let body = required(value, "body")?;
-    let line = count(&value["line"]);
-    if line == 0 {
-        return Err("An inline comment needs a diff line".into());
-    }
-    let side = match text(&value["side"]).to_ascii_uppercase().as_str() {
-        "LEFT" | "OLD" => "LEFT",
-        "RIGHT" | "NEW" | "" => "RIGHT",
-        _ => return Err("Invalid inline comment side".into()),
-    };
-    let mut thread = json!({ "path": path, "body": body, "line": line, "side": side });
-    let start = count(&value["startLine"]);
-    if start > 0 && start < line {
-        thread["startLine"] = json!(start);
-        thread["startSide"] = json!(side);
-    }
-    Ok(thread)
-}
-
 const PENDING_REVIEW_CHANGED: &str = "The pending review changed while checking its comments.";
 
 fn reconciled_pending_thread<'a>(
@@ -2828,12 +2838,7 @@ fn reconciled_pending_thread<'a>(
             continue;
         }
         if found.is_some()
-            || thread["path"] != requested["path"]
-            || thread["line"] != requested["line"]
-            || thread["diffSide"] != requested["side"]
-            || thread["startLine"] != requested["startLine"]
-            || (!requested["startLine"].is_null()
-                && thread["startDiffSide"] != requested["startSide"])
+            || !conversation::matches_thread_anchor(thread, requested)
             || comment["body"] != requested["body"]
         {
             return None;
@@ -2909,19 +2914,35 @@ impl GitHub<'_> {
         if threads.is_empty() {
             return Ok(());
         }
-        let mut seen = match self.pending_threads(pr, id).await {
-            Ok(snapshot) => Some(
-                snapshot
-                    .iter()
-                    .filter_map(|thread| thread["id"].as_str().map(str::to_owned))
-                    .collect::<HashSet<_>>(),
-            ),
-            Err(error) if matches!(error.as_str(), REVISION_CHANGED | PENDING_REVIEW_CHANGED) => {
+        let snapshot = match self.pending_threads(pr, id).await {
+            Ok(snapshot) => Some(snapshot),
+            Err(error) if matches!(error.as_str(), REVISION_CHANGED | PENDING_REVIEW_CHANGED)
+                || threads.iter().any(conversation::is_file_thread) =>
+            {
                 return Err(error);
             }
             Err(_) => None,
         };
+        let mut seen = snapshot.as_ref().map(|snapshot|
+                snapshot
+                    .iter()
+                    .filter_map(|thread| thread["id"].as_str().map(str::to_owned))
+                    .collect::<HashSet<_>>());
+        let mut reused = HashSet::new();
         for mut thread in threads {
+            if conversation::is_file_thread(&thread) {
+                let mut matches = snapshot.iter().flatten().filter(|existing| {
+                    let comment = nodes(&existing["comments"]).first().unwrap_or(&Value::Null);
+                    comment["state"] == "PENDING" && comment["pullRequestReview"]["id"] == id
+                        && comment["body"] == thread["body"] && conversation::matches_thread_anchor(existing, &thread)
+                });
+                if let Some(existing) = matches.next() {
+                    let existing_id = required(existing, "id")?;
+                    if matches.next().is_none() && reused.insert(existing_id.to_owned()) {
+                        continue;
+                    }
+                }
+            }
             thread["reviewId"] = json!(id);
             let result = self
                 .graphql(query!("addReviewThread"), thread.clone())
@@ -2966,14 +2987,14 @@ impl GitHub<'_> {
     ) -> Result<Value, String> {
         let body = text(&payload["body"]);
         let threads = if inline {
-            vec![review_thread(payload)?]
+            vec![conversation::review_thread(payload)?]
         } else {
             payload["threads"]
                 .as_array()
                 .or_else(|| payload["comments"].as_array())
                 .into_iter()
                 .flatten()
-                .map(review_thread)
+                .map(conversation::review_thread)
                 .collect::<Result<Vec<_>, _>>()?
         };
         if event == "REQUEST_CHANGES" {
@@ -2982,77 +3003,131 @@ impl GitHub<'_> {
         if event == "COMMENT" && body.trim().is_empty() && threads.is_empty() {
             return Err("Enter a comment first".into());
         }
-        let mut variables = json!({ "pullRequestId": pr.node_id, "event": event, "body": if inline { "" } else { body }, "threads": threads });
-        if !pr.updated_sha.is_empty() {
-            variables["commitOID"] = json!(pr.updated_sha);
-        }
-        match self.graphql(query!("addReview"), variables).await {
+        let body = if inline { "" } else { body };
+        let result = if threads.iter().any(conversation::is_file_thread) {
+            // GitHub's DraftPullRequestReviewThread input has no subjectType. Start a
+            // pending review, then add FILE threads through AddPullRequestReviewThread.
+            self.start_pending_file_review(pr).await
+        } else {
+            let mut variables = json!({
+                "pullRequestId": pr.node_id, "event": event, "body": body, "threads": threads
+            });
+            if !pr.updated_sha.is_empty() {
+                variables["commitOID"] = json!(pr.updated_sha);
+            }
+            match self.graphql(query!("addReview"), variables).await {
+                Err(error) => Err(error),
+                result => return result,
+            }
+        };
+        let id = match result {
+            Ok(id) => id,
             Err(error) if error.to_ascii_lowercase().contains("one pending review") => {
                 if inline {
                     return Err("Submit the pending review on GitHub before adding a standalone inline comment.".into());
                 }
-                let pending = self
+                self.existing_pending_review(pr, !threads.is_empty()).await?
+            }
+            Err(error) => return Err(error),
+        };
+        self.add_pending_threads(pr, &id, threads).await?;
+        self.submit_pending_review(&id, event, body).await
+    }
+
+    async fn start_pending_file_review(&self, pr: &PullRequest) -> Result<String, String> {
+        if pr.node_id.is_empty() || pr.updated_sha.is_empty() || pr.base_ref.is_empty() {
+            return Err(REVISION_CHANGED.into());
+        }
+        let result = match self
+            .graphql(
+                query!("conversationStartPendingReview"),
+                json!({"pullRequestId": pr.node_id, "commitOID": pr.updated_sha}),
+            )
+            .await
+        {
+            Ok(result) => result,
+            Err(error) if error.to_ascii_lowercase().contains("one pending review") => {
+                return Err(error);
+            }
+            Err(error) => {
+                return Err(format!(
+                    "{error}. Check your pending review on GitHub before retrying."
+                ));
+            }
+        };
+        let review = &result["addPullRequestReview"]["pullRequestReview"];
+        if review["state"] != "PENDING" {
+            return Err("GitHub did not confirm the pending review. Check GitHub before retrying.".into());
+        }
+        review["id"]
+            .as_str()
+            .filter(|id| !id.is_empty())
+            .map(str::to_owned)
+            .ok_or("GitHub did not return the pending review ID. Check GitHub before retrying.".into())
+    }
+
+    async fn existing_pending_review(
+        &self,
+        pr: &PullRequest,
+        has_threads: bool,
+    ) -> Result<String, String> {
+        let pending = self
+            .graphql(
+                query!("pendingReview"),
+                json!({ "pullRequestId": pr.node_id }),
+            )
+            .await?;
+        let viewer = text(&pending["viewer"]["login"]);
+        let review = nodes(&pending["node"]["reviews"])
+            .iter()
+            .find(|review| {
+                !viewer.is_empty() && text(&review["author"]["login"]).eq_ignore_ascii_case(viewer)
+            })
+            .ok_or("GitHub did not return your pending review")?;
+        if has_threads && !pr.updated_sha.is_empty() && review["commit"]["oid"] != pr.updated_sha {
+            return Err("Your pending review targets a different commit. Finish it on GitHub before posting these comments.".into());
+        }
+        review["id"]
+            .as_str()
+            .filter(|id| !id.is_empty())
+            .map(str::to_owned)
+            .ok_or("GitHub did not return your pending review ID".into())
+    }
+
+    async fn submit_pending_review(&self, id: &str, event: &str, body: &str) -> Result<Value, String> {
+        let mut variables = json!({ "reviewId": id, "event": event });
+        if !body.trim().is_empty() {
+            variables["body"] = json!(body);
+        }
+        match self.graphql(query!("submitPendingReview"), variables).await {
+            Ok(submitted) => Ok(submitted),
+            Err(error) => {
+                let status = self
                     .graphql(
-                        query!("pendingReview"),
-                        json!({ "pullRequestId": pr.node_id }),
+                        "query SubmittedReview($id: ID!) {
+                           node(id: $id) { ... on PullRequestReview { id state body } }
+                         }",
+                        json!({"id":id}),
                     )
-                    .await?;
-                let viewer = text(&pending["viewer"]["login"]);
-                let review = nodes(&pending["node"]["reviews"])
-                    .iter()
-                    .find(|review| {
-                        !viewer.is_empty()
-                            && text(&review["author"]["login"]).eq_ignore_ascii_case(viewer)
-                    })
-                    .ok_or("GitHub did not return your pending review")?;
-                let id = review["id"]
-                    .as_str()
-                    .ok_or("GitHub did not return your pending review ID")?;
-                if !threads.is_empty()
-                    && !pr.updated_sha.is_empty()
-                    && review["commit"]["oid"] != pr.updated_sha
-                {
-                    return Err("Your pending review targets a different commit. Finish it on GitHub before posting these comments.".into());
-                }
-                self.add_pending_threads(pr, id, threads).await?;
-                let mut variables = json!({ "reviewId": id, "event": event });
-                if !body.trim().is_empty() {
-                    variables["body"] = json!(body);
-                }
-                match self.graphql(query!("submitPendingReview"), variables).await {
-                    Ok(submitted) => Ok(submitted),
-                    Err(error) => {
-                        let status = self
-                            .graphql(
-                                "query SubmittedReview($id: ID!) {
-                               node(id: $id) { ... on PullRequestReview { id state body } }
-                             }",
-                                json!({"id":id}),
-                            )
-                            .await;
-                        let expected = match event {
-                            "APPROVE" => "APPROVED",
-                            "REQUEST_CHANGES" => "CHANGES_REQUESTED",
-                            _ => "COMMENTED",
-                        };
-                        if let Ok(status) = status {
-                            let review = &status["node"];
-                            if review["id"] == id
-                                && review["state"] == expected
-                                && (body.trim().is_empty() || review["body"] == body)
-                            {
-                                return Ok(
-                                    json!({"submitPullRequestReview":{"pullRequestReview":review}}),
-                                );
-                            }
-                        }
-                        Err(format!(
-                            "{error}. Check your pending review on GitHub before retrying."
-                        ))
+                    .await;
+                let expected = match event {
+                    "APPROVE" => "APPROVED",
+                    "REQUEST_CHANGES" => "CHANGES_REQUESTED",
+                    _ => "COMMENTED",
+                };
+                if let Ok(status) = status {
+                    let review = &status["node"];
+                    if review["id"] == id
+                        && review["state"] == expected
+                        && (body.trim().is_empty() || review["body"] == body)
+                    {
+                        return Ok(json!({"submitPullRequestReview":{"pullRequestReview":review}}));
                     }
                 }
+                Err(format!(
+                    "{error}. Check your pending review on GitHub before retrying."
+                ))
             }
-            result => result,
         }
     }
 }
@@ -3134,28 +3209,13 @@ pub async fn action(
             github.rest(Method::POST, github.endpoint(&["repos", owner, repo, "pulls", &number, "requested_reviewers"])?,
                 Some(json!({ "reviewers": users, "team_reviewers": teams }))).await
         }
-        "searchReviewers" | "searchUsers" => {
-            let search = text(&payload["query"]);
-            let variables = json!({ "owner": owner, "name": repo, "q": search });
-            let (data, teams) = if name == "searchReviewers" {
-                let endpoint = github.endpoint(&["repos", owner, repo, "teams"])?;
-                let (users, teams) = tokio::join!(
-                    github.graphql(query!("assignableUsers"), variables),
-                    github.pages(Paging::Cached, "github.repository_teams", endpoint, 3, usize::MAX)
-                );
-                (users?, teams.unwrap_or_default())
-            } else {
-                (github.graphql(query!("mentionableUsers"), variables).await?, Vec::new())
-            };
-            let mut users = nodes(&data["repository"]["users"]).iter().filter(|node| node.is_object())
-                .filter(|node| name != "searchReviewers" || !text(&node["login"]).eq_ignore_ascii_case(&pr.author)).map(actor).collect::<Vec<_>>();
-            if name == "searchReviewers" {
-                let needle = search.to_ascii_lowercase();
-                for team in teams.iter().filter(|node| text(&node["slug"]).to_ascii_lowercase().contains(&needle) || text(&node["name"]).to_ascii_lowercase().contains(&needle)).take(5) {
-                    if !users.iter().any(|user| text(&user["login"]).eq_ignore_ascii_case(text(&team["slug"]))) { users.push(actor(team)); }
-                }
-            }
-            Ok(json!(users))
+        "conversationPage" => conversation::load_page(&github, pr, owner, repo, &payload).await,
+        "searchReviewers" => conversation::search_reviewers(&github, pr, owner, repo, text(&payload["query"])).await,
+        "searchUsers" => {
+            let data = github.graphql(query!("mentionableUsers"),
+                json!({"owner": owner, "name": repo, "q": text(&payload["query"])})).await?;
+            Ok(json!(nodes(&data["repository"]["users"]).iter()
+                .filter(|node| node.is_object()).map(actor).collect::<Vec<_>>()))
         }
         "labelChoices" => Ok(json!(github.label_choices(owner, repo, &number).await?)),
         "createAndApplyLabel" => {
@@ -3450,6 +3510,7 @@ async fn check_log(
 
 #[cfg(test)]
 mod tests {
+    use super::conversation::{review_thread, thread_comments};
     use super::*;
     use std::time::Instant;
 
@@ -4562,7 +4623,7 @@ mod tests {
     #[test]
     fn inbox_and_detail_queries_report_when_applied_labels_need_pagination() {
         assert!(query!("inboxSlice").contains("labels(first: 20) { totalCount"));
-        assert!(query!("detail").contains("labels(first: 20) { totalCount"));
+        assert!(query!("detail").contains("labels(first: 20, after: $cursor)"));
         assert!(has_more_nodes(&json!({"totalCount":21}), 20));
         assert!(!has_more_nodes(&json!({"totalCount":20}), 20));
         assert!(!has_more_nodes(&json!({}), 20));
@@ -4892,6 +4953,29 @@ mod tests {
         assert_eq!(collect_checks(&rollup, "github.com").rollup, "pending");
         rollup["contexts"]["totalCount"] = json!(3);
         assert_eq!(collect_checks(&rollup, "github.com").rollup, "failure");
+    }
+    #[test]
+    fn a_hidden_unresolved_thread_cannot_produce_an_inbox_all_clear() {
+        let account = Account { id: "one".into(), ..Default::default() };
+        let recent = vec![json!({"isResolved": true}); 100];
+        let mut pull = json!({
+            "id":"pr","reviewDecision":"CHANGES_REQUESTED",
+            "reviewThreads":{"totalCount":101,"pageInfo":{"hasPreviousPage":true},"nodes":recent},
+            "reviews":{"totalCount":1,"nodes":[{"author":{"login":"reviewer"},"state":"CHANGES_REQUESTED","submittedAt":"2026-11-01T12:00:00Z"}]},
+            "reviewRequests":{"nodes":[{"requestedReviewer":{"login":"reviewer"}}]},
+            "commits":{"nodes":[{"commit":{"committedDate":"2026-11-02T12:00:00Z"}}]}
+        });
+        let map = |node: &Value| map_pull_request(node, &account, "viewer", false, false, None, &HashMap::new());
+        let partial = map(&pull);
+        assert!(partial.unresolved_count_is_partial && partial.changes_addressed);
+        assert_eq!(partial.unresolved_threads, 0);
+        assert!(!partial.awaiting_rereview);
+        pull["reviewThreads"]["nodes"].as_array_mut().unwrap().insert(0, json!({"isResolved": false}));
+        pull["reviewThreads"]["pageInfo"]["hasPreviousPage"] = json!(false);
+        let complete = map(&pull);
+        assert!(!complete.unresolved_count_is_partial);
+        assert_eq!(complete.unresolved_threads, 1);
+        assert!(!complete.awaiting_rereview);
     }
 
     fn inbox_page_fixture(first: usize, size: usize, total: usize, cursor: Option<&str>) -> Value {

@@ -162,7 +162,7 @@ test("the Mac file filter narrows the diff stream but keeps the open file", asyn
   assert.match(open.html(), /class="diff-file-count">3 files</);
 });
 
-test("an outdated anchored thread labels a Mac diff row and the iPhone line sheet", async () => {
+test("an outdated anchored thread stays in changed-code comments on Mac and iPhone", async () => {
   const file = {path:"status.rb", patch:"@@ -1 +1 @@\n-old\n+new"};
   const createdAt = new Date(Date.now() - 90_000).toISOString();
   const url = "https://example.test/comment";
@@ -172,17 +172,17 @@ test("an outdated anchored thread labels a Mac diff row and the iPhone line shee
       comments:[{author:"reviewer", body:"On earlier code", createdAt, url}]}],
   } : null;
   const mac = detailScreen("desktop", "files", false, fixture);
-  const label = /class="muted">Outdated<\/span>/;
   const macDiff = await mac("p");
-  assert.match(macDiff, label);
+  assert.match(macDiff, /outdated-strip[\s\S]*On earlier code/);
   const phone = detailScreen("mobile", "files", false, fixture);
   await phone("p");
   await phone.click("tab", "files");
   const diff = await phone.click("file", file.path);
-  assert.doesNotMatch(diff, label);
+  assert.match(diff, /class="outdated-bar"/);
   const sheet = await phone.click("inlineForm", "RIGHT:1");
-  assert.match(sheet, /iphone-inline-sheet[\s\S]*class="muted">Outdated<\/span>/);
-  for (const markup of [macDiff, diff, sheet.split('<dialog class="iphone-inline-sheet"')[1]]) {
+  assert.doesNotMatch(sheet, /iphone-inline-sheet[\s\S]*On earlier code/);
+  const changed = await phone.click("outdated");
+  for (const markup of [macDiff, changed]) {
     assert.ok(markup.includes(`<time datetime="${createdAt}" title="`));
     assert.match(markup, /<a href="https:\/\/example\.test\/comment"[^>]*>1m<\/a><\/time>/);
   }

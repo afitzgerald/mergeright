@@ -148,6 +148,7 @@ impl Rank<'_> {
             "stackPosition": (pr.native_stack.is_some() || self.stack.len() > 1).then_some(self.stack_position + 1),
         });
         summary["mergeQueueEnabled"] = json!(pr.merge_queue_enabled);
+        summary["unresolvedCountIsPartial"] = json!(pr.unresolved_count_is_partial);
         summary["nativeStack"] = json!(pr.native_stack);
         let stack_base = self.stack.first().filter(|base| {
             self.mine

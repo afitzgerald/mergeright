@@ -1,20 +1,51 @@
-query Detail($owner: String!, $name: String!, $number: Int!) {
-  rateLimit { limit remaining resetAt cost }
+query Detail($owner: String!, $name: String!, $number: Int!, $cursor: String,
+             $initial: Boolean! = true, $labels: Boolean! = true, $assignees: Boolean! = true,
+             $reviewers: Boolean! = true, $threads: Boolean! = true, $reviews: Boolean! = true,
+             $comments: Boolean! = true, $commits: Boolean! = true, $timeline: Boolean! = true) {
+  rateLimit @include(if: $initial) { limit remaining resetAt cost }
   repository(owner: $owner, name: $name) {
-    mergeCommitAllowed squashMergeAllowed rebaseMergeAllowed
+    mergeCommitAllowed @include(if: $initial)
+    squashMergeAllowed @include(if: $initial)
+    rebaseMergeAllowed @include(if: $initial)
     pullRequest(number: $number) {
-      bodyText: body
-      author { login avatarUrl }
-      headRefOid baseRefName
-      reviewDecision mergeable state isDraft viewerCanUpdate
-      labels(first: 20) { totalCount nodes { name color } }
-      assignees(first: 30) { nodes { login name avatarUrl } }
-      reviewRequests(first: 30) { nodes { requestedReviewer { ... on User { login name avatarUrl } ... on Team { teamName: name slug } } } }
-      reviewThreads(first: 100) {
+      bodyText: body @include(if: $initial)
+      author @include(if: $initial) { login avatarUrl }
+      id headRefOid baseRefName state
+      reviewDecision @include(if: $initial)
+      mergeable @include(if: $initial)
+      isDraft @include(if: $initial)
+      viewerCanUpdate @include(if: $initial)
+      labels(first: 20, after: $cursor) @include(if: $labels) {
+        totalCount
+        pageInfo { hasNextPage endCursor }
+        nodes { name color }
+      }
+      assignees(first: 30, after: $cursor) @include(if: $assignees) {
+        totalCount
+        pageInfo { hasNextPage endCursor }
+        nodes { login name avatarUrl }
+      }
+      reviewRequests(first: 30, after: $cursor) @include(if: $reviewers) {
+        totalCount
+        pageInfo { hasNextPage endCursor }
         nodes {
-          id isResolved isOutdated path line diffSide startLine
+          asCodeOwner
+          requestedReviewer {
+            ... on User { login name avatarUrl }
+            ... on Team { teamName: name slug }
+          }
+        }
+      }
+      reviewThreads(first: 100, after: $cursor) @include(if: $threads) {
+        totalCount
+        pageInfo { hasNextPage endCursor }
+        nodes {
+          id isResolved isOutdated path line diffSide startLine subjectType
+          viewerCanReply viewerCanResolve viewerCanUnresolve
           hunk: comments(first: 1) { nodes { diffHunk } }
           comments(first: 50) {
+            totalCount
+            pageInfo { hasNextPage endCursor }
             nodes {
               id url bodyText: body createdAt path line
               author { login avatarUrl __typename }
@@ -23,18 +54,24 @@ query Detail($owner: String!, $name: String!, $number: Int!) {
           }
         }
       }
-      reviews(last: 100) {
+      reviews(last: 100, before: $cursor) @include(if: $reviews) {
         totalCount
+        pageInfo { hasPreviousPage startCursor }
         nodes { id url state submittedAt bodyText: body author { login avatarUrl __typename ... on User { name } } }
       }
-      comments(first: 100) {
+      comments(first: 100, after: $cursor) @include(if: $comments) {
+        totalCount
+        pageInfo { hasNextPage endCursor }
         nodes { id url bodyText: body createdAt author { login avatarUrl __typename } }
       }
-      commits(first: 100) {
+      commits(first: 100, after: $cursor) @include(if: $commits) {
+        totalCount
+        pageInfo { hasNextPage endCursor }
         nodes { commit { oid message committedDate author { name avatarUrl user { login } } } }
       }
-      timelineItems(last: 50, itemTypes: [LABELED_EVENT, UNLABELED_EVENT,
-                                           READY_FOR_REVIEW_EVENT, CONVERT_TO_DRAFT_EVENT]) {
+      timelineItems(last: 50, before: $cursor, itemTypes: [LABELED_EVENT, UNLABELED_EVENT,
+                    READY_FOR_REVIEW_EVENT, CONVERT_TO_DRAFT_EVENT]) @include(if: $timeline) {
+        pageInfo { hasPreviousPage startCursor }
         nodes {
           __typename
           ... on LabeledEvent { id createdAt actor { login avatarUrl } label { name color } }

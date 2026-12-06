@@ -108,15 +108,27 @@ function form(kind, title, attributes = "", placeholder = "Write a comment…", 
   </form>`;
 }
 
+function threadPageControl(thread) {
+  const page = thread.commentsPage;
+  if (!page || page.complete) return "";
+  return page.cursor ? button("Load more replies", "threadComments", thread.id)
+    : '<small class="muted">Some replies are unavailable.</small>';
+}
+
+function canResolveThread(thread) {
+  return (thread.resolved ? thread.viewerCanUnresolve : thread.viewerCanResolve) !== false;
+}
+
 function threadMarkup(thread, { reply = true, inDiff = false, inSheet = false, showOutdated = true, expanded = false, fixed = false, anchor, draftReply, inlineReply = false, formatTime, displayNames = false } = {}) {
+  reply &&= thread.viewerCanReply !== false;
   const first = thread.comments?.[0];
   const resolvedSummary = first ? `Resolved — ${commentAuthor(first, displayNames)}: ${Array.from((first.body ?? "").replace(/\s+/g, " ")).slice(0,80).join("")}` : "Resolved thread";
   const pathLabel = `${thread.path || "Review thread"}${thread.line ? `:${lineLabel(thread)}` : ""}`;
   const fixedCard = fixed || inDiff && (!thread.resolved || inSheet);
   const card = fixedCard ? "article" : "details";
   const heading = fixedCard ? "header" : "summary";
-  const resolve = button(thread.resolved ? inDiff ? "Unresolve" : "Reopen thread" : inDiff ? "Resolve" : "Resolve thread",
-    thread.resolved ? "unresolveThread" : "resolveThread", thread.id);
+  const resolve = canResolveThread(thread) ? button(thread.resolved ? inDiff ? "Unresolve" : "Reopen thread" : inDiff ? "Resolve" : "Resolve thread",
+    thread.resolved ? "unresolveThread" : "resolveThread", thread.id) : "";
   const replyControl = reply ? button("Reply", "replyForm", thread.id) : "";
   const inlineComposer = `<form class="diff-thread-reply" data-write="reply" data-thread="${escape(thread.id)}">
     <textarea name="body" rows="1" aria-label="Reply" placeholder="Reply…" required>${escape(draftReply?.body ?? "")}</textarea>
@@ -125,8 +137,9 @@ function threadMarkup(thread, { reply = true, inDiff = false, inSheet = false, s
     <${heading}>${inDiff ? icon(thread.resolved ? "done" : "bubble", "", thread.resolved ? "checkmark.circle.fill" : "bubble.left.fill") : ""}
       ${inDiff && !fixedCard ? `<span class="resolved-summary">${escape(resolvedSummary)}</span>` : ""}
       ${inDiff ? "" : `<span>${escape(pathLabel)}</span>`}
+      ${inDiff && thread.subjectType === "FILE" ? '<span>File comment</span>' : ""}
       <span class="thread-status">${thread.resolved ? "Resolved" : "Unresolved"}</span>${showOutdated && thread.outdated ? ' <span class="muted">Outdated</span>' : ""}</${heading}>
-    <div class="thread-body">${(thread.comments ?? []).map(item => activity(item, {inline: inDiff, formatTime, displayNames})).join("")}
+    <div class="thread-body">${(thread.comments ?? []).map(item => activity(item, {inline: inDiff, formatTime, displayNames})).join("")}${threadPageControl(thread)}
       ${inlineReply && reply ? inlineComposer : `<div class="activity-actions">${inDiff ? replyControl + resolve : resolve + replyControl}</div>
         ${reply ? `<div data-reply="${escape(thread.id)}" ${draftReply?.open ? "" : "hidden"}>
           ${form("reply", "Reply", `data-thread="${escape(thread.id)}"`, "Write a reply…", draftReply?.body)}</div>` : ""}`}
@@ -184,7 +197,7 @@ function fileMark(file) {
 function patchView(file, threads, split, wrap, highlightsSyntax, hideWhitespace, {target, queued, mobile, allowsComments, inlineError, expandedThreads, rows, context, renderThread}) {
   const byLine = new Map();
   for (const thread of threads) {
-    if (thread.path !== file.path || !thread.line) continue;
+    if (thread.path !== file.path || !thread.line || thread.outdated || thread.subjectType === "FILE") continue;
     const key = `${thread.side ?? "RIGHT"}:${thread.line}`;
     const list = byLine.get(key) ?? [];
     list.push(thread);
@@ -192,6 +205,7 @@ function patchView(file, threads, split, wrap, highlightsSyntax, hideWhitespace,
   }
   const pendingByLine = new Map();
   queued.forEach((comment, index) => {
+    if (comment.subjectType === "FILE") return;
     if (comment.path !== file.path) return;
     const key = `${comment.side}:${comment.line}`;
     const list = pendingByLine.get(key) ?? [];
@@ -415,6 +429,12 @@ export function createDetail({ element, engine, onClose, onUpdate, onSelect, onS
         const changedTicket = row && row.ticketUrl !== loadedSummary?.ticketUrl;
         const changedBucket = mobile && row?.bucket && row.bucket !== loadedSummary?.bucket;
         const changedConflict = typeof row?.conflicted === "boolean" && row.conflicted !== current?.conflicted;
+        if (data && typeof row?.inMergeQueue === "boolean" &&
+            (row.inMergeQueue || row.inMergeQueue !== current?.inMergeQueue)) {
+          summary = row;
+          data.pr = {...data.pr, inMergeQueue: row.inMergeQueue, mergeRequest: row.mergeRequest, mergeStatus: row.mergeStatus};
+          void loadMergeInfo({queueOnly: true});
+        }
         if (changedConflict) {
           if (!row.conflicted && message === finalMergeBlock(source())) message = "";
           summary = row;
@@ -777,14 +797,15 @@ export function createDetail({ element, engine, onClose, onUpdate, onSelect, onS
       <strong>${escape(login(item.author))}</strong><small>${relativeAge(item.createdAt)}</small></header>
       <div class="markdown">${markdown(item.body)}</div></div>`;
     return `<details class="thread-card ${thread.resolved ? "resolved" : "unresolved"}" ${expanded ? "open" : ""}>
-      <summary>${icon("chevron", "", "chevron.right")}<span class="thread-card-line">${thread.line ? `Line ${escape(lineLabel(thread))}` : "Thread"}</span>
+      <summary>${icon("chevron", "", "chevron.right")}<span class="thread-card-line">${thread.subjectType === "FILE" ? "File comment" : thread.line ? `Line ${escape(lineLabel(thread))}` : "Thread"}</span>
         ${status}${thread.outdated ? '<span class="muted thread-card-outdated">Outdated</span>' : ""}<small>${count}</small>
         ${first ? `<span class="thread-card-preview">${escape((first.body ?? "").replace(/[*_`]/g, "").replace(/\s+/g, " "))}</span>` : ""}</summary>
-      <div class="thread-card-body">${hunk}${comments.map(comment).join("")}
-        <form class="diff-thread-reply thread-card-reply" data-write="reply" data-thread="${escape(thread.id)}">
+      <div class="thread-card-body">${hunk}${comments.map(comment).join("")}${threadPageControl(thread)}
+        ${thread.viewerCanReply !== false ? `<form class="diff-thread-reply thread-card-reply" data-write="reply" data-thread="${escape(thread.id)}">
           <textarea name="body" rows="1" aria-label="Reply" placeholder="Reply…" required>${escape(draft?.body ?? "")}</textarea>
           <button class="secondary" type="submit" ${draft?.body?.trim() ? "" : "disabled"}>Reply</button>
-          ${button(thread.resolved ? "Unresolve" : "Resolve", thread.resolved ? "unresolveThread" : "resolveThread", thread.id)}</form></div>
+          </form>` : ""}
+        ${canResolveThread(thread) ? button(thread.resolved ? "Unresolve" : "Resolve", thread.resolved ? "unresolveThread" : "resolveThread", thread.id) : ""}</div>
     </details>`;
   }
 
@@ -797,7 +818,7 @@ export function createDetail({ element, engine, onClose, onUpdate, onSelect, onS
     }
     const groups = [...files].sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0).map(([file, list]) =>
       `<div class="thread-group"><p class="thread-group-path">${escape(file)}</p>
-        ${list.sort((a, b) => (a.line ?? 0) - (b.line ?? 0)).map(thread => threadCard(thread, threads.length === 1)).join("")}</div>`).join("");
+        ${list.sort((a, b) => (a.line ?? 0) - (b.line ?? 0)).map(thread => threadCard(thread, threads.length === 1 || expandedThreads.has(thread.id))).join("")}</div>`).join("");
     return `<section class="unresolved-threads"><h3>${icon("bubble", "", "exclamationmark.bubble.fill")}
       ${threads.length} unresolved ${threads.length === 1 ? "thread" : "threads"}</h3>${groups}</section>`;
   }
@@ -887,7 +908,7 @@ export function createDetail({ element, engine, onClose, onUpdate, onSelect, onS
     return `<span class="header-person">${avatar(author, initials, pr.authorAvatarUrl ?? data?.authorAvatar)}${escape(author)}</span><span class="action-divider"></span>` +
       currentRoster().map((person) => {
         const status = reviewerStatuses[person.status];
-        const title = escape(`${person.name} · ${status.label}`);
+        const title = escape(`${person.name} · ${status.label}${person.asCodeOwner ? " · Code owner" : ""}`);
         const contents = `<span class="reviewer-chip-avatar">${reviewerAvatar(person)}
           <span class="reviewer-chip-status ${status.tone}">${statusBadge(person.status)}</span>
         </span>${escape(person.name)}`;
@@ -1175,7 +1196,7 @@ export function createDetail({ element, engine, onClose, onUpdate, onSelect, onS
       ${phoneDiff && commit && !reviewingChanges() ? `<div class="phone-commit-banner">${icon("merge", "", "arrow.triangle.branch")}
         <span>Commit ${escape(commit.slice(0, 7))} only · comment on all commits</span></div>` : ""}
       ${phoneDiff && diffFind ? diffFindBar() : ""}
-      ${phoneDiff && !commit && (data.threads ?? []).some(thread => !thread.line) ?
+      ${phoneDiff && !commit && outdatedThreads(path).length ?
         `<div class="phone-outdated-slot">${outdatedPanel(path)}</div>` : ""}
       ${diffMenuFile ? `<div class="phone-diff-menu">
         <button type="button" class="phone-diff-menu-scrim" data-detail="diffMenu" tabindex="-1" aria-label="Close diff options"></button>
@@ -1587,11 +1608,12 @@ export function createDetail({ element, engine, onClose, onUpdate, onSelect, onS
       <div class="markdown">${markdown(item.body)}</div></div>`).join("");
     return `<article class="thread phone-thread ${thread.resolved ? "resolved" : "unresolved"}">
       ${path}<div class="thread-labels">${status}${outdated}</div>
-      <div class="thread-comments">${comments}</div>
-      <div class="thread-actions">${button("Reply", "replyForm", thread.id)}${button(thread.resolved ? "Unresolve" : "Resolve",
-        thread.resolved ? "unresolveThread" : "resolveThread", thread.id)}</div>
-      <div data-reply="${escape(thread.id)}" ${draft?.open ? "" : "hidden"}>
-        ${form("reply", "Reply", `data-thread="${escape(thread.id)}"`, "Write a reply…", draft?.body)}</div>
+      <div class="thread-comments">${comments}${threadPageControl(thread)}</div>
+      <div class="thread-actions">${thread.viewerCanReply !== false ? button("Reply", "replyForm", thread.id) : ""}
+        ${canResolveThread(thread) ? button(thread.resolved ? "Unresolve" : "Resolve",
+          thread.resolved ? "unresolveThread" : "resolveThread", thread.id) : ""}</div>
+      ${thread.viewerCanReply !== false ? `<div data-reply="${escape(thread.id)}" ${draft?.open ? "" : "hidden"}>
+        ${form("reply", "Reply", `data-thread="${escape(thread.id)}"`, "Write a reply…", draft?.body)}</div>` : ""}
     </article>`;
   }
 
@@ -1678,6 +1700,8 @@ export function createDetail({ element, engine, onClose, onUpdate, onSelect, onS
     const body = data.body || pr.body;
     const bodyMarkup = markdown(body);
     const count = chronological.length;
+    const pages = Object.keys(data.conversationPages ?? {}).map(section => conversationControl(section)).join("");
+    const pageControls = pages ? `<div class="activity-actions conversation-pages">${pages}</div>` : "";
     const panelErrors = Object.entries(data.errors ?? {}).filter(([section]) => section !== "securityAlerts").map(([, error]) => error);
     if (data.linearError && !hasTicket()) panelErrors.push(data.linearError);
     const errors = panelErrors.map((item) => `<p class="muted">${escape(item.message ?? item)}</p>`).join("");
@@ -1686,11 +1710,43 @@ export function createDetail({ element, engine, onClose, onUpdate, onSelect, onS
       const longBody = body && isLongDescription(body);
       const toggle = longBody ? `<button type="button" class="description-toggle" data-detail="description" aria-expanded="${descriptionExpanded}">${descriptionExpanded ? "Less" : "More"}</button>` : "";
       const description = body ? section("Description", `<div class="markdown${longBody && !descriptionExpanded ? " truncated" : ""}">${bodyMarkup}</div>${toggle}`, "description-card") : "";
-      return blockers + history + description + errors;
+      return blockers + history + pageControls + description + errors;
     }
     const opening = `<div class="opening-event">${avatar(displayAuthor, undefined, pr.authorAvatarUrl ?? data?.authorAvatar)}<article><header><strong>${escape(displayAuthor)}</strong> opened this pull request <small>${relativeAge(pr.created)}</small></header>
       ${body ? `<div class="markdown">${bodyMarkup}</div>` : ""}</article></div>`;
-    return `${blockers}<section class="timeline-panel">${opening}${timeline}${resolved}</section>${errors}`;
+    return `${blockers}<section class="timeline-panel">${opening}${timeline}${resolved}${pageControls}</section>${errors}`;
+  }
+
+  function conversationControl(section) {
+    const page = data?.conversationPages?.[section];
+    if (!page || page.complete) return "";
+    const name = section === "timeline" ? "timeline events" : section === "threads" ? "review threads" : section;
+    return page.cursor ? button(`Load more ${name}`, "conversationPage", section)
+      : `<small class="muted">Some ${escape(name)} are unavailable.</small>`;
+  }
+
+  async function loadConversationPage(section, threadId) {
+    const active = data;
+    const thread = threadId && active.threads?.find(item => item.id === threadId);
+    const page = threadId ? thread?.commentsPage : active.conversationPages?.[section];
+    if (!page?.cursor) return;
+    const {updatedSha: head, baseRef: base} = source();
+    const result = await engine("conversationPage", {id: selected, section, threadId, cursor: page.cursor, head, base});
+    if (data !== active || result.section !== section || result.threadId !== threadId) return;
+    const target = thread ?? active;
+    const field = thread ? "comments" : section;
+    const old = target[field] ?? [];
+    if ((thread ? thread.commentsPage : active.conversationPages[section]) !== page) return;
+    const key = item => item.id ?? item.sha ?? item.login ?? item.name;
+    const known = new Set(old.map(key).filter(Boolean));
+    const added = result.items.filter(item => !known.has(key(item)));
+    target[field] = page.direction === "before" ? [...added, ...old] : [...old, ...added];
+    if (thread) {
+      thread.commentsPage = result.page;
+      expandedThreads.add(threadId);
+    } else {
+      active.conversationPages[section] = result.page;
+    }
   }
 
   function mergeMethods() {
@@ -2142,7 +2198,18 @@ export function createDetail({ element, engine, onClose, onUpdate, onSelect, onS
   }
 
   function outdatedThreads(filePath) {
-    return (data?.threads ?? []).filter(thread => thread.path === filePath && !thread.line);
+    return (data?.threads ?? []).filter(thread => thread.path === filePath &&
+      thread.subjectType !== "FILE" && (thread.outdated || !thread.line));
+  }
+
+  function fileConversation(filePath, draft) {
+    if (commit) return "";
+    const threads = (data.threads ?? []).filter(thread => thread.path === filePath && thread.subjectType === "FILE");
+    const pending = queued.map((comment, index) => comment.path === filePath && comment.subjectType === "FILE"
+      ? `<article class="pending-line"><strong>Pending file comment</strong><p>${escape(comment.body)}</p>${button("Remove", "removeLine", index)}</article>` : "");
+    const cards = threads.map(thread => renderThread(thread, {inDiff: true, expanded: expandedThreads.has(thread.id)}));
+    const controls = draft?.subjectType === "FILE" ? macInlineComposer(draft, queued.length) : "";
+    return [...cards, ...pending, controls].join("");
   }
 
   function outdatedCards(threads, inSheet = false) {
@@ -2233,15 +2300,18 @@ export function createDetail({ element, engine, onClose, onUpdate, onSelect, onS
       const recovered = effectiveFile(file, rebuilt.state(source(), file, {commit}));
       const folded = isFolded(filePath);
       items.push({key:headerKey(filePath), path:filePath, height:mobile ? 40 : 31, render:() => filePanel(file, bookmarks, "header")});
+      const fileNotes = !commit && (data.threads?.some(thread => thread.path === filePath && thread.subjectType === "FILE") ||
+        queued.some(comment => comment.path === filePath && comment.subjectType === "FILE") ||
+        filePath === path && inlineTarget?.subjectType === "FILE");
       if (folded || full || preview || file.binary || !recovered.patch || onlyWhitespace(recovered)) {
         const previewHeight = kind === "image" ? (mobile ? 360 : 420) : (mobile ? 480 : 560);
-        if (!folded || startsFolded(file)) items.push({key:JSON.stringify([filePath,"body"]), path:filePath,
+        if (!folded || startsFolded(file) || fileNotes) items.push({key:JSON.stringify([filePath,"body"]), path:filePath,
           height:folded ? 34 : preview ? previewHeight : 75,
           image:!folded && !full && kind === "image" ? file : undefined,
           render:() => filePanel(file, bookmarks, "body")});
         continue;
       }
-      if (file.previousPath || (!mobile && !commit && outdatedThreads(filePath).length)) {
+      if (file.previousPath || fileNotes || (!mobile && !commit && outdatedThreads(filePath).length)) {
         items.push({key:JSON.stringify([filePath,"intro"]), path:filePath, height:36, render:() => filePanel(file, bookmarks, "intro")});
       }
       const context = diffContext.state(scope, recovered, hideWhitespace);
@@ -2376,18 +2446,19 @@ export function createDetail({ element, engine, onClose, onUpdate, onSelect, onS
     const marked = bookmarks.includes(file.path);
     const header = `<header class="file-heading"${file.status === "removed" ? ' data-removed' : ""}>${reviewButton(folded ? "Expand file" : "Collapse file","foldFile",folded ? "chevron" : "down",{hiddenTitle:true})}
         <h3 title="${escape(file.path)}">${mobile ? `<bdi>${escape(file.path)}</bdi>` : escape(file.path)}</h3>${mobile ? "" : fileStatusBadge(file.status)}${diffStats(file, true)}
+        ${!commit ? reviewButton("Comment on file", "fileComment", "bubble", {value:file.path, hiddenTitle:true}) : ""}
         ${!mobile && !folded && kind === "markdown" ? markdownPreviewButton(showingPreview) : ""}
         ${reviewButton(marked ? "Remove bookmark" : "Bookmark", "bookmark", "bookmark", {kind:"file-bookmark",value:file.path,hiddenTitle:true,pressed:marked,symbol:marked ? "bookmark.fill" : "bookmark"})}</header>`;
     if (part === "header") return header;
-    const intro = `${file.previousPath ? `<p class="muted">Renamed from ${escape(file.previousPath)}</p>` : ""}
+    const draft = file.path === path ? inlineTarget : !mobile ? inlineDrafts.get(inlineKey(file.path)) : undefined;
+    const intro = `${file.previousPath ? `<p class="muted">Renamed from ${escape(file.previousPath)}</p>` : ""}${fileConversation(file.path, draft)}
       ${!mobile && !folded && contents === undefined && !showingPreview ? outdatedPanel(file.path) : ""}`;
     if (part === "intro") return `<section class="file-panel">${intro}</section>`;
-    const draft = file.path === path ? inlineTarget : !mobile ? inlineDrafts.get(inlineKey(file.path)) : undefined;
     const size = Number(file.additions ?? 0) + Number(file.deletions ?? 0);
     const body = folded ? startsFolded(file) ? `<div class="folded-note"><span>${file.status === "removed" ? "Deleted file" : mobile ?
         `Large diff · ${size} lines` : `Large diff — ${size.toLocaleString("en-US")} changed lines`}</span>${button("Show diff", "foldFile")}</div>` : ""
       : contents === undefined ? preview ?? unavailable ?? patchView(shown, data.threads ?? [], split, wrap, highlightsSyntax, hideWhitespace, {
-        target: draft, queued, mobile, allowsComments: !commit, inlineError: message, expandedThreads, rows, context, renderThread,
+        target: draft?.subjectType === "FILE" ? undefined : draft, queued, mobile, allowsComments: !commit, inlineError: message, expandedThreads, rows, context, renderThread,
       }) : `<pre class="patch full-file"><code>${highlightsSyntax ? highlightFile(contents, file.path) : escape(contents)}</code></pre>`;
     return `<section class="file-panel">${part === "all" ? header : ""}${part === "all" || part === "body" ? intro : ""}${body}</section>`;
   }
@@ -2712,10 +2783,11 @@ ${escape(text)}</pre>` : "";
       <div class="reviewer-list-group">${roster.map(person => {
         const status = reviewerStatuses[person.status];
         return `<div class="reviewer-list-row">${reviewerAvatar(person)}<div><span>${escape(person.name)}</span>
-          <small class="${status.tone}">${status.label}</small></div>
+          <small class="${status.tone}">${status.label}${person.asCodeOwner ? " · Code owner" : ""}</small></div>
           ${status.ask ? button("Ask again", "askReviewer", person.login) : ""}</div>`;
       }).join("") || '<p class="muted">Nobody has been asked yet.</p>'}</div>
       ${roster.length ? `<p class="reviewer-list-footer">${escape(reviewerSummary(roster, source().draft))}</p>` : ""}
+      ${conversationControl("reviewers")}
       <div class="reviewer-list-group">${reviewButton("Add reviewer", "openReviewerPicker", "personPlus")}</div></section>`;
   }
 
@@ -3126,6 +3198,14 @@ ${escape(text)}</pre>` : "";
       }
       case "outdated": outdatedSheetPath = path; break;
       case "outdatedDone": outdatedSheetPath = undefined; break;
+      case "conversationPage": await loadConversationPage(value); break;
+      case "threadComments": await loadConversationPage("threadComments", value); break;
+      case "fileComment":
+        if (commit || !value) return;
+        if (value !== path) switchFile(value);
+        scopeRequest++;
+        inlineTarget = {path, subjectType: "FILE", body: ""};
+        break;
       case "inlineForm": {
         if (!value) inlineTarget = undefined;
         else if (!commit && fileContents === undefined) {
@@ -3298,7 +3378,7 @@ ${escape(text)}</pre>` : "";
         field?.focus();
         if (field) field.setSelectionRange(field.value.length, field.value.length);
       }
-      if (!mobile && action === "inlineForm" && inlineTarget) {
+      if ((action === "fileComment" || !mobile && action === "inlineForm") && inlineTarget) {
         const current = [...element.querySelectorAll(".mac-inline-composer")].find(form =>
           (form.closest("[data-stream-file]")?.dataset.streamFile ?? path) === inlineTarget.path);
         current?.scrollIntoView({ block: "nearest", inline: "nearest" });
@@ -3602,14 +3682,15 @@ ${escape(text)}</pre>` : "";
         case "line": {
           const target = inlineTarget;
           if (!target || commit || target.path !== path || !fields.body?.trim()) return;
-          const {side, line, startLine} = target;
-          const item = {path, side, line, ...(startLine ? {startLine} : {}), body: fields.body.trim()};
+          const {side, line, startLine, subjectType} = target;
+          const anchor = subjectType === "FILE" ? {subjectType} : {side, line, ...(startLine ? {startLine} : {})};
+          const item = {path, ...anchor, body: fields.body.trim()};
           if (fields.mode === "queue") {
             queued.push({ ...item, revision: { head: source().updatedSha, base: source().baseRef } });
           }
           else await write("inlineComment", item, { reload: false });
           if (id !== selected || target !== inlineTarget) return;
-          if (mobile && fields.mode === "send") target.body = "";
+          if (mobile && fields.mode === "send" && subjectType !== "FILE") target.body = "";
           else inlineTarget = undefined;
           if (fields.mode === "send") await load();
           else render();
