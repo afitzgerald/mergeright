@@ -1,4 +1,5 @@
 query Checks($id: ID!) {
+  rateLimit { limit remaining resetAt cost }
   node(id: $id) {
     ... on PullRequest {
       state

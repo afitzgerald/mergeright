@@ -51,7 +51,7 @@ impl GitHub<'_> {
             .json(&json!({
                 "query": "query PullFields { __type(name: \"PullRequest\") { fields { name } } }"
             }));
-        let reply = json_request("github.pull_fields", request, true).await?;
+        let reply = json_request(&self.scope, "github.pull_fields", request, true).await?;
         // GHES through 3.23 documents only synchronous REST merge. Select the endpoint
         // before submitting: a 404 from a write can also mean the PR is inaccessible.
         let enterprise_version = reply.header("x-github-enterprise-version").and_then(|v| {
@@ -295,6 +295,7 @@ pub(crate) enum PreparedMerge<'a> {
     Submit {
         request: RequestBuilder,
         token: &'a str,
+        scope: String,
         api: MergeApi,
     },
 }
@@ -403,6 +404,7 @@ async fn prepare<'a>(
     Ok(PreparedMerge::Submit {
         request,
         token: github.token,
+        scope: github.scope,
         api,
     })
 }
@@ -427,15 +429,16 @@ fn outcome(body: &Value, token: &str) -> MergeOutcome {
 
 impl PreparedMerge<'_> {
     pub(crate) async fn submit(self) -> MergeOutcome {
-        let (request, token, api) = match self {
+        let (request, token, scope, api) = match self {
             Self::Complete(result) => return result,
             Self::Submit {
                 request,
                 token,
+                scope,
                 api,
-            } => (request, token, api),
+            } => (request, token, scope, api),
         };
-        let reply = match json_reply("github.merge_submit", request, 1).await {
+        let reply = match json_reply(&scope, "github.merge_submit", request, 1).await {
             Ok(reply) => reply,
             Err(error) if error.retry_at.is_some() => {
                 return MergeOutcome::Failed {
@@ -519,6 +522,7 @@ async fn poll(
             uuid,
         ])?;
         let reply = json_request(
+            &github.scope,
             "github.merge_poll",
             github
                 .request(Method::GET, url)?

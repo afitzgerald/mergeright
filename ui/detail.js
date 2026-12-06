@@ -1071,6 +1071,9 @@ export function createDetail({ element, engine, onClose, onUpdate, onSelect, onS
 
   function securityBanner() {
     const alerts = data?.securityAlerts ?? [];
+    if (data?.errors?.securityAlerts) {
+      return `<p class="muted" role="status">Dependabot alerts unavailable. ${escape(data.errors.securityAlerts)}</p>`;
+    }
     if (!alerts.length) return "";
     const severities = ["low", "moderate", "high", "critical"];
     const severity = severities[Math.max(...alerts.map(alert => severities.indexOf(alert.severity)))];
@@ -1675,7 +1678,7 @@ export function createDetail({ element, engine, onClose, onUpdate, onSelect, onS
     const body = data.body || pr.body;
     const bodyMarkup = markdown(body);
     const count = chronological.length;
-    const panelErrors = Object.values(data.errors ?? {});
+    const panelErrors = Object.entries(data.errors ?? {}).filter(([section]) => section !== "securityAlerts").map(([, error]) => error);
     if (data.linearError && !hasTicket()) panelErrors.push(data.linearError);
     const errors = panelErrors.map((item) => `<p class="muted">${escape(item.message ?? item)}</p>`).join("");
     if (mobile) {

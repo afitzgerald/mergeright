@@ -12,6 +12,27 @@ const MAX_LOG_BYTES: u64 = 256 * 1024;
 const LOG_NAME: &str = "provider-json.log";
 static LOG_DIRECTORY: OnceLock<PathBuf> = OnceLock::new();
 static LOG_WRITE: Mutex<()> = Mutex::new(());
+static LOG_TRAFFIC: OnceLock<bool> = OnceLock::new();
+
+pub(crate) fn github_traffic(
+    operation: &'static str,
+    attempt: u8,
+    status: u16,
+    elapsed: std::time::Duration,
+    cost: Option<u64>,
+    throttled: bool,
+) {
+    if !*LOG_TRAFFIC.get_or_init(|| std::env::var("MERGERIGHT_GITHUB_TRAFFIC").as_deref() == Ok("1")) {
+        return;
+    }
+    let cost = cost.map_or_else(|| "-".into(), |cost| cost.to_string());
+    write(format!(
+        "{} operation={operation} attempt={attempt} status={status} latency_ms={} cost={cost} cache_hit={} throttled={throttled}\n",
+        chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true),
+        elapsed.as_millis(),
+        status == 304,
+    ));
+}
 
 pub(crate) fn init(directory: PathBuf) {
     let _ = LOG_DIRECTORY.set(directory);
