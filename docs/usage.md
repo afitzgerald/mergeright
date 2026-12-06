@@ -159,6 +159,9 @@ on sample data and touches no account, and `--snapshot`, which draws the window 
   interval is 90 seconds while active and 600 seconds after 5 minutes without activity. Both
   are settings (30 s to 1 h, and 60 s to 24 h). Failures back off, and a low rate-limit budget
   slows the poll further.
+  For local troubleshooting, start a desktop build with `MERGERIGHT_GITHUB_TRAFFIC=1`.
+  The rotating `provider-json.log` records request attempts, latency, reported GraphQL cost,
+  conditional cache hits and throttles without URLs or credentials.
 - **iPhone refresh is system-scheduled** and can be tens of minutes apart. Pull down to
   refresh.
 - **Inbox search limits.** Each search starts with up to 50 results per account. The review-requested

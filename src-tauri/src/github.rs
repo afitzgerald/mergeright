@@ -19,7 +19,7 @@ use serde_json::{json, Value};
 use url::Url;
 
 use crate::{
-    model::{Account, InboxOmissions, Label, Mergeability, PullRequest},
+    model::{now, Account, InboxOmissions, Label, Mergeability, PullRequest},
     provider_diagnostics,
     ttl_cache::{self, TtlCache},
 };
@@ -31,6 +31,7 @@ macro_rules! query {
 }
 
 mod merge;
+mod traffic;
 pub(crate) use merge::{merge_preview, poll_merge, prepare_merge};
 
 static HTTP: LazyLock<Result<Client, String>> = LazyLock::new(|| {
@@ -38,6 +39,7 @@ static HTTP: LazyLock<Result<Client, String>> = LazyLock::new(|| {
         .user_agent("MergeRight")
         .connect_timeout(Duration::from_secs(12))
         .timeout(Duration::from_secs(35))
+        .retry(reqwest::retry::never())
         .redirect(reqwest::redirect::Policy::none());
     #[cfg(target_os = "android")]
     let builder = builder.tls_certs_only(android_roots()?);
@@ -235,32 +237,29 @@ impl JsonReply {
             .then_some(Duration::from_secs(1))
     }
 
-    fn throttled(&self, epoch: i64) -> Option<ProviderFailure> {
-        let graphql_error = self.status == StatusCode::OK && self.errors().next().is_some();
-        if !graphql_error
-            && !matches!(
-                self.status,
-                StatusCode::FORBIDDEN | StatusCode::TOO_MANY_REQUESTS
-            )
-        {
-            return None;
-        }
+    fn is_secondary(&self) -> bool {
         let secondary_message = |message: &Value| {
             text(message)
                 .to_ascii_lowercase()
                 .contains("secondary rate limit")
         };
-        let secondary_message_found = self
-            .errors()
-            .any(|error| secondary_message(&error["message"]))
+        self.retry_after().is_some()
+            || self.errors().any(|error| secondary_message(&error["message"]))
             || self
                 .body
                 .as_ref()
-                .is_ok_and(|body| secondary_message(&body["message"]));
+                .is_ok_and(|body| secondary_message(&body["message"]))
+    }
+
+    fn throttled(&self, epoch: i64) -> Option<ProviderFailure> {
+        let graphql_error = self.status == StatusCode::OK && self.errors().next().is_some();
+        if !graphql_error && !matches!(self.status, StatusCode::FORBIDDEN | StatusCode::TOO_MANY_REQUESTS) {
+            return None;
+        }
         let retry_after = self.retry_after();
         let remaining = self.header("x-ratelimit-remaining");
         let rate_limited = self.errors().any(|error| error["type"] == "RATE_LIMITED");
-        let secondary = secondary_message_found || retry_after.is_some();
+        let secondary = self.is_secondary();
         let primary = remaining == Some("0") || remaining.is_none() && rate_limited && !secondary;
         if !(primary || secondary || rate_limited || self.status == StatusCode::TOO_MANY_REQUESTS) {
             return None;
@@ -335,17 +334,42 @@ impl JsonReply {
     }
 }
 
+async fn send_scoped(
+    scope: &str,
+    operation: &'static str,
+    request: RequestBuilder,
+    attempt: u8,
+    background: bool,
+) -> Result<(Response, traffic::RequestSlot, std::time::Instant), ProviderFailure> {
+    let (client, request) = request.build_split();
+    let request = request.map_err(|_| "Could not build the GitHub request".to_owned())?;
+    let slot = traffic::reserve(scope, traffic::Resource::for_url(request.url()), background).await?;
+    let started = std::time::Instant::now();
+    let response = match client.execute(request).await {
+        Ok(response) => response,
+        Err(error) => {
+            provider_diagnostics::github_traffic(operation, attempt, 0, started.elapsed(), None, false);
+            return Err(ProviderFailure {
+                message: "Could not connect to GitHub".into(),
+                offline: error.is_connect(),
+                retry_at: None,
+                rate_limit: None,
+            });
+        }
+    };
+    Ok((response, slot, started))
+}
+
 async fn json_reply(
+    scope: &str,
     operation: &'static str,
     request: RequestBuilder,
     attempt: u8,
 ) -> Result<JsonReply, ProviderFailure> {
-    let response = request.send().await.map_err(|error| ProviderFailure {
-        message: "Could not connect to GitHub".into(),
-        offline: error.is_connect(),
-        retry_at: None,
-        rate_limit: None,
-    })?;
+    let background = operation.starts_with("github.inbox.")
+        && !matches!(operation, "github.inbox.requested" | "github.inbox.authored" | "github.inbox.involved")
+        || matches!(operation, "github.branch_rules" | "github.review_resolution" | "github.dependabot_alerts");
+    let (response, slot, started) = send_scoped(scope, operation, request, attempt, background).await?;
     let status = response.status();
     let headers = response.headers().clone();
     let url = response.url().clone();
@@ -361,24 +385,31 @@ async fn json_reply(
         body,
     };
     // The scheduler uses whole seconds. Round up so a relative delay cannot end early.
-    let received = chrono::Utc::now();
-    let epoch = received.timestamp() + i64::from(received.timestamp_subsec_nanos() != 0);
-    if let Some(error) = reply.throttled(epoch) {
+    let throttle = reply.throttled(rounded_epoch());
+    let cost = slot.record(&reply, throttle.as_ref());
+    provider_diagnostics::github_traffic(operation, attempt, status.as_u16(), started.elapsed(), cost, throttle.is_some());
+    if let Some(error) = throttle {
         return Err(error);
     }
     Ok(reply)
 }
 
+fn rounded_epoch() -> i64 {
+    let received = chrono::Utc::now();
+    received.timestamp() + i64::from(received.timestamp_subsec_nanos() != 0)
+}
+
 async fn json_request(
+    scope: &str,
     operation: &'static str,
     request: RequestBuilder,
     read: bool,
 ) -> Result<JsonReply, ProviderFailure> {
     let retry = read.then(|| request.try_clone()).flatten();
-    let reply = json_reply(operation, request, 1).await?;
+    let reply = json_reply(scope, operation, request, 1).await?;
     if let Some((retry, delay)) = retry.zip(reply.read_retry_delay()) {
         tokio::time::sleep(delay).await;
-        return json_reply(operation, retry, 2).await;
+        return json_reply(scope, operation, retry, 2).await;
     }
     Ok(reply)
 }
@@ -503,10 +534,13 @@ impl<'a> GitHub<'a> {
         {
             return Err("GitHub returned an API link on another host".into());
         }
-        Ok(client()?
+        let versioned = url != self.graphql
+            && !url.path_segments().is_some_and(|mut segments| segments.any(|part| part == "merge-async"));
+        let request = client()?
             .request(method, url)
             .header(header::AUTHORIZATION, self.authorization.clone())
-            .header(header::ACCEPT, accept))
+            .header(header::ACCEPT, accept);
+        Ok(if versioned { request.header("X-GitHub-Api-Version", "2022-11-28") } else { request })
     }
 
     async fn graphql(&self, query: &str, variables: Value) -> Result<Value, String> {
@@ -537,7 +571,7 @@ impl<'a> GitHub<'a> {
         let request = self
             .request(Method::POST, self.graphql.clone())?
             .json(&json!({"query": query, "variables": variables}));
-        json_request(operation, request, retry).await
+        json_request(&self.scope, operation, request, retry).await
     }
 
     async fn rest(
@@ -551,7 +585,7 @@ impl<'a> GitHub<'a> {
         if let Some(payload) = payload {
             request = request.json(&payload);
         }
-        json_request("github.rest", request, read)
+        json_request(&self.scope, "github.rest", request, read)
             .await
             .and_then(|reply| reply.checked(self.token))
             .map_err(|error| error.message)
@@ -573,7 +607,7 @@ impl<'a> GitHub<'a> {
         if let Some(etag) = cached.as_ref().and_then(|page| HeaderValue::from_str(&page.etag).ok()) {
             request = request.header(header::IF_NONE_MATCH, etag);
         }
-        let reply = json_request(operation, request, true).await?;
+        let reply = json_request(&self.scope, operation, request, true).await?;
         if reply.status == StatusCode::NOT_MODIFIED {
             if let Some(page) = cached {
                 let mut headers = HeaderMap::new();
@@ -625,7 +659,7 @@ impl<'a> GitHub<'a> {
             let reply = if paging == Paging::Cached {
                 self.conditional_get(operation, url.clone()).await?
             } else {
-                json_request(operation, self.request(Method::GET, url.clone())?, true).await?
+                json_request(&self.scope, operation, self.request(Method::GET, url.clone())?, true).await?
             };
             let next_url = reply.header("link").and_then(|link| next_page(link, &url));
             let mut page = reply.checked(self.token)?;
@@ -913,7 +947,7 @@ fn check_account_reply(reply: JsonReply, token: &str) -> Result<Value, String> {
 pub async fn account(host: &str, token: &str) -> Result<Profile, String> {
     let github = GitHub::new(host, token)?;
     let request = github.request(Method::GET, github.endpoint(&["user"])?)?;
-    let reply = json_request("github.account", request, true)
+    let reply = json_request(&github.scope, "github.account", request, true)
         .await
         .map_err(|error| error.message)?;
     let result = check_account_reply(reply, token)?;
@@ -1193,6 +1227,7 @@ pub(crate) fn purge_forgotten() {
 static FORGOTTEN: LazyLock<Mutex<HashSet<String>>> = LazyLock::new(|| Mutex::new(HashSet::new()));
 
 fn retain_scopes(keep: impl Fn(&str) -> bool) {
+    traffic::retain_scopes(&keep);
     RULES.retain(|key| keep(&key.0));
     BYPASS.retain(|key| keep(&key.0));
     TEAMS.retain(|key| keep(key));
@@ -1250,7 +1285,7 @@ fn security_alert(alert: &Value, pr: &PullRequest) -> Option<Value> {
 impl GitHub<'_> {
     /// The repository's open Dependabot alerts, unfiltered. Every Dependabot PR in a repository
     /// reads the same list, so it is kept for a few minutes per token and repository.
-    async fn security_alerts(&self, owner: &str, repo: &str) -> Result<Vec<Value>, String> {
+    async fn security_alerts(&self, owner: &str, repo: &str) -> Result<Vec<Value>, ProviderFailure> {
         let key = (self.scope.clone(), owner.to_ascii_lowercase(), repo.to_ascii_lowercase());
         if let Some(alerts) = ALERTS.fresh(&key) {
             return Ok(alerts);
@@ -1260,7 +1295,8 @@ impl GitHub<'_> {
         let mut after = None;
         for _ in 0..10 {
             let response = self
-                .graphql(
+                .graphql_request(
+                    "github.dependabot_alerts",
                     query!("dependabotAlerts"),
                     json!({
                         "owner": owner, "name": repo, "after": after
@@ -1269,19 +1305,17 @@ impl GitHub<'_> {
                 .await?;
             let list = &response["repository"]["vulnerabilityAlerts"];
             alerts.extend(nodes(list).iter().cloned());
-            if !flag(&list["pageInfo"]["hasNextPage"]) {
-                break;
+            if list["pageInfo"]["hasNextPage"] == false {
+                ALERTS.put(key, alerts.clone(), Duration::from_secs(300));
+                return Ok(alerts);
             }
-            let Some(cursor) = list["pageInfo"]["endCursor"].as_str() else {
-                break;
-            };
+            let cursor = required(&list["pageInfo"], "endCursor")?;
             if !seen.insert(cursor.to_owned()) {
-                break;
+                return Err("GitHub repeated a Dependabot alerts page.".to_owned().into());
             }
             after = Some(cursor.to_owned());
         }
-        ALERTS.put(key, alerts.clone(), Duration::from_secs(300));
-        Ok(alerts)
+        Err("GitHub returned too many Dependabot alerts to verify this pull request.".to_owned().into())
     }
 
     async fn inbox_page(
@@ -1557,7 +1591,12 @@ pub(crate) async fn fetch_inbox(
         .flat_map(|org| nodes(&org["teams"]))
         .filter_map(|team| {
             let id = team["databaseId"].as_u64()?;
-            let members = nodes(&team["members"])
+            let connection = &team["members"];
+            let listed = nodes(connection);
+            if has_more_nodes(connection, listed.len()) || listed.iter().any(|member| !member["login"].is_string()) {
+                return None;
+            }
+            let members = listed
                 .iter()
                 .filter_map(|member| member["login"].as_str())
                 .map(str::to_ascii_lowercase)
@@ -1631,7 +1670,14 @@ pub(crate) async fn fetch_inbox(
         omissions: InboxOmissions {
             review: omitted(&requested),
             authored: omitted(&[authored]),
-            team_search_limited: flag(&team_slice["search"]["pageInfo"]["hasNextPage"]),
+            team_search_limited: flag(&team_slice["search"]["pageInfo"]["hasNextPage"])
+                || has_more_nodes(&teams["viewer"]["organizations"], orgs.len())
+                || orgs.iter().any(|org| {
+                    has_more_nodes(&org["teams"], nodes(&org["teams"]).len())
+                        || nodes(&org["teams"]).iter().any(|team| {
+                            has_more_nodes(&team["members"], nodes(&team["members"]).len())
+                        })
+                }),
         },
         rate_limit: budget,
         page_failure,
@@ -2221,6 +2267,30 @@ fn file(node: &Value) -> Value {
 }
 
 impl GitHub<'_> {
+    async fn raw_read(
+        &self,
+        operation: &'static str,
+        request: RequestBuilder,
+        background: bool,
+    ) -> Result<(Response, traffic::RequestSlot), String> {
+        let (response, slot, started) = send_scoped(&self.scope, operation, request, 1, background)
+            .await.map_err(|error| error.message)?;
+        let status = response.status();
+        let headers = response.headers().clone();
+        let response = if matches!(status, StatusCode::FORBIDDEN | StatusCode::TOO_MANY_REQUESTS) {
+            let reply = JsonReply { status, headers, body: response_json(response, operation, 1).await };
+            let throttle = reply.throttled(rounded_epoch());
+            slot.record(&reply, throttle.as_ref());
+            provider_diagnostics::github_traffic(operation, 1, status.as_u16(), started.elapsed(), None, throttle.is_some());
+            return Err(throttle.map(|error| error.message).unwrap_or_else(|| format!("GitHub returned HTTP {status}")));
+        } else {
+            response
+        };
+        slot.record(&JsonReply { status, headers, body: Ok(Value::Null) }, None);
+        provider_diagnostics::github_traffic(operation, 1, status.as_u16(), started.elapsed(), None, false);
+        Ok((response, slot))
+    }
+
     async fn file_bytes(
         &self,
         owner: &str,
@@ -2235,11 +2305,8 @@ impl GitHub<'_> {
         segments.extend(path.split('/'));
         let mut url = self.endpoint(&segments)?;
         url.query_pairs_mut().append_pair("ref", reference);
-        let mut response = self
-            .request_with_accept(Method::GET, url, "application/vnd.github.raw+json")?
-            .send()
-            .await
-            .map_err(|_| "Could not load the GitHub file contents")?;
+        let request = self.request_with_accept(Method::GET, url, "application/vnd.github.raw+json")?;
+        let (mut response, _slot) = self.raw_read("github.file_contents", request, false).await?;
         if !response.status().is_success() {
             return Err("GitHub did not return the file".into());
         }
@@ -2524,7 +2591,7 @@ pub async fn detail(account: &Account, token: &str, pr: &PullRequest) -> Result<
     let dependabot = pr.author.eq_ignore_ascii_case("dependabot[bot]")
         || pr.author.eq_ignore_ascii_case("dependabot");
     let conversation = async {
-        let result = github.graphql(query!("detail"), vars).await?;
+        let result = github.graphql_request("github.detail", query!("detail"), vars).await.map_err(|error| error.message)?;
         let detail = &result["repository"]["pullRequest"];
         if !detail.is_object() {
             return Err("The pull request is no longer available on GitHub".to_owned());
@@ -2537,13 +2604,12 @@ pub async fn detail(account: &Account, token: &str, pr: &PullRequest) -> Result<
     };
     // Alerts load alongside the conversation, and a failed conversation cancels them.
     let alerts = async {
-        Ok(if dependabot { github.security_alerts(owner, repo).await.unwrap_or_default() } else { Vec::new() })
+        if dependabot { github.security_alerts(owner, repo).await } else { Ok(Vec::new()) }
     };
-    let (both, checks) = tokio::join!(
-        async { tokio::try_join!(conversation, alerts) },
-        github.graphql(query!("checks"), json!({ "id": pr.node_id })),
-    );
-    let (result, alerts) = both?;
+    let (result, (alerts, checks)) = tokio::try_join!(
+        conversation,
+        async { Ok(tokio::join!(alerts, github.graphql(query!("checks"), json!({ "id": pr.node_id })))) },
+    )?;
     let repository = &result["repository"];
     let detail = &repository["pullRequest"];
     if detail["state"] == "MERGED" {
@@ -2599,10 +2665,13 @@ pub async fn detail(account: &Account, token: &str, pr: &PullRequest) -> Result<
         .map(actor)
         .collect::<Vec<_>>();
     let merge_methods = merge_methods(repository);
-    let alerts = alerts
-        .iter()
-        .filter_map(|alert| security_alert(alert, pr))
-        .collect::<Vec<_>>();
+    let alerts = match alerts {
+        Ok(alerts) => alerts.iter().filter_map(|alert| security_alert(alert, pr)).collect::<Vec<_>>(),
+        Err(error) => {
+            errors.insert("securityAlerts".into(), json!(error.message));
+            Vec::new()
+        }
+    };
     Ok(
         json!({ "body": detail["bodyText"], "author": detail["author"]["login"], "authorAvatar": detail["author"]["avatarUrl"],
         "state": text(&detail["state"]).to_ascii_lowercase(), "draft": detail["isDraft"], "canUpdate": detail["viewerCanUpdate"],
@@ -3349,14 +3418,11 @@ async fn check_log(
 ) -> Result<Value, String> {
     let job = positive_id(payload, "jobId").ok();
     let log = if let Some(job) = job {
-        let mut response = github
-            .request(
+        let request = github.request(
                 Method::GET,
                 github.endpoint(&["repos", owner, repo, "actions", "jobs", &job, "logs"])?,
-            )?
-            .send()
-            .await
-            .map_err(|_| "Could not load the GitHub Actions log")?;
+            )?;
+        let (mut response, _slot) = github.raw_read("github.actions_log", request, true).await?;
         if response.status().is_redirection() {
             let redirect = response
                 .headers()
@@ -4022,7 +4088,7 @@ mod tests {
     #[tokio::test]
     #[ignore = "binds a local HTTP fixture server"]
     async fn provider_http_replay() {
-        let (github, server) = replay({
+        let (mut github, server) = replay({
             let ok = |data: Value| (200, "", json!({"data":data}).to_string());
             let rejected =
                 || {
@@ -4177,6 +4243,10 @@ mod tests {
             .unwrap_err();
         assert!(failure.retry_at.unwrap() >= epoch + 5);
         assert_eq!(failure.rate_limit.unwrap().remaining, 0);
+        assert!(github.graphql_request("github.graphql", "query BlockedLocally { ok }", json!({}))
+            .await.unwrap_err().retry_at.is_some());
+        // The rest of this replay tests unrelated replies using a different account.
+        github.scope.push_str("-other-account");
         assert_eq!(
             github
                 .graphql("query Partial { ok }", json!({}))

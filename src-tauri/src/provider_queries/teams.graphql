@@ -1,10 +1,12 @@
 query Teams($login: String!) {
   viewer {
     organizations(first: 20) {
+      pageInfo { hasNextPage }
       nodes {
         login
         teams(first: 50, userLogins: [$login]) {
-          nodes { databaseId slug members(first: 100) { nodes { login } } }
+          pageInfo { hasNextPage }
+          nodes { databaseId slug members(first: 100) { totalCount pageInfo { hasNextPage } nodes { login } } }
         }
       }
     }
