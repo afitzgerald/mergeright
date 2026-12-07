@@ -1,37 +1,47 @@
-# Vue conversion: current state
+# Vue conversion and glass-controls: current state
 
 ## Where the work is
 
-| Repo | Location | State |
+| Repo | Branch / tag | State |
 |---|---|---|
-| glass-controls | `afitzgerald/glass-controls` (private), local clone `.build/glass-controls` | `v0.1.0`. Shared row menus, inline menus, confirmations, Refresh button and `tokens.css`; contracts in CI |
-| MergeRight | branch `research-liquid-glass-ui` | `web/` builds `ui/vendor/row-menu/` (committed) from glass-controls and `ui/screens/*.vue` |
-| Moomux | branch `glass-controls` at `3867ccb`, based on `c0fb2e1` (behind main) | `npm run build` runs Vite (`vite.config.js`, gitignored `ui/vendor/row-menu/`) then esbuild |
+| glass-controls | `afitzgerald/glass-controls` (private), tag `v0.3.0` | Shared Vue controls (row menus, inline menus, confirmations, Refresh button) and `tokens.css`. 56 contracts (Chromium + WebKit) and `catalog.html` |
+| MergeRight | `research-liquid-glass-ui` | Vue owns every region, including the detail pane. 3 behind and 37 ahead of `main` |
+| Moomux | `glass-controls` | Vue owns every region. 296 behind and 26 ahead of `main` |
+| Hunkwork | `afitzgerald/hunkwork`, release `v0.2.0` | Diff stream items may supply `mount(node)` (optionally returning a cleanup) instead of `render()`. Both apps use 0.2.0 |
 
-Both apps link the package with a `file:` dependency (MergeRight `file:../.build/glass-controls`, Moomux `file:../glass-controls`, so clone it beside the Moomux checkout). When glass-controls goes public, switch both to `github:afitzgerald/glass-controls#vX.Y.Z` and add a MergeRight CI step that rebuilds `web/` and runs `git diff --exit-code ui/vendor/row-menu`.
+Both apps depend on `glass-controls@github:afitzgerald/glass-controls#vX.Y.Z`. That installs with a local git login only. **Make the repo public before either app ships with it**, then let CI install it.
 
 ## Approach
 
-- Vue SFCs on Reka UI directly; plain `<button>` where native suffices. No Nuxt UI, no Tailwind: plain CSS with shared tokens.
-- `tokens.css`: popover and control-group roles; solid fallback under reduced transparency, more contrast, forced colors or `:root[data-chrome="solid"]`. Work surfaces (diffs, terminal, forms) never read it.
-- Convert top-down: Vue owns the app root and mounts remaining legacy views through one wrapper, instead of adding one adapter per screen.
+- Vue 3 SFCs on Reka UI directly; plain `<button>`/`<dialog>`/popover where native suffices. No Nuxt UI, no Tailwind: plain CSS with shared tokens.
+- Vue owns the page root: `App.vue` holds the markup, `main.js` mounts it, then imports `app.js` for the remaining imperative code. Regions read a `shallowReactive` store (`ui/store.js`) and call back through it.
+- MergeRight's detail pane keeps its own state (`detail-state.js`, `detail-store.js`, `shared.*`). Diff items with notes mount Vue through Hunkwork's `mount()` (`ui/diff-mount.js`); plain patch rows stay strings for speed. Moomux renders whole patches with `renderPatch` and teleports `DiffContext` into them.
+- `tokens.css` roles: popover, control-group, sheet. State tokens: `--chrome-focus-width`, `--chrome-focus-offset`, `--chrome-disabled-opacity`. Motion tokens: `--chrome-duration-fast`, `--chrome-duration`, `--chrome-spin-duration`, `--chrome-ease`, `--chrome-ease-spring`, zeroed under reduced motion or `data-motion="reduce"`.
+- Solid fallback under reduced transparency, more contrast, forced colors or `:root[data-chrome="solid"]`. `chromePreference(key)` and the classic `chrome-boot.js` set the attribute before first paint. Work surfaces (diffs, terminal, forms content) never read chrome tokens.
+- No raw `backdrop-filter` values remain in either app; all read role tokens.
 - Shared behavior is tested once in glass-controls; each app tests its own commands and native integration.
 
-## Results at the checkpoint
+## Results
 
 | Check | Result |
 |---|---|
-| glass-controls contracts | 30/30 (15 scenarios × Chromium/WebKit) |
-| MergeRight `node --test 'tests/*.test.mjs'` / `npm --prefix web test` | 213/213 / 26/26 |
-| Moomux `npm run test:ui` | 362/362 |
+| glass-controls contracts | 56/56 |
+| MergeRight `node --test 'tests/*.test.mjs'` / `npm --prefix web test` / desktop smoke | 222/222 / 64/64 / 6/6 |
+| Moomux `npm run test:ui` | 366/366 (runs reduced motion; `tests/ui-motion.test.mjs` covers the animated path) |
 | Vendor JS after dropping Nuxt UI | MergeRight 143,393 → 78,143 gzip; Moomux 135,537 → 70,238 gzip |
+
+## What still builds DOM by hand, and why
+
+- MergeRight: static Hunkwork rows and file headings (hot path), body-level hosts that glass-controls mounts into, inbox search and mention suggestion lists, the attachment viewer, the sandboxed mermaid frame.
+- Moomux: the Ghostty/xterm surface and canvases, the iPhone swipe tray (measured mid-gesture, before Vue would render), "Unchanged lines" hosts inside `renderPatch` markup, markdown builders for untrusted content, SFC mount roots.
 
 ## Open items
 
-- Nothing sets `data-chrome="solid"` yet; WebViews that do not expose `prefers-reduced-transparency` need a setting or bridge.
-- Moomux CSS still on raw blur values: `mac-create.css`, `iphone-sheets.css`, `iphone-editing.css`, `iphone-terminal-type.css`, `iphone-reader-parity.css`, `snippet-reorder.css`.
-- Android keyboard/Back behavior from the earlier waves is native host work, unrelated to Vue.
-- The Moomux branch must be brought up to Moomux `main` before a PR.
+- Make glass-controls public, then switch both apps' CI to install it.
+- glass-controls v0.4 (in progress): roles both apps duplicate (scroll edge, pressed fill, radii, separators, chrome type scale).
+- Native glass pilots: Tauri `windowEffects` on macOS and a native iPhone tab bar.
+- Bring Moomux `glass-controls` up to Moomux `main` before a PR (296 commits behind).
+- Android keyboard/Back behavior is native host work, unrelated to Vue.
 
 ## Quick start
 
@@ -39,6 +49,9 @@ Both apps link the package with a `file:` dependency (MergeRight `file:../.build
 gh repo clone afitzgerald/glass-controls .build/glass-controls
 npm --prefix .build/glass-controls ci && npm --prefix .build/glass-controls test
 npm --prefix web ci && npm --prefix web run build
-(cd web && npx playwright install chromium webkit && npm test)
+(cd web && npx playwright install chromium webkit && CONTRACT_PORT=4250 npm test)
 node --test 'tests/*.test.mjs'
+cargo tauri build --debug --no-bundle --features desktop-webdriver \
+  --config '{"identifier":"com.fitzgeraldweb.mergeright.smoke"}' -- --locked
+python3 tests/desktop-smoke.py src-tauri/target/debug/mergeright
 ```
