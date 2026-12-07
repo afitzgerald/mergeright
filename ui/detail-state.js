@@ -29,6 +29,18 @@ export function createDetailState() {
     paints: 0,
     // Date.now() of the last duration tick; running checks show time elapsed since start.
     clock: 0,
+    // Merge: the confirmation sheet's request, the engine's merge-later options, the merge queue
+    // position, whether a command is running, and the logins the viewer signs in as.
+    mergeVisible: false,
+    mergeLater: undefined,
+    queueDetail: undefined,
+    busy: false,
+    viewerLogins: [],
+    // Published by detail.js at each paint for the action bar and merge sheet: the status line,
+    // the queued line-comment count and the preferred merge method.
+    message: "",
+    queuedCount: 0,
+    defaultMergeMethod: undefined,
     // Empty state copy shown while nothing is selected: { noAccount }.
     empty: { noAccount: false },
   };

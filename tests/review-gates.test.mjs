@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { createDetail } from "../ui/detail.js";
+import { actionBarView } from "../ui/detail-model-merge.js";
 import { createInboxActions } from "../ui/inbox-actions.js";
 
 // Detail pane on one platform. `detail` is what the engine's "detail" call returns.
@@ -24,6 +25,12 @@ async function open(platform, detail) {
   await view.open(detail.pr.id);
   return {
     html: () => element.innerHTML, writes, view,
+    // What the Vue action bar draws: the buttons in its row and its More menu.
+    actions: () => {
+      const bar = actionBarView(view.state);
+      const row = bar.mobile ? [bar.main, bar.secondaryApprove] : [bar.approve, bar.main];
+      return [...row, ...bar.menu].filter(item => item?.title).map(item => item.title);
+    },
     click: async (name, value) => {
       handlers.get("click")({ target: { closest: () => ({ dataset: { detail: name, value } }) } });
       await new Promise(resolve => setImmediate(resolve));
@@ -36,22 +43,22 @@ const merge = { reasons: [], final: false, needsApproval: false };
 const base = { id: "p", author: "other", title: "T", state: "open", updatedSha: "h", baseRef: "main", mergeStatus: merge };
 const screen = (platform, pr, extra = {}) =>
   open(platform, { pr: { ...base, ...pr }, preferences: { firstDetailTab: "conversation" }, ...extra });
-const approveButton = /aria-label="Approve"/;
+const approves = screen => screen.actions().includes("Approve");
 
 test("iPhone approve follows viewerCanReview, not mine", async () => {
   const hidden = await screen("mobile", { mine: false, viewerCanReview: false });
-  assert.doesNotMatch(hidden.html(), /Approve with comment/);
+  assert.ok(!hidden.actions().includes("Approve with comment…"));
   const shown = await screen("mobile", { mine: true, viewerCanReview: true });
-  assert.match(shown.html(), /Approve with comment/);
+  assert.ok(shown.actions().includes("Approve with comment…"));
 });
 
 test("Mac offers Approve on someone else's draft and hides it on your own PR", async () => {
   const draft = await screen("desktop", { draft: true, viewerDidAuthor: false });
-  assert.match(draft.html(), approveButton);
+  assert.ok(approves(draft));
   const own = await screen("desktop", { viewerDidAuthor: true, mine: true });
-  assert.doesNotMatch(own.html(), approveButton);
+  assert.ok(!approves(own));
   const phone = await screen("mobile", { draft: true, viewerDidAuthor: false, viewerCanReview: false });
-  assert.doesNotMatch(phone.html(), /Approve with comment/);
+  assert.ok(!phone.actions().includes("Approve with comment…"));
 });
 
 test("Mac review composer shows Approve on a draft, disabled when the PR is not open", async () => {
@@ -99,11 +106,11 @@ test("the Merge verdict row and icon come from the engine's mergeStatus", async 
 
 test("Set draft needs an open PR and the viewer to be the author or able to update", async () => {
   const other = await screen("desktop", { mine: true, viewerDidAuthor: false }, { canUpdate: false });
-  assert.doesNotMatch(other.html(), /aria-label="Convert to draft/);
+  assert.ok(!other.actions().some(title => title.startsWith("Convert to draft")));
   const author = await screen("desktop", { mine: true, viewerDidAuthor: true });
-  assert.match(author.html(), /aria-label="Convert to draft"/);
+  assert.ok(author.actions().includes("Convert to draft"));
   const maintainer = await screen("desktop", { viewerDidAuthor: false }, { canUpdate: true });
-  assert.match(maintainer.html(), /aria-label="Convert to draft/);
+  assert.ok(maintainer.actions().some(title => title.startsWith("Convert to draft")));
 });
 
 test("inbox swipe-approve gate is the engine's viewerCanReview", () => {

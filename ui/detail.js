@@ -5,6 +5,7 @@ import { icon } from "./icons.js";
 import { createDetailLabelPicker, prLabelChip } from "./pr-labels.js";
 import { createDetailState } from "./detail-state.js";
 import * as model from "./detail-model.js";
+import * as mergeModel from "./detail-model-merge.js";
 import { activityDate, avatar, checkState, diffStats, failingCheck, failureTitles, outstandingChangeRequests, runningCheck } from "./detail-model.js";
 import { confirmWithControls, loadControls } from "./controls.js";
 import {
@@ -243,10 +244,6 @@ export function createDetail({ element, host = element, state: shared = createDe
   let lastCommentAnchor;
   let bookmarkFilter = false;
   let message = "";
-  let busy = false;
-  let mergeVisible = false;
-  let mergeLater;
-  let queueDetail;
   let mergeInfoRequest = 0;
   const { diagnostics, expandedCheckDetails, toggledFailures } = shared;
   const annotationRows = new WeakMap();
@@ -311,9 +308,8 @@ export function createDetail({ element, host = element, state: shared = createDe
   let detailMenu;
   let suppressedFileSwipe;
   const copiedTimers = new WeakMap();
-  let viewerLogins = [];
   const mentions = createMentionSuggestions({
-    context: () => ({id: shared.selected, viewers: viewerLogins, people: [
+    context: () => ({id: shared.selected, viewers: shared.viewerLogins, people: [
       {login: source().author, name: source().authorDisplayName},
       ...shared.data?.assignees ?? [],
       ...[...shared.data?.reviews ?? [], ...shared.data?.comments ?? [], ...(shared.data?.threads ?? []).flatMap(thread => thread.comments ?? [])]
@@ -406,6 +402,10 @@ export function createDetail({ element, host = element, state: shared = createDe
   // leaves; each repaint replaces the placeholders, so mount the new ones and unmount the old.
   const islandHosts = new Set();
   function syncIslands() {
+    // What the action bar and merge sheet read that detail.js keeps in its closure.
+    shared.message = message;
+    shared.queuedCount = queued.length;
+    shared.defaultMergeMethod = settings.defaultMergeMethod;
     if (!mountIslands) return;
     for (const old of islandHosts) {
       if (old.isConnected) continue;
@@ -474,7 +474,7 @@ export function createDetail({ element, host = element, state: shared = createDe
           shared.summary = row;
           syncInboxConflict();
         }
-        if ((changedTicket || changedBucket) && shared.data && !busy && !shared.loading &&
+        if ((changedTicket || changedBucket) && shared.data && !shared.busy && !shared.loading &&
             !element.querySelector("form :focus, dialog[open]")) {
           shared.summary = row;
           await load();
@@ -525,8 +525,8 @@ export function createDetail({ element, host = element, state: shared = createDe
     if (id && !drafts.has(id)) drafts.set(id, { lines: [], summary: "", comment: "", replies: new Map() });
     queued = drafts.get(id)?.lines ?? [];
     inlineTarget = undefined;
-    mergeVisible = false;
-    mergeLater = queueDetail = undefined;
+    shared.mergeVisible = false;
+    shared.mergeLater = shared.queueDetail = undefined;
     mergeInfoRequest++;
     diagnostics.clear();
     expandedCheckDetails.clear();
@@ -637,7 +637,7 @@ export function createDetail({ element, host = element, state: shared = createDe
 
   function renderStatusUpdate() {
     // Replacing a focused WebKit form would interrupt its keyboard and text selection.
-    if (element.querySelector(contextInteraction) && !(mergeVisible && mergeConfirmationBlock(source()))) {
+    if (element.querySelector(contextInteraction) && !(shared.mergeVisible && mergeConfirmationBlock(source()))) {
       contextRenderPending = true;
       if (!mobile && shared.data && shared.tab === "files") {
         selectCheckIndicators();
@@ -699,7 +699,7 @@ export function createDetail({ element, host = element, state: shared = createDe
       const moved = next?.pr?.updatedSha && shared.summary?.updatedSha && (next.pr.updatedSha !== shared.summary.updatedSha || next.pr.baseRef !== shared.summary.baseRef);
       if (moved) shared.summary = {...shared.summary, updatedSha: next.pr.updatedSha, baseRef: next.pr.baseRef};
       if (moved) {
-        queueDetail = mergeLater = undefined;
+        shared.queueDetail = shared.mergeLater = undefined;
         diagnostics.clear();
         expandedCheckDetails.clear();
       }
@@ -758,35 +758,22 @@ export function createDetail({ element, host = element, state: shared = createDe
     const generation = ++mergeInfoRequest;
     const current = () => generation === mergeInfoRequest && shared.selected === context.id &&
       source().updatedSha === context.head && source().baseRef === context.base;
-    const queue = (pr.inMergeQueue || queueDetail?.inQueue)
+    const queue = (pr.inMergeQueue || shared.queueDetail?.inQueue)
       ? engine("queueDetail", context).then(result => {
           if (current() && result) {
-            queueDetail = result;
+            shared.queueDetail = result;
             renderStatusUpdate();
           }
         }).catch(() => {}) : Promise.resolve();
     if (queueOnly || pr.inMergeQueue || pr.draft ||
-        !(shared.data.canUpdate || pr.canUpdate || pr.mine || mergeLater)) return queue;
+        !(shared.data.canUpdate || pr.canUpdate || pr.mine || shared.mergeLater)) return queue;
     const options = engine("mergeLaterOptions", context).then(result => {
       if (current() && result) {
-        mergeLater = {...result, ...context};
+        shared.mergeLater = {...result, ...context};
         renderStatusUpdate();
       }
     }).catch(() => {});
     await Promise.all([queue, options]);
-  }
-
-  function queueStatus() {
-    if (!queueDetail?.inQueue) {
-      return queueDetail?.exitReason ? `Left the merge queue: ${label(queueDetail.exitReason)}` : "";
-    }
-    const wait = Number(queueDetail.estimatedTimeToMerge);
-    return [
-      Number.isInteger(queueDetail.position) ? `Queue position ${queueDetail.position}` : "In the merge queue",
-      queueDetail.state && label(queueDetail.state),
-      wait > 0 && `About ${Math.ceil(wait / 60)} min`,
-      "GitHub checks the combined merge revision",
-    ].filter(Boolean).join(" · ");
   }
 
   // The pull request moved between two requests (say, a push between the conversation and
@@ -972,7 +959,7 @@ export function createDetail({ element, host = element, state: shared = createDe
     const loudReviews = stuck || needsApproval && !canApprove && !pr.draft;
     const loudChecks = pending && !failed || cancelled || truncated;
     const stackBlock = stackMergeBlock(pr);
-    const stackLink = stackMergeLink(pr, true);
+    const stackLink = stackMergeLink(pr);
     const waitingOnStack = stackBlock || !pr.nativeStack && pr.stackPosition > 1 && !pr.mergeStatus?.reasons?.length;
     const merge = pr.mergeRequest?.status === "failed" ? `Merge failed — ${pr.mergeRequest.message}` : mergeBlock(pr);
     const loudMerge = pr.mergeRequest?.status === "failed" || pr.mergeStatus?.showInVerdict || waitingOnStack || pending;
@@ -1029,10 +1016,6 @@ export function createDetail({ element, host = element, state: shared = createDe
     return [...anchors.values()];
   }
 
-  function needsRereview(pr) {
-    return pr.rerequested || pr.tier === 3;
-  }
-
   function phoneNavigation(pr, onDetail) {
     let name = pr.title || "Pull request";
     if (shared.tab === "files") name = path ? path.split("/").at(-1) :
@@ -1049,35 +1032,12 @@ export function createDetail({ element, host = element, state: shared = createDe
     </nav>`;
   }
 
-  function securityBanner() {
-    const alerts = shared.data?.securityAlerts ?? [];
-    if (shared.data?.errors?.securityAlerts) {
-      return `<p class="muted" role="status">Dependabot alerts unavailable. ${escape(shared.data.errors.securityAlerts)}</p>`;
-    }
-    if (!alerts.length) return "";
-    const severities = ["low", "moderate", "high", "critical"];
-    const severity = severities[Math.max(...alerts.map(alert => severities.indexOf(alert.severity)))];
-    if (!severity) return "";
-    const packages = [...new Set(alerts.map(alert => alert.package))];
-    const names = new Intl.ListFormat(undefined, { style: "long", type: "conjunction" }).format(packages);
-    const single = alerts.length === 1;
-    const sentence = single
-      ? `a <strong>${severity}</strong> severity Dependabot alert on`
-      : `${alerts.length} Dependabot alerts, up to <strong>${severity}</strong> severity, on`;
-    let url;
-    try { url = new URL(alerts[0].url); } catch { return ""; }
-    if (url.protocol !== "https:" || url.username || url.password) return "";
-    if (!single) url.pathname = url.pathname.replace(/\/[^/]+$/, "");
-    return `<a class="security-alert ${severity}" href="${escape(url.href)}" data-external>
-      ${icon("shieldWarning")}<span>Merging this pull request will resolve ${sentence} ${escape(names)}</span></a>`;
-  }
-
   function phoneOverview(pr) {
     const changed = Math.max(pr.changedFiles ?? 0, shared.data?.files?.length ?? 0);
     const marked = (shared.data?.bookmarks ?? []).length;
     return `
       <div data-island="header" data-phone></div>
-      ${securityBanner()}
+      <div data-island="banners"></div>
       <button class="phone-files-link" type="button" data-detail="tab" data-value="files">${icon("files")}<strong>Files</strong>
         <small>${changed} changed${marked ? ` · ${marked} bookmarked` : ""}</small>${icon("chevron")}</button>
       ${verdict(pr)}
@@ -1135,9 +1095,9 @@ export function createDetail({ element, host = element, state: shared = createDe
       return;
     }
     const pr = source();
-    const finalBlock = mergeVisible && mergeConfirmationBlock(pr);
+    const finalBlock = shared.mergeVisible && mergeConfirmationBlock(pr);
     if (finalBlock) {
-      mergeVisible = undefined;
+      shared.mergeVisible = undefined;
       message = finalBlock;
     }
     const onDetail = shared.tab === "conversation" || shared.tab === "ticket";
@@ -1153,7 +1113,7 @@ export function createDetail({ element, host = element, state: shared = createDe
     paintDetail(`
       ${mobile ? phoneNavigation(pr, onDetail) : `
         ${focused ? reviewButton(`#${pr.number ?? ""} ${pr.title ?? ""}`, "focusFold", shared.focusFolded ? "down" : "chevron", {kind:"focus-strip"}) : ""}
-        ${!focused || !shared.focusFolded ? `<div data-island="header"></div>${securityBanner()}${actionBar(pr)}${composer && !mergeVisible ? reviewComposer(false) : ""}<div data-island="tabs"></div>` : ""}
+        ${!focused || !shared.focusFolded ? `<div data-island="header"></div><div data-island="banners"></div><div data-island="actionBar"></div>${composer && !shared.mergeVisible ? reviewComposer(false) : ""}<div data-island="tabs"></div>` : ""}
       `}
       ${phoneDiff && commit && !reviewingChanges() ? `<div class="phone-commit-banner">${icon("merge", "", "arrow.triangle.branch")}
         <span>Commit ${escape(commit.slice(0, 7))} only · comment on all commits</span></div>` : ""}
@@ -1169,10 +1129,10 @@ export function createDetail({ element, host = element, state: shared = createDe
           ${readingKey ? '<div class="reading-content">' : ""}${mobile && onDetail ? phoneOverview(pr) : ""}${panel()}${readingKey ? "</div>" : ""}` :
           showingTicket ? `<div class="reading-content">${mobile ? phoneOverview(pr) : ""}${ticketSlot}</div>` : detailLoadStatus()}
       </div>
-      ${mobile && onDetail ? actionBar(pr) : ""}
+      ${mobile && onDetail ? '<div data-island="actionBar"></div>' : ""}
       ${mobile && visible && shared.tab === "files" ? fileStepper() : ""}
       ${!mobile && visible && visibleTab() === "conversation" && !/merged|closed/i.test(shared.data.state ?? pr.state ?? "") ? desktopComment() : ""}
-      ${mergeVisible ? mergeConfirmation(pr) : mobile && composer ? reviewComposer(true) : ""}
+      ${shared.mergeVisible ? '<div data-island="mergeConfirmation"></div>' : mobile && composer ? reviewComposer(true) : ""}
       ${mobile && shared.tab === "files" && path === outdatedSheetPath && outdatedSheetPath ? outdatedSheet() : ""}
     `, showingTicket);
     syncFileDivider?.();
@@ -1272,161 +1232,23 @@ export function createDetail({ element, host = element, state: shared = createDe
       <div class="stack-chain"><div class="stack-trunk">${icon("branch", "", "arrow.triangle.branch")}<code>${escape(base)}</code></div>${cards}</div></section>`;
   }
 
-  function finishedMergeState(pr) {
-    const state = (shared.data?.state ?? pr.state ?? "").toLowerCase();
-    return state === "closed" || state === "merged" ? state : "";
-  }
-
-  function finalMergeBlock(pr) {
-    const finished = finishedMergeState(pr);
-    if (finished) return `Already ${finished}`;
-    if (queueDetail?.inQueue) return "In the merge queue";
-    if (mergeLater?.updatingBranch && mergeLater.head === pr.updatedSha && mergeLater.base === pr.baseRef) {
-      return "GitHub accepted the branch update. Waiting for the new revision.";
-    }
-    if (pr.mergeStatus?.final) return pr.mergeStatus.reasons?.[0] || "This can’t be merged";
-    return "";
-  }
-
-  function stackMergeBlock(pr) {
-    if (finishedMergeState(pr) || !authoredByViewer(pr) || pr.nativeStack || !(pr.stackPosition > 1)) return "";
-    return pr.stackBase ? `Merge #${pr.stackBase.number} first` : "Merge its base first";
-  }
-
-  function stackMergeLink(pr, phone = false) {
+  // The phone verdict's link to the stack's base PR. The Mac action bar draws its own in DetailActionBar.
+  function stackMergeLink(pr) {
     if (finishedMergeState(pr) || !pr.stackBase) return "";
-    const label = pr.nativeStack ? `Open base PR #${pr.stackBase.number}`
-      : phone ? `Merge #${pr.stackBase.number} first` : `Open #${pr.stackBase.number} to merge first`;
-    if (phone) return `<button class="verdict-row" type="button" data-detail="openPR" data-value="${escape(pr.stackBase.id)}">
+    const label = pr.nativeStack ? `Open base PR #${pr.stackBase.number}` : `Merge #${pr.stackBase.number} first`;
+    return `<button class="verdict-row" type="button" data-detail="openPR" data-value="${escape(pr.stackBase.id)}">
       ${icon(pr.nativeStack ? "stack" : "lock")}<span>Merge order</span><small>${escape(label)}</small>${icon("chevron")}</button>`;
-    return reviewButton(label, "openPR", pr.nativeStack ? "stack" : "lock", {value:pr.stackBase.id});
-  }
-
-  function mergeBlock(pr) {
-    const finalBlock = finalMergeBlock(pr);
-    if (finalBlock) return finalBlock;
-    return stackMergeBlock(pr) || pr.mergeStatus?.reasons?.[0] ||
-      (!pr.nativeStack && pr.stackPosition > 1 ? "Merge its base first" : "") ||
-      (hasRunningChecks(pr) ? "Checks still running" : "");
   }
 
   const hasRunningChecks = (pr) => model.hasRunningChecks(shared, pr);
-
-  function mergeConfirmationBlock(pr) {
-    const blocker = finalMergeBlock(pr) || stackMergeBlock(pr);
-    if (blocker || !mergeVisible) return blocker;
-    const {checksOverride, bypassReasons} = mergeVisible;
-    const status = pr.mergeStatus;
-    if (hasRunningChecks(pr) || checksOverride) {
-      if (!checksOverride || !status?.canOverrideChecks ||
-          Boolean(bypassReasons) !== Boolean(status.requiresBypass) ||
-          JSON.stringify(checksOverride) !== JSON.stringify(status.reasons)) {
-        return "The checks or merge requirements changed. Open the merge confirmation again.";
-      }
-    }
-    return "";
-  }
-
-  // The action bar draws from the inbox PR, so it is up before the detail arrives.
-  function actionBar(pr) {
-    const stackBlock = stackMergeBlock(pr);
-    const blocker = pr.mergeRequest?.status === "failed" ? `Merge failed — ${pr.mergeRequest.message}` : mergeBlock(pr);
-    if (finishedMergeState(pr)) return mobile ? "" : `<div class="review-actions desktop-actions"><div class="review-actions-row">
-      ${reviewButton("Merge…", "mergeForm", "merge", {disabled:true})}<small class="merge-reason">${escape(blocker)}</small>
-      </div></div>`;
-    const canApprove = canReview(pr);
-    const canSetDraft = isOpen(pr) && (pr.viewerDidAuthor === true || (shared.data?.canUpdate ?? pr.canUpdate) === true);
-    const draftAction = pr.draft ? "ready" : "draft";
-    const draftTitle = pr.draft ? "Ready for review" : "Convert to draft";
-    const mergeAvailable = mergeMethods().length > 0 && !finalMergeBlock(pr) && !stackBlock;
-    const waiting = hasRunningChecks(pr);
-    const canMerge = mergeAvailable && !waiting;
-    const bypass = !stackBlock && pr.mergeStatus?.requiresBypass;
-    const mergeLabel = !waiting && bypass ? "Merge, bypassing rules…" : pr.mergeQueueEnabled ? "Add to merge queue…" : "Merge…";
-    const mergeChoices = canMerge ? mergeMethodMenu(mergeLabel, bypass) : "";
-    const overrideLabel = `${pr.mergeQueueEnabled ? "Queue" : "Merge"} with unfinished checks${bypass ? ", bypassing rules" : ""}`;
-    const overrideChecks = mergeAvailable && pr.mergeStatus?.canOverrideChecks
-      ? reviewButton(`${overrideLabel}…`, "mergeWithUnfinishedChecks", bypass ? "shieldWarning" : "clock")
-      : "";
-    const queuedLabel = queued.length ? `${queued.length} line ${queued.length === 1 ? "comment" : "comments"} queued · Review` : "";
-    const rerequested = !mobile && needsRereview(pr)
-      ? `<span class="review-rerequested" title="Your re-review was requested" role="img" aria-label="Your re-review was requested">${icon("refresh", "", "arrow.clockwise.circle.fill")}</span>` : "";
-    const approved = !mobile && pr.viewerReviewState === "approved";
-    const approve = (prominent = false) => reviewButton("Approve", "approve",
-      mobile ? prominent ? "approveSeal" : "approveSealOutline" : approved ? "doneFilled" : "done", {
-      kind: approved ? "approve-action approved" : prominent ? "approve-prominent" : "approve-action",
-      hiddenTitle: mobile && !prominent,
-    });
-    let main = reviewButton(mobile ? "Comment" : "Submit review", "compose", "bubble", {
-      value: mobile && !queued.length ? "comment" : "review", kind:"phone-primary", symbol: mobile ? "bubble.left" : undefined,
-    });
-    if (mobile) {
-      switch (pr.phonePrimary) {
-        case "merge":
-          if (canMerge) main = reviewButton("Merge", "mergeForm", "merge", {kind:"phone-primary merge-prominent"});
-          break;
-        case "approve": main = approve(true); break;
-        case "whyItFailed":
-          if (pr.conflicted || hasFailingChecks(pr)) {
-            main = reviewButton(pr.conflicted ? "Open in browser" : "See the failing build",
-              pr.conflicted ? "browse" : "failingRun", pr.conflicted ? "external" : "cross", {kind:"phone-primary failure-prominent"});
-          }
-          break;
-        case "askForReview":
-          main = reviewButton("Ask for a review", "tab", "personPlus", {value:"reviewers",kind:"phone-primary merge-prominent"}); break;
-      }
-    }
-    const draftLabel = draftTitle + (authoredByViewer(pr) ? "" : "…");
-    const mergeLaterActions = [
-      ...(mergeLater?.autoMerge ? (mergeLater.queue ? ["queue"] : mergeLater.methods ?? []).map(method =>
-        reviewButton(mergeLater.methods?.length > 1 ? `Merge when ready (${label(method)})…` : "Merge when ready…",
-          "autoMerge", "clock", {value:method})) : []),
-    ].join("");
-    const moreMenu = mobile ? `
-      ${reviewButton("Close pull request", "close", "cross", {kind:"negative"})}
-      <hr>
-      ${reviewButton("Copy link", "copyLink", "link")}
-      ${reviewButton("Open in browser", "browse", "compass")}
-      <hr>
-      ${canSetDraft ? reviewButton(draftLabel, draftAction, pr.draft ? "paperPlane" : "pencil", {symbol:pr.draft ? "paperplane" : "pencil.and.outline"}) : ""}
-      ${mergeChoices}
-      ${overrideChecks}
-      ${mergeLaterActions}
-      ${canApprove ? reviewButton("Approve with comment…", "compose", "check", {value:"APPROVE",symbol:"checkmark.bubble"}) : ""}
-      ${reviewButton("Comment", "compose", "bubble", {value:"comment",symbol:"bubble.left"})}` : `
-        ${reviewButton("Comment", "compose", "bubble", {value:"comment"})}
-        ${canApprove ? reviewButton("Approve with comment…", "compose", "check", {value:"APPROVE"}) : ""}
-        ${canApprove ? reviewButton("Request changes", "compose", "", {value:"REQUEST_CHANGES"}) : ""}
-        ${canSetDraft ? reviewButton(draftLabel, draftAction, "") : ""}
-        ${overrideChecks}
-        ${mergeLaterActions}
-        ${reviewButton("Open in browser", "browse", "external")}
-        ${reviewButton("Copy link", "copyLink", "")}
-        ${reviewButton("Copy Title", "copyTitle", "")}
-        ${reviewButton("Reload", "reload", "")}
-        ${reviewButton("Mute repository", "muteRepo", "bell")}
-        ${reviewButton("Mute author", "muteAuthor", "bell")}
-        ${reviewButton("Close pull request", "close", "", {kind:"negative"})}`;
-    const more = `<details class="review-more pr-action-menu"><summary aria-label="More actions" title="More actions">${icon("more")}</summary>
-      <div class="review-menu phone-menu-surface">${moreMenu}</div></details>`;
-    return `<div class="review-actions ${mobile ? "phone-actions" : "desktop-actions"}">
-      ${queueStatus() || mergeLater?.autoMergeEnabled ? `<p class="muted merge-progress" role="status">${escape(queueStatus() || "GitHub auto-merge is enabled.")}</p>` : ""}
-      ${mobile && queuedLabel ? reviewButton(queuedLabel, "compose", "", {value:"review",kind:"queue-action"}) : ""}
-      <div class="review-actions-row">
-        ${rerequested}
-        ${mobile ? main : canApprove ? approve() : ""}
-        ${mobile && canApprove && !main.includes("approve-prominent") ? approve() : ""}
-        ${mobile && canApprove ? reviewButton("Request changes", "compose", "bubble", {value:"REQUEST_CHANGES",hiddenTitle:true,symbol:"exclamationmark.bubble"}) : ""}
-        ${mobile ? "" : `${main}<span class="action-divider"></span>${reviewButton(mergeLabel, "mergeForm", "merge",
-          {disabled:!canMerge, label:bypass ? "Merge…" : "Merge", symbol:bypass ? "exclamationmark.shield" : "arrow.triangle.merge"})}${mergeChoices}
-          ${stackMergeLink(pr)}
-          ${blocker && !(pr.stackBase && blocker === stackBlock) ? `<small class="merge-reason">${escape(blocker)}</small>` : ""}`}
-        ${mergeLater?.updateBranch ? reviewButton("Update branch…", "updateBranch", "refresh") : ""}
-        ${more}
-        ${!mobile && queuedLabel ? reviewButton(`Draft · ${queued.length}`, "compose", "", {value:"review",kind:"queue-action"}) : ""}
-      </div>
-    </div>`;
-  }
+  const finishedMergeState = (pr) => mergeModel.finishedMergeState(shared, pr);
+  const finalMergeBlock = (pr) => mergeModel.finalMergeBlock(shared, pr);
+  const stackMergeBlock = (pr) => mergeModel.stackMergeBlock(shared, pr);
+  const mergeBlock = (pr) => mergeModel.mergeBlock(shared, pr);
+  const mergeConfirmationBlock = (pr) => mergeModel.mergeConfirmationBlock(shared, pr);
+  const mergeMethods = () => mergeModel.mergeMethods(shared);
+  const authoredByViewer = (pr) => mergeModel.authoredByViewer(shared, pr);
+  const needsRereview = mergeModel.needsRereview;
 
   function reviewComposer(sheet) {
     if (sheet) return phoneReviewComposer();
@@ -1732,59 +1554,6 @@ export function createDetail({ element, host = element, state: shared = createDe
     } else {
       active.conversationPages[section] = result.page;
     }
-  }
-
-  function mergeMethods() {
-    if (source().mergeQueueEnabled) return ["queue"];
-    return (shared.data?.mergeMethods ?? ["merge", "squash", "rebase"]).map((item) =>
-      typeof item === "string" ? item.toLowerCase() : item.id);
-  }
-
-  function mergeMethodTitle(method) {
-    return {queue:"Add to merge queue", merge:"Create a merge commit", squash:"Squash and merge", rebase:"Rebase and merge"}[method] ?? label(method);
-  }
-
-  function mergeMethodMenu(title, bypass) {
-    const methods = mergeMethods();
-    const preferred = settings.defaultMergeMethod;
-    const ordered = methods.includes(preferred) ? [preferred, ...methods.filter(method => method !== preferred)] : methods;
-    if (mobile) ordered.reverse();
-    const choices = ordered.map(method =>
-      reviewButton(mergeMethodTitle(method) + (bypass ? ", Bypassing Rules…" : ""), "mergeForm", "", {value:method})).join("");
-    const label = mobile ? `${icon(bypass ? "shieldWarning" : "merge", "", bypass ? "exclamationmark.shield" : undefined)}
-      <span>${bypass ? "Merge, Bypassing Rules" : "Merge"}</span>${icon("chevron", "merge-submenu-chevron")}` : icon("down");
-    const reason = bypass && source().mergeStatus?.reasons?.join(" · ");
-    return `<details class="review-more merge-methods${mobile ? " phone-menu-surface" : ""}" aria-label="${escape(title)}">
-      <summary aria-label="${escape(mobile ? title : "Merge methods")}">${label}</summary>
-      <div class="${mobile ? "phone-merge-methods" : "review-menu"}">${mobile && reason ? `<p>${escape(reason)}</p>` : ""}${choices}</div>
-    </details>`;
-  }
-
-  function mergeConfirmation(pr) {
-    const {method, bypassReasons, checksOverride, stack, queue} = mergeVisible;
-    const blockedStack = bypassReasons?.length && stack?.pulls.length > 1;
-    const title = checksOverride ? `${queue ? "Queue" : "Merge"} with unfinished checks${bypassReasons ? " and bypass GitHub rules" : ""}?`
-      : bypassReasons ? "Merge, bypassing the rules?" : `Merge ${pr.repo ?? shared.data.repo ?? ""} #${pr.number ?? shared.data.number ?? ""}?`;
-    const lines = Number(shared.data.additions ?? pr.additions ?? 0) + Number(shared.data.deletions ?? pr.deletions ?? 0);
-    const fileCount = pr.changedFiles ?? shared.data.files?.length ?? 0;
-    const confirm = (queue ? "Add to merge queue" : mergeMethodTitle(method)) +
-      (checksOverride ? " with unfinished checks" : "") + (bypassReasons ? ", Bypassing Rules" : "");
-    const warning = bypassReasons || checksOverride;
-    return `<dialog class="review-sheet merge-confirmation${mobile ? " phone-material-surface" : ""}${warning ? " merge-bypass-confirmation" : ""}" aria-labelledby="merge-confirmation-title">
-      <h3 id="merge-confirmation-title" ${mobile ? 'tabindex="-1" autofocus' : ""}>${escape(title)}</h3>
-      ${warning ? `<p>${bypassReasons ? (blockedStack ? "Merge requirements: " : "Skips: ") : ""}${escape((bypassReasons ?? checksOverride).join(" · "))}.</p>` :
-        `<p>${escape(pr.title)}<br>${lines.toLocaleString()} lines across ${fileCount.toLocaleString()} files.</p>`}
-      ${checksOverride && !bypassReasons ? "<p>MergeRight will stop waiting. GitHub’s merge rules still apply.</p>" : ""}
-      ${pr.mergeStatus?.testMergeSha ? `<p class="muted">GitHub evaluated merge checks on test revision <code>${escape(pr.mergeStatus.testMergeSha.slice(0, 7))}</code>.</p>` : ""}
-      ${stack ? `<p>GitHub will ${queue ? "queue" : "merge"} these open pull requests into <strong>${escape(stack.base)}</strong>:</p>
-        <ol>${stack.pulls.map(pull => `<li>#${escape(pull.number)} ${escape(pull.title)}</li>`).join("")}</ol>` : ""}
-      ${blockedStack ? "<p>Resolve the listed requirements before merging this stack. A rule bypass applies to every included pull request.</p>" : ""}
-      <form data-write="merge">
-        <button type="submit" class="${warning ? "negative" : "primary"}" ${blockedStack ? "disabled" : ""}>${escape(confirm)}</button>
-        <button type="button" class="secondary" data-detail="cancelCompose" ${mobile ? "" : "autofocus"}>Cancel</button>
-      </form>
-      <p class="composer-message" role="status" ${message ? "" : "hidden"}>${escape(message)}</p>
-    </dialog>`;
   }
 
   function startsFolded(file) {
@@ -2762,15 +2531,15 @@ ${escape(text)}</pre>` : "";
   }
 
   async function requestReviewer(id, fields, target) {
-    if (id !== shared.selected || busy) return;
-    busy = true;
+    if (id !== shared.selected || shared.busy) return;
+    shared.busy = true;
     showMessage("");
     try {
       await write("requestReview", fields);
     } catch (cause) {
       if (id === shared.selected) showMessage(String(cause));
     } finally {
-      busy = false;
+      shared.busy = false;
       if (id === shared.selected && document.activeElement === document.body) {
         (reviewerTrigger(target) ?? reviewerTrigger())?.focus({preventScroll:true});
       }
@@ -2811,11 +2580,6 @@ ${escape(text)}</pre>` : "";
       if (id === shared.selected && !result?.approval) await load();
     }
     return result;
-  }
-
-  function authoredByViewer(pr) {
-    const author = login(pr.author).toLowerCase();
-    return pr.mine || shared.data?.ranked?.mine || viewerLogins.some(viewer => viewer.toLowerCase() === author);
   }
 
   async function confirmPullRequestAction(options, trigger) {
@@ -2863,8 +2627,8 @@ ${escape(text)}</pre>` : "";
   }
 
   async function run(control, operation, restoreFocus = false) {
-    if (busy) return;
-    busy = true;
+    if (shared.busy) return;
+    shared.busy = true;
     if (control) control.disabled = true;
     showMessage("");
     try {
@@ -2873,7 +2637,7 @@ ${escape(text)}</pre>` : "";
       showMessage(String(cause));
     } finally {
       if (control) control.disabled = false;
-      busy = false;
+      shared.busy = false;
       if (restoreFocus && control.isConnected && document.activeElement === document.body) {
         control.focus({preventScroll:true});
       }
@@ -2996,7 +2760,7 @@ ${escape(text)}</pre>` : "";
         if (mobile) {
           composer = "comment";
           draftQuote = text;
-          mergeVisible = false;
+          shared.mergeVisible = false;
         } else {
           draft.comment = text;
         }
@@ -3005,11 +2769,11 @@ ${escape(text)}</pre>` : "";
       case "compose":
         composer = value || "review";
         draftQuote = "";
-        mergeVisible = false;
+        shared.mergeVisible = false;
         break;
       case "cancelCompose":
         composer = undefined;
-        mergeVisible = false;
+        shared.mergeVisible = false;
         break;
       case "description": descriptionExpanded = !descriptionExpanded; break;
       case "resolvedConversation": showingResolved = !showingResolved; break;
@@ -3256,7 +3020,7 @@ ${escape(text)}</pre>` : "";
             generation !== request || id !== shared.selected || source().updatedSha !== revision.head || source().baseRef !== revision.base) return;
         const result = await write(action, {...revision, method: value}, {reload: false});
         if (id !== shared.selected || source().updatedSha !== revision.head || source().baseRef !== revision.base) return;
-        mergeLater = {...mergeLater, ...revision, ...result, [action]:false};
+        shared.mergeLater = {...shared.mergeLater, ...revision, ...result, [action]:false};
         await onUpdate();
         if (id === shared.selected) await load();
         return;
@@ -3317,7 +3081,7 @@ ${escape(text)}</pre>` : "";
           await write("merge", {method, ...revision});
           return;
         }
-        mergeVisible = { ...revision, method, bypassReasons, ...(checksOverride && {checksOverride}) };
+        shared.mergeVisible = { ...revision, method, bypassReasons, ...(checksOverride && {checksOverride}) };
         composer = undefined;
         break;
       }
@@ -3457,13 +3221,13 @@ ${escape(text)}</pre>` : "";
     }
     if (control?.dataset.detail === "back") onClose().catch((cause) => showMessage(String(cause)));
     else if (control?.dataset.detail === "manageLabels") {
-      if (shared.selected && !busy) labelPicker.open(shared.selected);
+      if (shared.selected && !shared.busy) labelPicker.open(shared.selected);
     }
     else if (control?.dataset.detail === "openReviewerPicker") {
-      if (shared.selected && shared.data && !busy) reviewerPicker.open(shared.selected);
+      if (shared.selected && shared.data && !shared.busy) reviewerPicker.open(shared.selected);
     }
     else if (control?.dataset.detail === "askReviewer") {
-      if (!shared.selected || busy) return;
+      if (!shared.selected || shared.busy) return;
       const person = currentRoster().find(person => person.login === control.dataset.value);
       if (person && reviewerStatuses[person.status].ask) reviewerPicker.open(shared.selected, person.login, person);
     }
@@ -3537,7 +3301,7 @@ ${escape(text)}</pre>` : "";
     }
     if (!event.target.matches(".review-sheet")) return;
     composer = undefined;
-    mergeVisible = false;
+    shared.mergeVisible = false;
   }, true);
   element.addEventListener("input", (event) => {
     if (!event.isComposing) mentions.update(event.target);
@@ -3752,13 +3516,13 @@ ${escape(text)}</pre>` : "";
           break;
         }
         case "merge":
-          if (!mergeVisible || !mergeMethods().includes(mergeVisible.method)) return;
+          if (!shared.mergeVisible || !mergeMethods().includes(shared.mergeVisible.method)) return;
           if (mergeConfirmationBlock(source())) {
             render();
             return;
           }
-          await write("merge", mergeVisible);
-          if (id === shared.selected) { mergeVisible = false; render(); }
+          await write("merge", shared.mergeVisible);
+          if (id === shared.selected) { shared.mergeVisible = false; render(); }
           break;
         case "comment":
           await write("comment", fields);
@@ -3792,7 +3556,7 @@ ${escape(text)}</pre>` : "";
   }
 
   async function shortcut(action) {
-    if (!shared.selected || !shared.data || busy) return;
+    if (!shared.selected || !shared.data || shared.busy) return;
     switch (action) {
       case "approve": return approve();
       case "requestChanges": return command("compose", "REQUEST_CHANGES");
@@ -3848,7 +3612,7 @@ ${escape(text)}</pre>` : "";
     let diffZoomQueue = Promise.resolve();
     document.addEventListener?.("keydown", (event) => {
       const step = zoomKeyStep(event);
-      if (step !== undefined && shared.selected && shared.data && !busy && !document.querySelector("dialog[open]:not([hidden])")) {
+      if (step !== undefined && shared.selected && shared.data && !shared.busy && !document.querySelector("dialog[open]:not([hidden])")) {
         if (readingZoom.shortcut(step)) {
           event.preventDefault();
           return;
@@ -4024,5 +3788,5 @@ ${escape(text)}</pre>` : "";
   }
 
   return { state: shared, open, applyChecks, refreshCheckDurations, shortcut, setDiffPreferences, search, stepDiffFind, closeDiffFind, hasQueuedDraft, phoneRoute,
-    setViewerLogins(logins) { viewerLogins = logins; } };
+    setViewerLogins(logins) { shared.viewerLogins = logins; } };
 }
