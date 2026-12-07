@@ -3,7 +3,7 @@ FROM ubuntu:24.04 AS build
 ENV DEBIAN_FRONTEND=noninteractive
 RUN apt-get update && apt-get install -y --no-install-recommends \
     build-essential ca-certificates cmake file pkg-config libwebkit2gtk-4.1-dev \
-    libxdo-dev libssl-dev libayatana-appindicator3-dev librsvg2-dev libsecret-1-dev \
+    libssl-dev libayatana-appindicator3-dev librsvg2-dev libsecret-1-dev \
     nodejs npm && rm -rf /var/lib/apt/lists/*
 RUN npm install --global @tauri-apps/cli@2.12.1
 # GCC can fault in cc1 when compiling aws-lc-sys under x86 emulation.

@@ -93,7 +93,7 @@ From an Ubuntu 24.04 desktop session, install Rust, then run these commands from
 ```sh
 sudo apt update
 sudo apt install build-essential cmake file pkg-config libwebkit2gtk-4.1-dev \
-  libxdo-dev libssl-dev libayatana-appindicator3-dev librsvg2-dev libsecret-1-dev gnome-keyring
+  libssl-dev libayatana-appindicator3-dev librsvg2-dev libsecret-1-dev gnome-keyring
 cargo install tauri-cli --version '^2' --locked
 cargo tauri build --debug -- --locked
 sudo apt install ./src-tauri/target/debug/bundle/deb/*.deb

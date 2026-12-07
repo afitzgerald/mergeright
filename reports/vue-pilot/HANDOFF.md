@@ -42,6 +42,7 @@ Both apps depend on `glass-controls@github:afitzgerald/glass-controls#vX.Y.Z`. T
 - Native iPhone tab bar: not built. Tauri has no `UITabBar` API; a pilot would add one through `objc2-ui-kit` (already used in `platform.rs`), send selection to JS and badges to native, hand off the bottom safe area, and hide it in the detail push.
 - Bring Moomux `glass-controls` up to Moomux `main` before a PR (296 commits behind).
 - Android keyboard/Back behavior is native host work, unrelated to Vue.
+- Tauri 2.13 (both apps on 2.12.3): waiting for a stable `tauri-plugin-wdio-webdriver` 2.0. Every 1.5.x pins pre-2.13 Tauri (GTK 0.18 / `tauri-utils` 2.10); only `2.0.0-next.1` supports 2.13. With it, move `gtk` 0.18 → 0.19 (and MergeRight's `libsecret` 0.4 → 0.5), rename MergeRight's tray `icon_as_template` to the `_templated` API (CI denies the deprecation warning), add `TrayIconBuilder::autosave_name`, and bump `@tauri-apps/cli` in the Ubuntu Dockerfiles. Check the Linux code in the `mergeright-release` Colima VM. Gains: wry 0.58.2 macOS/iOS custom-scheme and IPC leak fixes, iOS launch-URL fix, Android predictive back.
 
 ## Quick start
 
