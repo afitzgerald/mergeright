@@ -2,6 +2,8 @@
 // sections in ui/components read these; Node tests read them too, since Node cannot load .vue.
 // detail.js publishes the few closure-owned inputs in `state.phone` before each paint.
 import { avatar, checkState, failingCheck, failureTitles, hasFailingChecks, hasRunningChecks, hasTicket, outstandingChangeRequests, runningCheck, source, visibleTab } from "./detail-model.js";
+import { conversationControl } from "./detail-model-conversation.js";
+import { finishedMergeState, needsRereview } from "./detail-model-merge.js";
 import { icon } from "./icons.js";
 import { reviewerAvatar, reviewerRoster, reviewerStatuses, reviewerSummary } from "./reviewer-picker.js";
 
@@ -11,11 +13,6 @@ export const failureText = report => report?.excerpt?.join("\n") ?? "";
 
 export function currentRoster(state) {
   return reviewerRoster(source(state).author ?? state.data?.author, state.data?.reviewers, state.data?.reviews);
-}
-
-export function finishedMergeState(state, pr) {
-  const value = (state.data?.state ?? pr.state ?? "").toLowerCase();
-  return value === "closed" || value === "merged" ? value : "";
 }
 
 // The phone navigation bar: back button, title and the controls for the page.
@@ -108,7 +105,7 @@ export function verdictView(state, pr) {
     !loudMerge && !merge && "Ready to merge"].filter(Boolean).join(" · ");
   const quiet = rows.filter(row => !row.loud);
   return {
-    rereview: Boolean(pr.rerequested || pr.tier === 3) && !finishedMergeState(state, pr),
+    rereview: Boolean(needsRereview(pr)) && !finishedMergeState(state, pr),
     link: stackBlock ? undefined : link,
     loud: rows.filter(row => row.loud),
     toggle: quiet.length ? quietLine || "Status details" : undefined,
@@ -166,15 +163,13 @@ export function stackView(state) {
 // The phone Reviewers page: standing verdicts and the "Ask again" / "Add reviewer" controls.
 export function reviewersView(state) {
   const roster = currentRoster(state);
-  const page = state.data?.conversationPages?.reviewers;
   return {
     rows: roster.map(person => {
       const status = reviewerStatuses[person.status];
       return { person, status, face: reviewerAvatar(person) };
     }),
     footer: roster.length ? reviewerSummary(roster, source(state).draft) : "",
-    more: !page || page.complete ? undefined : page.cursor ? "Load more reviewers" : "Some reviewers are unavailable.",
-    moreAction: Boolean(page?.cursor),
+    more: conversationControl(state, "reviewers"),
   };
 }
 

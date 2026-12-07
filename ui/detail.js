@@ -2,9 +2,10 @@ import {createRebuiltPatch} from "./rebuilt-patch.js";
 import { createFilePreview, filePreviewKind, renderFilePreview } from "./file-preview.js";
 import { escape, externalLink, markdown, dateLabel, label, login, quoteReply } from "./markup.js";
 import { icon } from "./icons.js";
-import { createDetailLabelPicker, prLabelChip } from "./pr-labels.js";
+import { createDetailLabelPicker } from "./pr-labels.js";
 import { createDetailState } from "./detail-state.js";
 import * as model from "./detail-model.js";
+import * as mergeModel from "./detail-model-merge.js";
 import { activityDate, avatar, checkState, diffStats, failingCheck, outstandingChangeRequests } from "./detail-model.js";
 import { failureText } from "./detail-model-phone.js";
 import { confirmWithControls, loadControls } from "./controls.js";
@@ -15,6 +16,7 @@ import {
   renderPatch, revealLabel, rowsPerChunk, stepFile, walkChange,
 } from "./vendor/hunkwork/index.js";
 import { createMentionSuggestions } from "./mentions.js";
+import { canReview as canReviewPr, clearSentDraft, hasQueuedDraft as hasDraftLines, isOpen, resetDraft, selectDraft } from "./detail-model-drafts.js";
 import { createFileIndicators } from "./file-indicators.js";
 import { createReviewerPicker, reviewerRoster, reviewerStatuses } from "./reviewer-picker.js";
 import { countFileThreads, fileScopes, filesNamedByChecks, filterFileList, newFileListMemory } from "./file-tree.js";
@@ -25,7 +27,6 @@ import { mountSplitScroll, splitScrollbars } from "./split-scroll.js";
 
 import {lineTarget, lineLabel, macInlineComposer} from "./diff-comment.js";
 import {captureIphoneInlineSheet, iphoneInlineComposer, openIphoneInlineSheet} from "./iphone-inline.js";
-import { bindSheetHandle } from "./sheet-handle.js";
 
 // Matches github::REVISION_CHANGED: the pull request moved while it was loading.
 const revisionChanged = "The pull request revision changed. Sync the inbox and try again.";
@@ -109,31 +110,6 @@ function activity(item, {inline = false, canQuote = false, formatTime, displayNa
 }
 
 const graphemes = new Intl.Segmenter();
-
-function isLongDescription(body) {
-  if (body.split("\n").filter(Boolean).length > 6) return true;
-  if (body.length <= 320) return false;
-  let count = 0;
-  for (const _ of graphemes.segment(body)) {
-    if (++count > 320) return true;
-  }
-  return false;
-}
-
-
-function pinnedReplies(review, comments) {
-  const plain = text => (text ?? "").replace(/[*_`]/g, "").trim().replace(/\s+/g, " ");
-  const answers = [plain(review.body)];
-  if (!answers[0]) return [];
-  return comments.filter(comment => {
-    if (activityDate(comment) <= activityDate(review)) return false;
-    const quote = (comment.body ?? "").match(/^>[^\r\n]*(?:\r?\n>[^\r\n]*)*/m)?.[0];
-    const quoted = plain(quote?.replace(/^[> ]+/gm, ""));
-    if (!quoted || !answers.some(answer => answer.includes(quoted))) return false;
-    answers.push(plain(comment.body));
-    return true;
-  });
-}
 
 function fileMark(file) {
   if (file.status === "removed" || file.status === "deleted") return "D";
@@ -232,21 +208,14 @@ export function createDetail({ element, host = element, state: shared = createDe
   let split;
   let wrap = true;
   let hideWhitespace = false;
-  let queued = [];
-  let inlineTarget;
-  const inlineDrafts = new Map();
-  const expandedThreads = new Set();
+  const { expandedThreads } = shared;
   const outdatedExpanded = new Map();
   let outdatedSheetPath;
   let lastCommentAnchor;
   let bookmarkFilter = false;
   let message = "";
-  let busy = false;
-  let mergeVisible = false;
-  let mergeLater;
-  let queueDetail;
   let mergeInfoRequest = 0;
-  const { diagnostics, expandedCheckDetails, toggledFailures } = shared;
+  const { diagnostics, expandedCheckDetails, toggledFailures, drafts, inlineDrafts } = shared;
   const annotationRows = new WeakMap();
   let commit;
   let commitFiles;
@@ -255,6 +224,9 @@ export function createDetail({ element, host = element, state: shared = createDe
   const reviewScopeTitle = "Changes since my last review";
 
   shared.canJumpAnnotation = item => Boolean(annotationTarget(item));
+  shared.replyDraft = thread => drafts.get(shared.selected)?.replies.get(thread);
+  shared.commentDraft = () => drafts.get(shared.selected)?.comment ?? "";
+  shared.threadMarkup = thread => renderThread(thread);
 
   function reviewRange() {
     const {lastReviewedSha, updatedSha} = source();
@@ -270,8 +242,6 @@ export function createDetail({ element, host = element, state: shared = createDe
   const renderedMarkdown = new Set();
   let settings = {};
   let failureRevision;
-  let composer;
-  let draftQuote = "";
   let diffFind = false;
   let diffMenuVisible = false;
   const diffSearch = createDiffSearch();
@@ -279,8 +249,6 @@ export function createDetail({ element, host = element, state: shared = createDe
   let changeLanding;
   const changeGroupCache = new Map();
   let diffPreferences;
-  let descriptionExpanded = false;
-  let showingResolved = false;
   let previousPage = "conversation";
   const rememberedTabs = new Map();
   const scrollPages = new Map();
@@ -298,7 +266,6 @@ export function createDetail({ element, host = element, state: shared = createDe
   const readingSaves = new Map();
   let readingSaveQueue = Promise.resolve();
   const readingZoom = createReadingZoom(element, { mobile, save: saveReadingZoom });
-  const drafts = new Map();
   let streamTimer;
   let streamItems = [];
   let splitScroll;
@@ -308,9 +275,8 @@ export function createDetail({ element, host = element, state: shared = createDe
   let detailMenu;
   let suppressedFileSwipe;
   const copiedTimers = new WeakMap();
-  let viewerLogins = [];
   const mentions = createMentionSuggestions({
-    context: () => ({id: shared.selected, viewers: viewerLogins, people: [
+    context: () => ({id: shared.selected, viewers: shared.viewerLogins, people: [
       {login: source().author, name: source().authorDisplayName},
       ...shared.data?.assignees ?? [],
       ...[...shared.data?.reviews ?? [], ...shared.data?.comments ?? [], ...(shared.data?.threads ?? []).flatMap(thread => thread.comments ?? [])]
@@ -403,6 +369,9 @@ export function createDetail({ element, host = element, state: shared = createDe
   // leaves; each repaint replaces the placeholders, so mount the new ones and unmount the old.
   const islandHosts = new Set();
   function syncIslands() {
+    // What the action bar and merge sheet read that detail.js keeps in its closure.
+    shared.message = message;
+    shared.defaultMergeMethod = settings.defaultMergeMethod;
     shared.failures = fileIndicators.failureState();
     if (!mountIslands) return;
     for (const old of islandHosts) {
@@ -471,7 +440,7 @@ export function createDetail({ element, host = element, state: shared = createDe
           shared.summary = row;
           syncInboxConflict();
         }
-        if ((changedTicket || changedBucket) && shared.data && !busy && !shared.loading &&
+        if ((changedTicket || changedBucket) && shared.data && !shared.busy && !shared.loading &&
             !element.querySelector("form :focus, dialog[open]")) {
           shared.summary = row;
           await load();
@@ -519,22 +488,18 @@ export function createDetail({ element, host = element, state: shared = createDe
     lastCommentAnchor = undefined;
     outdatedExpanded.clear();
     outdatedSheetPath = undefined;
-    if (id && !drafts.has(id)) drafts.set(id, { lines: [], summary: "", comment: "", replies: new Map() });
-    queued = drafts.get(id)?.lines ?? [];
-    inlineTarget = undefined;
-    mergeVisible = false;
-    mergeLater = queueDetail = undefined;
+    selectDraft(shared, id);
+    shared.mergeVisible = false;
+    shared.mergeLater = shared.queueDetail = undefined;
     mergeInfoRequest++;
     diagnostics.clear();
     expandedCheckDetails.clear();
-    composer = undefined;
-    draftQuote = "";
     diffFind = false;
     diffMenuVisible = false;
     diffSearch.setQuery("");
     shared.quiet = false;
-    descriptionExpanded = false;
-    showingResolved = false;
+    shared.descriptionExpanded = false;
+    shared.showingResolved = false;
     shared.focusFolded = true;
     previousPage = "conversation";
     scrollPages.clear();
@@ -583,7 +548,7 @@ export function createDetail({ element, host = element, state: shared = createDe
       shared.tab = route.tab;
       previousPage = route.previousPage;
       bookmarkFilter = route.bookmarkFilter;
-      descriptionExpanded = route.descriptionExpanded;
+      shared.descriptionExpanded = route.descriptionExpanded;
       shared.quiet = route.quietStatus;
       if (sameRevision) {
         commit = route.commit;
@@ -634,7 +599,7 @@ export function createDetail({ element, host = element, state: shared = createDe
 
   function renderStatusUpdate() {
     // Replacing a focused WebKit form would interrupt its keyboard and text selection.
-    if (element.querySelector(contextInteraction) && !(mergeVisible && mergeConfirmationBlock(source()))) {
+    if (element.querySelector(contextInteraction) && !(shared.mergeVisible && mergeConfirmationBlock(source()))) {
       contextRenderPending = true;
       if (!mobile && shared.data && shared.tab === "files") {
         selectCheckIndicators();
@@ -696,7 +661,7 @@ export function createDetail({ element, host = element, state: shared = createDe
       const moved = next?.pr?.updatedSha && shared.summary?.updatedSha && (next.pr.updatedSha !== shared.summary.updatedSha || next.pr.baseRef !== shared.summary.baseRef);
       if (moved) shared.summary = {...shared.summary, updatedSha: next.pr.updatedSha, baseRef: next.pr.baseRef};
       if (moved) {
-        queueDetail = mergeLater = undefined;
+        shared.queueDetail = shared.mergeLater = undefined;
         diagnostics.clear();
         expandedCheckDetails.clear();
       }
@@ -755,35 +720,22 @@ export function createDetail({ element, host = element, state: shared = createDe
     const generation = ++mergeInfoRequest;
     const current = () => generation === mergeInfoRequest && shared.selected === context.id &&
       source().updatedSha === context.head && source().baseRef === context.base;
-    const queue = (pr.inMergeQueue || queueDetail?.inQueue)
+    const queue = (pr.inMergeQueue || shared.queueDetail?.inQueue)
       ? engine("queueDetail", context).then(result => {
           if (current() && result) {
-            queueDetail = result;
+            shared.queueDetail = result;
             renderStatusUpdate();
           }
         }).catch(() => {}) : Promise.resolve();
     if (queueOnly || pr.inMergeQueue || pr.draft ||
-        !(shared.data.canUpdate || pr.canUpdate || pr.mine || mergeLater)) return queue;
+        !(shared.data.canUpdate || pr.canUpdate || pr.mine || shared.mergeLater)) return queue;
     const options = engine("mergeLaterOptions", context).then(result => {
       if (current() && result) {
-        mergeLater = {...result, ...context};
+        shared.mergeLater = {...result, ...context};
         renderStatusUpdate();
       }
     }).catch(() => {});
     await Promise.all([queue, options]);
-  }
-
-  function queueStatus() {
-    if (!queueDetail?.inQueue) {
-      return queueDetail?.exitReason ? `Left the merge queue: ${label(queueDetail.exitReason)}` : "";
-    }
-    const wait = Number(queueDetail.estimatedTimeToMerge);
-    return [
-      Number.isInteger(queueDetail.position) ? `Queue position ${queueDetail.position}` : "In the merge queue",
-      queueDetail.state && label(queueDetail.state),
-      wait > 0 && `About ${Math.ceil(wait / 60)} min`,
-      "GitHub checks the combined merge revision",
-    ].filter(Boolean).join(" · ");
   }
 
   // The pull request moved between two requests (say, a push between the conversation and
@@ -848,12 +800,8 @@ export function createDetail({ element, host = element, state: shared = createDe
 
   // iPhone gates review on viewerCanReview (open, not draft, not yours); Mac only on
   // !viewerDidAuthor and disables the buttons when the PR is not open.
-  function isOpen(pr) {
-    return !pr.state || String(pr.state).toLowerCase() === "open";
-  }
-
   function canReview(pr) {
-    return mobile ? pr.viewerCanReview === true : !pr.viewerDidAuthor;
+    return canReviewPr(shared, pr);
   }
 
   function renderThread(thread, options) {
@@ -861,48 +809,6 @@ export function createDetail({ element, host = element, state: shared = createDe
       draftReply: drafts.get(shared.selected)?.replies.get(thread.id),
       formatTime: options?.inDiff ? inlineCommentTime : undefined,
       displayNames: !mobile && options?.inDiff});
-  }
-
-  // Mac thread card: a disclosure row ("Line 12", status, comment count, and the first
-  // comment while closed) over the diff hunk, the comments and an inline Reply/Resolve row.
-  function threadCard(thread, expanded) {
-    const comments = thread.comments ?? [];
-    const first = comments[0];
-    const count = `${comments.length} ${comments.length === 1 ? "comment" : "comments"}`;
-    const status = thread.resolved
-      ? `<span class="thread-card-status resolved">${icon("done", "", "checkmark.circle.fill")}Resolved</span>`
-      : `<span class="thread-card-status">${icon("bubble", "", "bubble.left.fill")}Unresolved</span>`;
-    const draft = drafts.get(shared.selected)?.replies.get(thread.id);
-    const hunk = first?.diffHunk ? `<pre class="thread-card-hunk">${escape(first.diffHunk)}</pre>` : "";
-    const comment = item => `<div class="thread-card-comment"><header>
-      ${avatar(login(item.author), undefined, item.authorAvatar ?? item.author?.avatarUrl)}
-      <strong>${escape(login(item.author))}</strong><small>${relativeAge(item.createdAt)}</small></header>
-      <div class="markdown">${markdown(item.body)}</div></div>`;
-    return `<details class="thread-card ${thread.resolved ? "resolved" : "unresolved"}" ${expanded ? "open" : ""}>
-      <summary>${icon("chevron", "", "chevron.right")}<span class="thread-card-line">${thread.subjectType === "FILE" ? "File comment" : thread.line ? `Line ${escape(lineLabel(thread))}` : "Thread"}</span>
-        ${status}${thread.outdated ? '<span class="muted thread-card-outdated">Outdated</span>' : ""}<small>${count}</small>
-        ${first ? `<span class="thread-card-preview">${escape((first.body ?? "").replace(/[*_`]/g, "").replace(/\s+/g, " "))}</span>` : ""}</summary>
-      <div class="thread-card-body">${hunk}${comments.map(comment).join("")}${threadPageControl(thread)}
-        ${thread.viewerCanReply !== false ? `<form class="diff-thread-reply thread-card-reply" data-write="reply" data-thread="${escape(thread.id)}">
-          <textarea name="body" rows="1" aria-label="Reply" placeholder="Reply…" required>${escape(draft?.body ?? "")}</textarea>
-          <button class="secondary" type="submit" ${draft?.body?.trim() ? "" : "disabled"}>Reply</button>
-          </form>` : ""}
-        ${canResolveThread(thread) ? button(thread.resolved ? "Unresolve" : "Resolve", thread.resolved ? "unresolveThread" : "resolveThread", thread.id) : ""}</div>
-    </details>`;
-  }
-
-  // Unresolved threads: pinned above the timeline, grouped by file in path order.
-  function unresolvedSection(threads) {
-    const files = new Map();
-    for (const thread of threads) {
-      const file = thread.path || "General";
-      files.set(file, [...files.get(file) ?? [], thread]);
-    }
-    const groups = [...files].sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0).map(([file, list]) =>
-      `<div class="thread-group"><p class="thread-group-path">${escape(file)}</p>
-        ${list.sort((a, b) => (a.line ?? 0) - (b.line ?? 0)).map(thread => threadCard(thread, threads.length === 1 || expandedThreads.has(thread.id))).join("")}</div>`).join("");
-    return `<section class="unresolved-threads"><h3>${icon("bubble", "", "exclamationmark.bubble.fill")}
-      ${threads.length} unresolved ${threads.length === 1 ? "thread" : "threads"}</h3>${groups}</section>`;
   }
 
   const hasTicket = () => model.hasTicket(shared);
@@ -958,39 +864,11 @@ export function createDetail({ element, host = element, state: shared = createDe
     return [...anchors.values()];
   }
 
-  function needsRereview(pr) {
-    return pr.rerequested || pr.tier === 3;
-  }
-
-  function securityBanner() {
-    const alerts = shared.data?.securityAlerts ?? [];
-    if (shared.data?.errors?.securityAlerts) {
-      return `<p class="muted" role="status">Dependabot alerts unavailable. ${escape(shared.data.errors.securityAlerts)}</p>`;
-    }
-    if (!alerts.length) return "";
-    const severities = ["low", "moderate", "high", "critical"];
-    const severity = severities[Math.max(...alerts.map(alert => severities.indexOf(alert.severity)))];
-    if (!severity) return "";
-    const packages = [...new Set(alerts.map(alert => alert.package))];
-    const names = new Intl.ListFormat(undefined, { style: "long", type: "conjunction" }).format(packages);
-    const single = alerts.length === 1;
-    const sentence = single
-      ? `a <strong>${severity}</strong> severity Dependabot alert on`
-      : `${alerts.length} Dependabot alerts, up to <strong>${severity}</strong> severity, on`;
-    let url;
-    try { url = new URL(alerts[0].url); } catch { return ""; }
-    if (url.protocol !== "https:" || url.username || url.password) return "";
-    if (!single) url.pathname = url.pathname.replace(/\/[^/]+$/, "");
-    return `<a class="security-alert ${severity}" href="${escape(url.href)}" data-external>
-      ${icon("shieldWarning")}<span>Merging this pull request will resolve ${sentence} ${escape(names)}</span></a>`;
-  }
-
-  // The phone overview is Vue: the header and the overview sections mount into these placeholders.
-  // The security banner stays a string until it converts.
+  // The phone overview is Vue: the header, banners and overview sections mount into these placeholders.
   function phoneOverview() {
     return `
       <div data-island="header" data-phone></div>
-      ${securityBanner()}
+      <div data-island="banners"></div>
       <div data-island="phoneOverview"></div>`;
   }
 
@@ -1034,7 +912,7 @@ export function createDetail({ element, host = element, state: shared = createDe
     if (!shared.selected || shared.tab !== "files" || !path || fileContents !== undefined || isFolded(path)) rebuilt.select(null);
     if (!shared.selected || shared.tab !== "files" || !path || fileContents !== undefined || isFolded(path) || !visiblePreviewKind()) filePreview.select(null);
     const focusedField = document.activeElement?.matches?.("[data-diff-find], [data-file-filter]") ? document.activeElement : undefined;
-    const expandedReview = element.querySelector(".phone-review-composer.expanded")?.getAttribute("aria-label");
+    shared.expandedReview = element.querySelector(".phone-review-composer.expanded")?.getAttribute("aria-label");
     const focusedDivider = document.activeElement?.matches?.(fileListDivider);
     const focusedDiff = document.activeElement?.matches?.(".diff-stream-scroll") &&
       element.contains(document.activeElement);
@@ -1051,9 +929,9 @@ export function createDetail({ element, host = element, state: shared = createDe
       return;
     }
     const pr = source();
-    const finalBlock = mergeVisible && mergeConfirmationBlock(pr);
+    const finalBlock = shared.mergeVisible && mergeConfirmationBlock(pr);
     if (finalBlock) {
-      mergeVisible = undefined;
+      shared.mergeVisible = undefined;
       message = finalBlock;
     }
     const onDetail = shared.tab === "conversation" || shared.tab === "ticket";
@@ -1070,7 +948,7 @@ export function createDetail({ element, host = element, state: shared = createDe
     paintDetail(`
       ${mobile ? '<div data-island="phoneNavigation"></div>' : `
         ${focused ? reviewButton(`#${pr.number ?? ""} ${pr.title ?? ""}`, "focusFold", shared.focusFolded ? "down" : "chevron", {kind:"focus-strip"}) : ""}
-        ${!focused || !shared.focusFolded ? `<div data-island="header"></div>${securityBanner()}${actionBar(pr)}${composer && !mergeVisible ? reviewComposer(false) : ""}<div data-island="tabs"></div>` : ""}
+        ${!focused || !shared.focusFolded ? `<div data-island="header"></div><div data-island="banners"></div><div data-island="actionBar"></div>${shared.composer && !shared.mergeVisible ? '<div data-island="reviewComposer"></div>' : ""}<div data-island="tabs"></div>` : ""}
       `}
       ${phoneDiff && commit && !reviewingChanges() ? `<div class="phone-commit-banner">${icon("merge", "", "arrow.triangle.branch")}
         <span>Commit ${escape(commit.slice(0, 7))} only · comment on all commits</span></div>` : ""}
@@ -1086,18 +964,22 @@ export function createDetail({ element, host = element, state: shared = createDe
           ${readingKey ? '<div class="reading-content">' : ""}${mobile && onDetail ? phoneOverview() : ""}${panel()}${readingKey ? "</div>" : ""}` :
           showingTicket ? `<div class="reading-content">${mobile ? phoneOverview() : ""}${ticketSlot}</div>` : detailLoadStatus()}
       </div>
-      ${mobile && onDetail ? actionBar(pr) : ""}
+      ${mobile && onDetail ? '<div data-island="actionBar"></div>' : ""}
       ${mobile && visible && shared.tab === "files" ? fileStepper() : ""}
-      ${!mobile && visible && visibleTab() === "conversation" && !/merged|closed/i.test(shared.data.state ?? pr.state ?? "") ? desktopComment() : ""}
-      ${mergeVisible ? mergeConfirmation(pr) : mobile && composer ? reviewComposer(true) : ""}
+      ${!mobile && visible && visibleTab() === "conversation" && !/merged|closed/i.test(shared.data.state ?? pr.state ?? "") ? '<div data-island="commentForm"></div>' : ""}
+      ${shared.mergeVisible ? '<div data-island="mergeConfirmation"></div>' : mobile && shared.composer ? '<div data-island="reviewComposer"></div>' : ""}
       ${mobile && shared.tab === "files" && path === outdatedSheetPath && outdatedSheetPath ? outdatedSheet() : ""}
     `, showingTicket);
     syncFileDivider?.();
     if (focusedDivider) element.querySelector(fileListDivider)?.focus({ preventScroll: true });
     readingZoom.mount(element.querySelector(".review-content"), readingKey, settings[readingKey]);
+    const note = element.querySelector(".review-composer .composer-message");
+    if (note) {
+      note.textContent = message;
+      note.hidden = !message;
+    }
     const dialog = element.querySelector("dialog.review-sheet");
     if (dialog) {
-      if (dialog.matches(".phone-review-composer")) mountPhoneReviewDetent(dialog, expandedReview === dialog.getAttribute("aria-label"));
       dialog.showModal();
     }
     const host = element.querySelector(".diff-stream-scroll");
@@ -1117,7 +999,7 @@ export function createDetail({ element, host = element, state: shared = createDe
       updateStreamFile(path, host.scrollLeft > 0);
       if (focusedDiff) host.focus({ preventScroll: true });
     }
-    if (mobile && inlineTarget) openIphoneInlineSheet(element, inlineSheet);
+    if (mobile && shared.inlineTarget) openIphoneInlineSheet(element, inlineSheet);
     labelPicker.position();
     reviewerPicker.position();
     const fileRows = element.querySelector(".mac-file-rows");
@@ -1144,443 +1026,15 @@ export function createDetail({ element, host = element, state: shared = createDe
   }
 
 
-  function finishedMergeState(pr) {
-    const state = (shared.data?.state ?? pr.state ?? "").toLowerCase();
-    return state === "closed" || state === "merged" ? state : "";
-  }
-
-  function finalMergeBlock(pr) {
-    const finished = finishedMergeState(pr);
-    if (finished) return `Already ${finished}`;
-    if (queueDetail?.inQueue) return "In the merge queue";
-    if (mergeLater?.updatingBranch && mergeLater.head === pr.updatedSha && mergeLater.base === pr.baseRef) {
-      return "GitHub accepted the branch update. Waiting for the new revision.";
-    }
-    if (pr.mergeStatus?.final) return pr.mergeStatus.reasons?.[0] || "This can’t be merged";
-    return "";
-  }
-
-  function stackMergeBlock(pr) {
-    if (finishedMergeState(pr) || !authoredByViewer(pr) || pr.nativeStack || !(pr.stackPosition > 1)) return "";
-    return pr.stackBase ? `Merge #${pr.stackBase.number} first` : "Merge its base first";
-  }
-
-  function stackMergeLink(pr, phone = false) {
-    if (finishedMergeState(pr) || !pr.stackBase) return "";
-    const label = pr.nativeStack ? `Open base PR #${pr.stackBase.number}`
-      : phone ? `Merge #${pr.stackBase.number} first` : `Open #${pr.stackBase.number} to merge first`;
-    if (phone) return `<button class="verdict-row" type="button" data-detail="openPR" data-value="${escape(pr.stackBase.id)}">
-      ${icon(pr.nativeStack ? "stack" : "lock")}<span>Merge order</span><small>${escape(label)}</small>${icon("chevron")}</button>`;
-    return reviewButton(label, "openPR", pr.nativeStack ? "stack" : "lock", {value:pr.stackBase.id});
-  }
-
-  function mergeBlock(pr) {
-    const finalBlock = finalMergeBlock(pr);
-    if (finalBlock) return finalBlock;
-    return stackMergeBlock(pr) || pr.mergeStatus?.reasons?.[0] ||
-      (!pr.nativeStack && pr.stackPosition > 1 ? "Merge its base first" : "") ||
-      (hasRunningChecks(pr) ? "Checks still running" : "");
-  }
-
   const hasRunningChecks = (pr) => model.hasRunningChecks(shared, pr);
-
-  function mergeConfirmationBlock(pr) {
-    const blocker = finalMergeBlock(pr) || stackMergeBlock(pr);
-    if (blocker || !mergeVisible) return blocker;
-    const {checksOverride, bypassReasons} = mergeVisible;
-    const status = pr.mergeStatus;
-    if (hasRunningChecks(pr) || checksOverride) {
-      if (!checksOverride || !status?.canOverrideChecks ||
-          Boolean(bypassReasons) !== Boolean(status.requiresBypass) ||
-          JSON.stringify(checksOverride) !== JSON.stringify(status.reasons)) {
-        return "The checks or merge requirements changed. Open the merge confirmation again.";
-      }
-    }
-    return "";
-  }
-
-  // The action bar draws from the inbox PR, so it is up before the detail arrives.
-  function actionBar(pr) {
-    const stackBlock = stackMergeBlock(pr);
-    const blocker = pr.mergeRequest?.status === "failed" ? `Merge failed — ${pr.mergeRequest.message}` : mergeBlock(pr);
-    if (finishedMergeState(pr)) return mobile ? "" : `<div class="review-actions desktop-actions"><div class="review-actions-row">
-      ${reviewButton("Merge…", "mergeForm", "merge", {disabled:true})}<small class="merge-reason">${escape(blocker)}</small>
-      </div></div>`;
-    const canApprove = canReview(pr);
-    const canSetDraft = isOpen(pr) && (pr.viewerDidAuthor === true || (shared.data?.canUpdate ?? pr.canUpdate) === true);
-    const draftAction = pr.draft ? "ready" : "draft";
-    const draftTitle = pr.draft ? "Ready for review" : "Convert to draft";
-    const mergeAvailable = mergeMethods().length > 0 && !finalMergeBlock(pr) && !stackBlock;
-    const waiting = hasRunningChecks(pr);
-    const canMerge = mergeAvailable && !waiting;
-    const bypass = !stackBlock && pr.mergeStatus?.requiresBypass;
-    const mergeLabel = !waiting && bypass ? "Merge, bypassing rules…" : pr.mergeQueueEnabled ? "Add to merge queue…" : "Merge…";
-    const mergeChoices = canMerge ? mergeMethodMenu(mergeLabel, bypass) : "";
-    const overrideLabel = `${pr.mergeQueueEnabled ? "Queue" : "Merge"} with unfinished checks${bypass ? ", bypassing rules" : ""}`;
-    const overrideChecks = mergeAvailable && pr.mergeStatus?.canOverrideChecks
-      ? reviewButton(`${overrideLabel}…`, "mergeWithUnfinishedChecks", bypass ? "shieldWarning" : "clock")
-      : "";
-    const queuedLabel = queued.length ? `${queued.length} line ${queued.length === 1 ? "comment" : "comments"} queued · Review` : "";
-    const rerequested = !mobile && needsRereview(pr)
-      ? `<span class="review-rerequested" title="Your re-review was requested" role="img" aria-label="Your re-review was requested">${icon("refresh", "", "arrow.clockwise.circle.fill")}</span>` : "";
-    const approved = !mobile && pr.viewerReviewState === "approved";
-    const approve = (prominent = false) => reviewButton("Approve", "approve",
-      mobile ? prominent ? "approveSeal" : "approveSealOutline" : approved ? "doneFilled" : "done", {
-      kind: approved ? "approve-action approved" : prominent ? "approve-prominent" : "approve-action",
-      hiddenTitle: mobile && !prominent,
-    });
-    let main = reviewButton(mobile ? "Comment" : "Submit review", "compose", "bubble", {
-      value: mobile && !queued.length ? "comment" : "review", kind:"phone-primary", symbol: mobile ? "bubble.left" : undefined,
-    });
-    if (mobile) {
-      switch (pr.phonePrimary) {
-        case "merge":
-          if (canMerge) main = reviewButton("Merge", "mergeForm", "merge", {kind:"phone-primary merge-prominent"});
-          break;
-        case "approve": main = approve(true); break;
-        case "whyItFailed":
-          if (pr.conflicted || hasFailingChecks(pr)) {
-            main = reviewButton(pr.conflicted ? "Open in browser" : "See the failing build",
-              pr.conflicted ? "browse" : "failingRun", pr.conflicted ? "external" : "cross", {kind:"phone-primary failure-prominent"});
-          }
-          break;
-        case "askForReview":
-          main = reviewButton("Ask for a review", "tab", "personPlus", {value:"reviewers",kind:"phone-primary merge-prominent"}); break;
-      }
-    }
-    const draftLabel = draftTitle + (authoredByViewer(pr) ? "" : "…");
-    const mergeLaterActions = [
-      ...(mergeLater?.autoMerge ? (mergeLater.queue ? ["queue"] : mergeLater.methods ?? []).map(method =>
-        reviewButton(mergeLater.methods?.length > 1 ? `Merge when ready (${label(method)})…` : "Merge when ready…",
-          "autoMerge", "clock", {value:method})) : []),
-    ].join("");
-    const moreMenu = mobile ? `
-      ${reviewButton("Close pull request", "close", "cross", {kind:"negative"})}
-      <hr>
-      ${reviewButton("Copy link", "copyLink", "link")}
-      ${reviewButton("Open in browser", "browse", "compass")}
-      <hr>
-      ${canSetDraft ? reviewButton(draftLabel, draftAction, pr.draft ? "paperPlane" : "pencil", {symbol:pr.draft ? "paperplane" : "pencil.and.outline"}) : ""}
-      ${mergeChoices}
-      ${overrideChecks}
-      ${mergeLaterActions}
-      ${canApprove ? reviewButton("Approve with comment…", "compose", "check", {value:"APPROVE",symbol:"checkmark.bubble"}) : ""}
-      ${reviewButton("Comment", "compose", "bubble", {value:"comment",symbol:"bubble.left"})}` : `
-        ${reviewButton("Comment", "compose", "bubble", {value:"comment"})}
-        ${canApprove ? reviewButton("Approve with comment…", "compose", "check", {value:"APPROVE"}) : ""}
-        ${canApprove ? reviewButton("Request changes", "compose", "", {value:"REQUEST_CHANGES"}) : ""}
-        ${canSetDraft ? reviewButton(draftLabel, draftAction, "") : ""}
-        ${overrideChecks}
-        ${mergeLaterActions}
-        ${reviewButton("Open in browser", "browse", "external")}
-        ${reviewButton("Copy link", "copyLink", "")}
-        ${reviewButton("Copy Title", "copyTitle", "")}
-        ${reviewButton("Reload", "reload", "")}
-        ${reviewButton("Mute repository", "muteRepo", "bell")}
-        ${reviewButton("Mute author", "muteAuthor", "bell")}
-        ${reviewButton("Close pull request", "close", "", {kind:"negative"})}`;
-    const more = `<details class="review-more pr-action-menu"><summary aria-label="More actions" title="More actions">${icon("more")}</summary>
-      <div class="review-menu phone-menu-surface">${moreMenu}</div></details>`;
-    return `<div class="review-actions ${mobile ? "phone-actions" : "desktop-actions"}">
-      ${queueStatus() || mergeLater?.autoMergeEnabled ? `<p class="muted merge-progress" role="status">${escape(queueStatus() || "GitHub auto-merge is enabled.")}</p>` : ""}
-      ${mobile && queuedLabel ? reviewButton(queuedLabel, "compose", "", {value:"review",kind:"queue-action"}) : ""}
-      <div class="review-actions-row">
-        ${rerequested}
-        ${mobile ? main : canApprove ? approve() : ""}
-        ${mobile && canApprove && !main.includes("approve-prominent") ? approve() : ""}
-        ${mobile && canApprove ? reviewButton("Request changes", "compose", "bubble", {value:"REQUEST_CHANGES",hiddenTitle:true,symbol:"exclamationmark.bubble"}) : ""}
-        ${mobile ? "" : `${main}<span class="action-divider"></span>${reviewButton(mergeLabel, "mergeForm", "merge",
-          {disabled:!canMerge, label:bypass ? "Merge…" : "Merge", symbol:bypass ? "exclamationmark.shield" : "arrow.triangle.merge"})}${mergeChoices}
-          ${stackMergeLink(pr)}
-          ${blocker && !(pr.stackBase && blocker === stackBlock) ? `<small class="merge-reason">${escape(blocker)}</small>` : ""}`}
-        ${mergeLater?.updateBranch ? reviewButton("Update branch…", "updateBranch", "refresh") : ""}
-        ${more}
-        ${!mobile && queuedLabel ? reviewButton(`Draft · ${queued.length}`, "compose", "", {value:"review",kind:"queue-action"}) : ""}
-      </div>
-    </div>`;
-  }
-
-  function reviewComposer(sheet) {
-    if (sheet) return phoneReviewComposer();
-    if (composer !== "comment") return macReviewComposer();
-    const heading = "Comment";
-    const block = `<div class="composer-header"><h3>${heading}</h3>${button("Cancel", "cancelCompose")}</div>
-      <form data-write="comment">
-        <label><span class="sr-only">${heading}</span><textarea name="body" placeholder="Write a comment…" required>${escape(draftQuote)}</textarea></label>
-        <div class="activity-actions"><button class="primary" name="event" value="COMMENT">${heading}</button></div>
-      </form>`;
-    return `<section class="review-composer" aria-label="${heading}">${block}
-      <p class="composer-message" role="status" ${message ? "" : "hidden"}>${escape(message)}</p></section>`;
-  }
-
-  // Review composer: header, summary editor, queued inline comments, footer.
-  function macReviewComposer() {
-    const kind = composer === "APPROVE" || composer === "REQUEST_CHANGES" ? composer : "COMMENT";
-    const canReact = canReview(source());
-    const open = isOpen(source());
-    const choose = (label, value, disabled) =>
-      `<button type="submit" class="${kind === value ? "primary" : "secondary"}" name="event" value="${value}"${disabled ? " disabled" : ""}>${label}</button>`;
-    const repo = source().repo?.fullName ?? source().repo ?? "";
-    return `<section class="review-composer mac-review-composer" aria-label="Submit review">
-      <div class="composer-header"><h3>Review</h3><span class="composer-ref">${escape(repo)}#${escape(source().number ?? "")}</span>
-        <label class="composer-preview">Preview<input type="checkbox" data-detail-input="preview" role="switch"></label></div>
-      <form data-write="review">
-        <div class="composer-editor"><textarea name="body" placeholder="Add a review summary…">${escape(drafts.get(shared.selected)?.summary)}</textarea>
-          <div class="markdown composer-preview-body" hidden></div></div>
-        ${queued.length ? `<ul class="queue">${queued.map((item,i) => `<li><span>${escape(item.path)}:${escape(lineLabel(item))} · ${escape(item.body)}</span>${button("Remove", "removeLine", i)}</li>`).join("")}</ul>` : ""}
-        <p class="composer-message" role="status" ${message ? "" : "hidden"}>${escape(message)}</p>
-        <div class="composer-footer"><small>${mac ? "⌘↵" : "Ctrl+Enter"} to submit</small><span></span>
-          ${button("Cancel", "cancelCompose")}
-          ${choose("Comment", "COMMENT")}
-          ${canReact ? `${choose("Request changes", "REQUEST_CHANGES", !open)}${choose("Approve", "APPROVE", !open)}` : ""}
-        </div>
-      </form></section>`;
-  }
-
-  function phoneReviewComposer() {
-    const comment = composer === "comment";
-    const draft = comment ? draftQuote : drafts.get(shared.selected)?.summary;
-    const reviewLines = comment ? [] : queued;
-    const requestChanges = composer === "REQUEST_CHANGES";
-    const approve = composer === "APPROVE";
-    const heading = requestChanges ? "Request changes" : approve ? "Approve" : "Comment";
-    const submit = requestChanges ? "Request" : approve ? "Approve" : "Post";
-    const prompt = requestChanges ? "What needs to change?" : approve ? "Anything to add? Optional." : "Say something useful.";
-    const disabled = !approve && !draft?.trim() && !reviewLines.length;
-    return `<dialog class="review-composer review-sheet phone-review-composer" aria-label="${heading}">
-      <button class="phone-review-detent" type="button" aria-label="Expand review sheet" aria-expanded="false"></button>
-      <form data-write="${comment ? "comment" : "review"}">
-        <header class="composer-header">${button("Cancel", "cancelCompose")}<h3>${heading}</h3>
-          <button type="submit" name="event" value="${requestChanges || approve ? composer : "COMMENT"}"${disabled ? " disabled" : ""}>${submit}</button></header>
-        <textarea name="body" aria-label="${heading}" placeholder="${prompt}"${comment ? " required" : ""} autofocus>${escape(draft)}</textarea>
-        ${reviewLines.length ? `<section class="phone-review-queue"><strong>${reviewLines.length} line ${reviewLines.length === 1 ? "comment" : "comments"} will be posted with this review</strong>
-          <ul class="queue">${reviewLines.map((item, i) => `<li><div><code>${escape(item.path)}:${escape(lineLabel(item))}</code>
-            <div class="markdown">${markdown(item.body)}</div></div>${reviewButton("Remove queued comment", "removeLine", "trash",
-              {kind:"negative", value:i, hiddenTitle:true})}</li>`).join("")}</ul></section>` : ""}
-      </form>
-      <p class="composer-message" role="status" ${message ? "" : "hidden"}>${escape(message)}</p>
-    </dialog>`;
-  }
-
-  function mountPhoneReviewDetent(dialog, expanded) {
-    const handle = dialog.querySelector(".phone-review-detent");
-    function setExpanded(next) {
-      expanded = next;
-      dialog.classList.toggle("expanded", next);
-      handle.setAttribute("aria-expanded", String(next));
-      handle.setAttribute("aria-label", next ? "Minimize review sheet" : "Expand review sheet");
-    }
-    setExpanded(expanded);
-    // The keyboard shrinks only the visual viewport; keep the sheet inside it.
-    const viewport = dialog.ownerDocument.defaultView.visualViewport;
-    function fit() {
-      if (!dialog.isConnected) return ["resize", "scroll"].forEach(name => viewport.removeEventListener(name, fit));
-      const inset = Math.max(0, Math.round(innerHeight - viewport.height - viewport.offsetTop));
-      dialog.style.setProperty("--review-viewport-height", `${Math.round(viewport.height)}px`);
-      if (inset > 70) dialog.style.setProperty("--review-bottom", `${inset + 8}px`);
-      else dialog.style.removeProperty("--review-bottom");
-    }
-    if (viewport) { ["resize", "scroll"].forEach(name => viewport.addEventListener(name, fit)); fit(); }
-    bindSheetHandle(handle, {
-      isSwipe: (distance) => Math.abs(distance) >= 26,
-      onTap: () => setExpanded(!expanded),
-      onSwipeUp: () => setExpanded(true),
-      onSwipeDown: () => setExpanded(false),
-    });
-  }
-
-  function desktopComment() {
-    const value = drafts.get(shared.selected)?.comment ?? "";
-    return `<form class="desktop-comment" data-write="comment">
-      <label><span class="sr-only">Leave a comment</span><textarea name="body" placeholder="Leave a comment…" required>${escape(value)}</textarea></label>
-      <div><small>${mac ? "⌥⌘↵" : "Ctrl+Alt+Enter"} to send</small><button ${value.trim() ? "" : "disabled"}>Comment</button></div></form>`;
-  }
-
-  // Mac draws the gutter symbol on an opaque disc; the icon's own background is its mask.
-  const glyph = name => mobile ? icon(name) : `<span class="timeline-glyph">${icon(name)}</span>`;
-
-  function timelineEvent(item) {
-    const actor = mobile ? login(item.actor) : item.actor?.name || login(item.actor);
-    const age = relativeAge(item.createdAt);
-    const kind = item.__typename ?? item.kind ?? item.type ?? "";
-    if (/ReadyForReview/i.test(kind)) {
-      return `<div class="timeline-event">${glyph("eye")}${avatar(actor, undefined, item.actor?.avatarUrl)}<strong>${escape(actor)}</strong><span>marked this pull request as ready for review</span><small>${age}</small></div>`;
-    }
-    if (kind === "ConvertToDraftEvent") {
-      return `<div class="timeline-event">${glyph("pencil")}${avatar(actor, undefined, item.actor?.avatarUrl)}<strong>${escape(actor)}</strong><span>converted this pull request to draft</span><small>${age}</small></div>`;
-    }
-    if (/LabeledEvent|UnlabeledEvent/i.test(kind) && item.label?.name) {
-      return `<div class="timeline-event">${glyph("tag")}${avatar(actor, undefined, item.actor?.avatarUrl)}<strong>${escape(actor)}</strong><span>${/Unlabeled/i.test(kind) ? "removed" : "added"}</span>
-        ${prLabelChip(item.label)}${mobile ? "" : "<span>label</span>"}<small>${age}</small></div>`;
-    }
-    return "";
-  }
-
-  function commitEvent(commits) {
-    const first = commits[0];
-    const author = typeof first.author === "string" ? first.author
-      : (!mobile && first.author?.name) || first.author?.user?.login || first.author?.login || first.author?.name;
-    const byline = author ? `${avatar(author, undefined, first.author?.avatarUrl ?? first.author?.user?.avatarUrl)}<strong>${escape(author)}</strong>` : "";
-    const age = `<small>${relativeAge(first.createdAt)}</small>`;
-    const shortSha = commit => escape((commit.sha ?? commit.oid ?? "").slice(0, 7));
-    const subject = commit => escape(String(commit.messageHeadline ?? commit.message ?? "").split("\n")[0]);
-    if (commits.length === 1) {
-      return `<div class="timeline-event commit-line">${glyph("branch")}${byline}<span>pushed <code>${shortSha(first)}</code></span>${mobile ? age : ""}
-        <p>${subject(first)}</p>${mobile ? "" : age}</div>`;
-    }
-    return `<details class="timeline-event commit-line"><summary>${glyph("branch")}${byline}<span>pushed ${commits.length} commits</span>${age}</summary>
-      ${commits.map(commit => `<p><code>${shortSha(commit)}</code> ${subject(commit)}</p>`).join("")}</details>`;
-  }
-
-  // Mac review event: a review with no text is one timeline line,
-  // a tinted state symbol, avatar, name and a sentence, not a comment card.
-  function reviewEventRow(item) {
-    const state = String(item.state ?? "").toLowerCase();
-    const [name, symbol, tone, sentence] = {
-      approved: ["doneFilled", "checkmark.circle.fill", "good", "approved these changes"],
-      changes_requested: ["cross", "xmark.circle.fill", "danger", "requested changes"],
-      dismissed: ["back", "arrow.uturn.backward.circle", "neutral", "had a review dismissed"],
-      pending: ["clock", "clock", "orange", "has a pending review"],
-    }[state] ?? ["bubble", "bubble.left", "neutral", "reviewed"];
-    const author = login(item.author);
-    const shown = item.authorName || author.charAt(0).toUpperCase() + author.slice(1);
-    return `<div class="timeline-event review-event"><span class="timeline-glyph tone-${tone}">${icon(name, "", symbol)}</span>${avatar(author, undefined, item.authorAvatar)}<strong>${escape(shown)}</strong><span>${sentence}</span><small>${relativeAge(item.createdAt)}</small></div>`;
-  }
-
-  // iPhone timeline comment: comments, reviews, pinned requests and quote replies.
-  function timelineComment(item, { canQuote = false, reply = false } = {}) {
-    const author = login(item.author);
-    const state = String(item.state ?? "").toLowerCase();
-    const verdict = {approved:"approved", changes_requested:"requested changes", commented:"reviewed", dismissed:"review dismissed"}[state];
-    const bot = item.authorIsBot || item.author?.isBot || author.endsWith("[bot]");
-    const quote = canQuote && item.body?.trim() ? reviewButton("Quote reply", "quoteComment", "reply", {
-      value: item.body, kind: "activity-quote", hiddenTitle: true, symbol: "arrowshape.turn.up.left",
-    }) : "";
-    return `<article class="timeline-comment${reply ? " quote-reply" : ""}">
-      <header>${avatar(author, undefined, item.authorAvatar)}<strong>${escape(author)}</strong>${bot ? '<span class="bot-tag">bot</span>' : ""}${verdict
-        ? `<span class="verdict${state === "changes_requested" ? " negative" : ""}">${verdict}</span>` : ""}<small>${relativeAge(item.createdAt)}</small>${quote}</header>
-      ${item.body?.trim() ? `<div class="markdown">${markdown(item.body)}</div>` : ""}
-    </article>`;
-  }
-
-  // iPhone thread: path link, status label, plain comment rows, Reply and Resolve.
-  function phoneThread(thread) {
-    const draft = drafts.get(shared.selected)?.replies.get(thread.id);
-    const path = thread.path ? `<button type="button" class="thread-path" data-detail="file" data-value="${escape(thread.path)}">
-      <span>${escape(thread.path)}${thread.line ? `:${escape(lineLabel(thread))}` : ""}</span>${icon("chevron")}</button>` : "";
-    const status = thread.resolved
-      ? `<span class="thread-label resolved">${icon("doneFilled", "", "checkmark.circle.fill")}<span class="thread-status">Resolved</span></span>`
-      : `<span class="thread-label unresolved">${icon("bubble", "", "bubble.left.fill")}<span class="thread-status">Unresolved</span></span>`;
-    const outdated = thread.outdated ? '<span class="muted">Outdated</span>' : "";
-    const comments = (thread.comments ?? []).map(item => `<div class="thread-comment">
-      <header>${avatar(login(item.author), undefined, item.authorAvatar)}<strong>${escape(login(item.author))}</strong><small>${relativeAge(item.createdAt)}</small></header>
-      <div class="markdown">${markdown(item.body)}</div></div>`).join("");
-    return `<article class="thread phone-thread ${thread.resolved ? "resolved" : "unresolved"}">
-      ${path}<div class="thread-labels">${status}${outdated}</div>
-      <div class="thread-comments">${comments}${threadPageControl(thread)}</div>
-      <div class="thread-actions">${thread.viewerCanReply !== false ? button("Reply", "replyForm", thread.id) : ""}
-        ${canResolveThread(thread) ? button(thread.resolved ? "Unresolve" : "Resolve",
-          thread.resolved ? "unresolveThread" : "resolveThread", thread.id) : ""}</div>
-      ${thread.viewerCanReply !== false ? `<div data-reply="${escape(thread.id)}" ${draft?.open ? "" : "hidden"}>
-        ${form("reply", "Reply", `data-thread="${escape(thread.id)}"`, "Write a reply…", draft?.body)}</div>` : ""}
-    </article>`;
-  }
-
-
-  function conversation() {
-    const pr = source();
-    const reviews = [...(shared.data.reviews ?? [])].sort((a,b) => activityDate(a) - activityDate(b));
-    const comments = [...(shared.data.comments ?? [])].sort((a,b) => activityDate(a) - activityDate(b));
-    const requests = outstandingChangeRequests(reviews);
-    const requestIds = new Set(requests.map(review => review.id).filter(Boolean));
-    const threads = shared.data.threads ?? [];
-    const unpinned = threads.filter(thread => !requestIds.has(thread.comments?.[0]?.reviewId));
-    const pending = unpinned.filter(thread => !thread.resolved).sort(mobile
-      ? (a,b) => activityDate(a.comments?.[0]) - activityDate(b.comments?.[0])
-      : (a,b) => String(a.path ?? "General").localeCompare(b.path ?? "General") || (a.line ?? 0) - (b.line ?? 0));
-    const settled = unpinned.filter(thread => thread.resolved);
-    const commits = shared.data.commits ?? [];
-    const canQuote = mobile || !/merged|closed/i.test(shared.data.state ?? pr.state ?? "");
-    const renderedReplies = new Set();
-    const pinned = requests.map(review => {
-      const own = review.id ? threads.filter(thread => thread.comments?.[0]?.reviewId === review.id) : [];
-      const submittedAt = activityDate(review);
-      const answered = (submittedAt && pr.headCommittedAt > submittedAt / 1000)
-        || (own.length && own.every(thread => thread.resolved));
-      const note = answered ? `<p class="muted">Answered since — stands until ${escape(login(review.author))} reviews again</p>` : "";
-      const noSummary = !review.body?.trim() && !own.length ? '<p class="muted">No summary.</p>' : "";
-      const replies = pinnedReplies(review, comments).filter(reply => {
-        if (renderedReplies.has(reply)) return false;
-        renderedReplies.add(reply);
-        return true;
-      });
-      if (mobile) return note + timelineComment(review, {canQuote}) + noSummary
-        + own.map(phoneThread).join("") + replies.map(reply => timelineComment(reply, {canQuote, reply: true})).join("");
-      return note + activity(review, {canQuote}) + noSummary
-        + own.map(thread => threadCard(thread, true)).join("")
-        + replies.map(reply => activity(reply, {canQuote})).join("");
-    }).join("");
-    const failed = (shared.data.checks ?? []).filter((item) => failingCheck.test(checkState(item)));
-    const section = (title, contents, extra = "") => `<section class="review-block conversation-card ${extra}"><h3>${title}</h3>${contents}</section>`;
-    const blockers =
-      (mobile && hasFailingChecks(pr) ? '<div data-island="failures"></div>' : failed.length ? section("Checks failing", failed.map((item) => reviewButton(item.name, "tab", "check", {value:"checks",kind:"negative"})).join("")) : "") +
-      (requests.length ? section("Changes requested", pinned) : "") +
-      (pending.length ? mobile ? section(`Unresolved threads (${pending.length})`, pending.map(phoneThread).join("")) : unresolvedSection(pending) : "") +
-      (pr.conflicted ? section("Conflicts", `<p class="muted">Conflicts with ${escape(pr.baseRef ?? "the base branch")}</p>`) : "");
-    const author = login(shared.data.author ?? pr.author);
-    const displayAuthor = mobile ? author : pr.authorDisplayName || author.charAt(0).toUpperCase() + author.slice(1);
-    // Mac timeline row: the author's 24pt avatar in the gutter beside each comment card.
-    const timelineEntry = item => mobile ? timelineComment(item, {canQuote})
-      : item.state && !item.body?.trim() ? reviewEventRow(item)
-      : `<div class="opening-event">${avatar(login(item.author), undefined, item.authorAvatar)}${activity(item, {canQuote})}</div>`;
-    const timelineReviews = reviews.filter(review => !requests.includes(review) && !requestIds.has(review.id)
-      && (review.body?.trim() || /^(approved|changes_requested)$/i.test(review.state)));
-    const entries = [
-      ...comments.filter(comment => !renderedReplies.has(comment)).map(comment => ({date: activityDate(comment), html: timelineEntry(comment)})),
-      ...timelineReviews.map(review => ({date: activityDate(review), html: timelineEntry(review)})),
-      ...(shared.data.timeline ?? []).map(event => ({date: activityDate(event), html: timelineEvent(event)})),
-      ...commits.map(commit => ({date: activityDate(commit), commits: [commit]})),
-    ].filter(entry => entry.html || entry.commits).sort((a,b) => a.date - b.date);
-    const chronological = [];
-    for (const entry of entries) {
-      const previous = chronological.at(-1);
-      if (entry.commits && previous?.commits) previous.commits.push(...entry.commits);
-      else chronological.push(entry);
-    }
-    const timeline = chronological.map(entry => entry.html ?? commitEvent(entry.commits)).join("");
-    const resolvedLabel = `${settled.length} resolved ${settled.length === 1 ? "thread" : "threads"}`;
-    const resolved = settled.length ? (mobile
-      ? `<button type="button" class="description-toggle" data-detail="resolvedConversation" aria-expanded="${showingResolved}">${showingResolved ? "Hide resolved threads" : resolvedLabel}</button>
-        ${showingResolved ? settled.map(phoneThread).join("") : ""}`
-      : `<details class="settled-threads"><summary>${resolvedLabel}</summary>
-      ${settled.map(thread => renderThread(thread)).join("")}</details>`) : "";
-    const body = shared.data.body || pr.body;
-    const bodyMarkup = markdown(body);
-    const count = chronological.length;
-    const pages = Object.keys(shared.data.conversationPages ?? {}).map(section => conversationControl(section)).join("");
-    const pageControls = pages ? `<div class="activity-actions conversation-pages">${pages}</div>` : "";
-    const panelErrors = Object.entries(shared.data.errors ?? {}).filter(([section]) => section !== "securityAlerts").map(([, failure]) => failure);
-    if (shared.data.linearError && !hasTicket()) panelErrors.push(shared.data.linearError);
-    const errors = panelErrors.map((item) => `<p class="muted">${escape(item.message ?? item)}</p>`).join("");
-    if (mobile) {
-      const history = count || settled.length ? section(`Conversation (${count})`, timeline + resolved, "conversation-history") : "";
-      const longBody = body && isLongDescription(body);
-      const toggle = longBody ? `<button type="button" class="description-toggle" data-detail="description" aria-expanded="${descriptionExpanded}">${descriptionExpanded ? "Less" : "More"}</button>` : "";
-      const description = body ? section("Description", `<div class="markdown${longBody && !descriptionExpanded ? " truncated" : ""}">${bodyMarkup}</div>${toggle}`, "description-card") : "";
-      return blockers + history + pageControls + description + errors;
-    }
-    const opening = `<div class="opening-event">${avatar(displayAuthor, undefined, pr.authorAvatarUrl ?? shared.data?.authorAvatar)}<article><header><strong>${escape(displayAuthor)}</strong> opened this pull request <small>${relativeAge(pr.created)}</small></header>
-      ${body ? `<div class="markdown">${bodyMarkup}</div>` : ""}</article></div>`;
-    return `${blockers}<section class="timeline-panel">${opening}${timeline}${resolved}${pageControls}</section>${errors}`;
-  }
-
-  function conversationControl(section) {
-    const page = shared.data?.conversationPages?.[section];
-    if (!page || page.complete) return "";
-    const name = section === "timeline" ? "timeline events" : section === "threads" ? "review threads" : section;
-    return page.cursor ? button(`Load more ${name}`, "conversationPage", section)
-      : `<small class="muted">Some ${escape(name)} are unavailable.</small>`;
-  }
+  const finishedMergeState = (pr) => mergeModel.finishedMergeState(shared, pr);
+  const finalMergeBlock = (pr) => mergeModel.finalMergeBlock(shared, pr);
+  const stackMergeBlock = (pr) => mergeModel.stackMergeBlock(shared, pr);
+  const mergeBlock = (pr) => mergeModel.mergeBlock(shared, pr);
+  const mergeConfirmationBlock = (pr) => mergeModel.mergeConfirmationBlock(shared, pr);
+  const mergeMethods = () => mergeModel.mergeMethods(shared);
+  const authoredByViewer = (pr) => mergeModel.authoredByViewer(shared, pr);
+  const needsRereview = mergeModel.needsRereview;
 
   async function loadConversationPage(section, threadId) {
     const active = shared.data;
@@ -1604,59 +1058,6 @@ export function createDetail({ element, host = element, state: shared = createDe
     } else {
       active.conversationPages[section] = result.page;
     }
-  }
-
-  function mergeMethods() {
-    if (source().mergeQueueEnabled) return ["queue"];
-    return (shared.data?.mergeMethods ?? ["merge", "squash", "rebase"]).map((item) =>
-      typeof item === "string" ? item.toLowerCase() : item.id);
-  }
-
-  function mergeMethodTitle(method) {
-    return {queue:"Add to merge queue", merge:"Create a merge commit", squash:"Squash and merge", rebase:"Rebase and merge"}[method] ?? label(method);
-  }
-
-  function mergeMethodMenu(title, bypass) {
-    const methods = mergeMethods();
-    const preferred = settings.defaultMergeMethod;
-    const ordered = methods.includes(preferred) ? [preferred, ...methods.filter(method => method !== preferred)] : methods;
-    if (mobile) ordered.reverse();
-    const choices = ordered.map(method =>
-      reviewButton(mergeMethodTitle(method) + (bypass ? ", Bypassing Rules…" : ""), "mergeForm", "", {value:method})).join("");
-    const label = mobile ? `${icon(bypass ? "shieldWarning" : "merge", "", bypass ? "exclamationmark.shield" : undefined)}
-      <span>${bypass ? "Merge, Bypassing Rules" : "Merge"}</span>${icon("chevron", "merge-submenu-chevron")}` : icon("down");
-    const reason = bypass && source().mergeStatus?.reasons?.join(" · ");
-    return `<details class="review-more merge-methods${mobile ? " phone-menu-surface" : ""}" aria-label="${escape(title)}">
-      <summary aria-label="${escape(mobile ? title : "Merge methods")}">${label}</summary>
-      <div class="${mobile ? "phone-merge-methods" : "review-menu"}">${mobile && reason ? `<p>${escape(reason)}</p>` : ""}${choices}</div>
-    </details>`;
-  }
-
-  function mergeConfirmation(pr) {
-    const {method, bypassReasons, checksOverride, stack, queue} = mergeVisible;
-    const blockedStack = bypassReasons?.length && stack?.pulls.length > 1;
-    const title = checksOverride ? `${queue ? "Queue" : "Merge"} with unfinished checks${bypassReasons ? " and bypass GitHub rules" : ""}?`
-      : bypassReasons ? "Merge, bypassing the rules?" : `Merge ${pr.repo ?? shared.data.repo ?? ""} #${pr.number ?? shared.data.number ?? ""}?`;
-    const lines = Number(shared.data.additions ?? pr.additions ?? 0) + Number(shared.data.deletions ?? pr.deletions ?? 0);
-    const fileCount = pr.changedFiles ?? shared.data.files?.length ?? 0;
-    const confirm = (queue ? "Add to merge queue" : mergeMethodTitle(method)) +
-      (checksOverride ? " with unfinished checks" : "") + (bypassReasons ? ", Bypassing Rules" : "");
-    const warning = bypassReasons || checksOverride;
-    return `<dialog class="review-sheet merge-confirmation${mobile ? " phone-material-surface" : ""}${warning ? " merge-bypass-confirmation" : ""}" aria-labelledby="merge-confirmation-title">
-      <h3 id="merge-confirmation-title" ${mobile ? 'tabindex="-1" autofocus' : ""}>${escape(title)}</h3>
-      ${warning ? `<p>${bypassReasons ? (blockedStack ? "Merge requirements: " : "Skips: ") : ""}${escape((bypassReasons ?? checksOverride).join(" · "))}.</p>` :
-        `<p>${escape(pr.title)}<br>${lines.toLocaleString()} lines across ${fileCount.toLocaleString()} files.</p>`}
-      ${checksOverride && !bypassReasons ? "<p>MergeRight will stop waiting. GitHub’s merge rules still apply.</p>" : ""}
-      ${pr.mergeStatus?.testMergeSha ? `<p class="muted">GitHub evaluated merge checks on test revision <code>${escape(pr.mergeStatus.testMergeSha.slice(0, 7))}</code>.</p>` : ""}
-      ${stack ? `<p>GitHub will ${queue ? "queue" : "merge"} these open pull requests into <strong>${escape(stack.base)}</strong>:</p>
-        <ol>${stack.pulls.map(pull => `<li>#${escape(pull.number)} ${escape(pull.title)}</li>`).join("")}</ol>` : ""}
-      ${blockedStack ? "<p>Resolve the listed requirements before merging this stack. A rule bypass applies to every included pull request.</p>" : ""}
-      <form data-write="merge">
-        <button type="submit" class="${warning ? "negative" : "primary"}" ${blockedStack ? "disabled" : ""}>${escape(confirm)}</button>
-        <button type="button" class="secondary" data-detail="cancelCompose" ${mobile ? "" : "autofocus"}>Cancel</button>
-      </form>
-      <p class="composer-message" role="status" ${message ? "" : "hidden"}>${escape(message)}</p>
-    </dialog>`;
   }
 
   function startsFolded(file) {
@@ -2169,10 +1570,10 @@ export function createDetail({ element, host = element, state: shared = createDe
   function fileConversation(filePath, draft) {
     if (commit) return "";
     const threads = (shared.data.threads ?? []).filter(thread => thread.path === filePath && thread.subjectType === "FILE");
-    const pending = queued.map((comment, index) => comment.path === filePath && comment.subjectType === "FILE"
+    const pending = shared.queued.map((comment, index) => comment.path === filePath && comment.subjectType === "FILE"
       ? `<article class="pending-line"><strong>Pending file comment</strong><p>${escape(comment.body)}</p>${button("Remove", "removeLine", index)}</article>` : "");
     const cards = threads.map(thread => renderThread(thread, {inDiff: true, expanded: expandedThreads.has(thread.id)}));
-    const controls = draft?.subjectType === "FILE" ? macInlineComposer(draft, queued.length) : "";
+    const controls = draft?.subjectType === "FILE" ? macInlineComposer(draft, shared.queued.length) : "";
     return [...cards, ...pending, controls].join("");
   }
 
@@ -2265,8 +1666,8 @@ export function createDetail({ element, host = element, state: shared = createDe
       const folded = isFolded(filePath);
       items.push({key:headerKey(filePath), path:filePath, height:mobile ? 40 : 31, render:() => filePanel(file, bookmarks, "header")});
       const fileNotes = !commit && (shared.data.threads?.some(thread => thread.path === filePath && thread.subjectType === "FILE") ||
-        queued.some(comment => comment.path === filePath && comment.subjectType === "FILE") ||
-        filePath === path && inlineTarget?.subjectType === "FILE");
+        shared.queued.some(comment => comment.path === filePath && comment.subjectType === "FILE") ||
+        filePath === path && shared.inlineTarget?.subjectType === "FILE");
       if (folded || full || preview || file.binary || !recovered.patch || onlyWhitespace(recovered)) {
         const previewHeight = kind === "image" ? (mobile ? 360 : 420) : (mobile ? 480 : 560);
         if (!folded || startsFolded(file) || fileNotes) items.push({key:JSON.stringify([filePath,"body"]), path:filePath,
@@ -2414,7 +1815,7 @@ export function createDetail({ element, host = element, state: shared = createDe
         ${!mobile && !folded && kind === "markdown" ? markdownPreviewButton(showingPreview) : ""}
         ${reviewButton(marked ? "Remove bookmark" : "Bookmark", "bookmark", "bookmark", {kind:"file-bookmark",value:file.path,hiddenTitle:true,pressed:marked,symbol:marked ? "bookmark.fill" : "bookmark"})}</header>`;
     if (part === "header") return header;
-    const draft = file.path === path ? inlineTarget : !mobile ? inlineDrafts.get(inlineKey(file.path)) : undefined;
+    const draft = file.path === path ? shared.inlineTarget : !mobile ? inlineDrafts.get(inlineKey(file.path)) : undefined;
     const intro = `${file.previousPath ? `<p class="muted">Renamed from ${escape(file.previousPath)}</p>` : ""}${fileConversation(file.path, draft)}
       ${!mobile && !folded && contents === undefined && !showingPreview ? outdatedPanel(file.path) : ""}`;
     if (part === "intro") return `<section class="file-panel">${intro}</section>`;
@@ -2422,7 +1823,7 @@ export function createDetail({ element, host = element, state: shared = createDe
     const body = folded ? startsFolded(file) ? `<div class="folded-note"><span>${file.status === "removed" ? "Deleted file" : mobile ?
         `Large diff · ${size} lines` : `Large diff — ${size.toLocaleString("en-US")} changed lines`}</span>${button("Show diff", "foldFile")}</div>` : ""
       : contents === undefined ? preview ?? unavailable ?? patchView(shown, shared.data.threads ?? [], split, wrap, highlightsSyntax, hideWhitespace, {
-        target: draft?.subjectType === "FILE" ? undefined : draft, queued, mobile, allowsComments: !commit, inlineError: message, expandedThreads, rows, context, renderThread, annotations: annotationsFor(shown),
+        target: draft?.subjectType === "FILE" ? undefined : draft, queued: shared.queued, mobile, allowsComments: !commit, inlineError: message, expandedThreads, rows, context, renderThread, annotations: annotationsFor(shown),
       }) : `<pre class="patch full-file"><code>${highlightsSyntax ? highlightFile(contents, file.path) : escape(contents)}</code></pre>`;
     return `<section class="file-panel">${part === "all" ? header : ""}${part === "all" || part === "body" ? intro : ""}${body}</section>`;
   }
@@ -2567,15 +1968,15 @@ export function createDetail({ element, host = element, state: shared = createDe
   }
 
   async function requestReviewer(id, fields, target) {
-    if (id !== shared.selected || busy) return;
-    busy = true;
+    if (id !== shared.selected || shared.busy) return;
+    shared.busy = true;
     showMessage("");
     try {
       await write("requestReview", fields);
     } catch (cause) {
       if (id === shared.selected) showMessage(String(cause));
     } finally {
-      busy = false;
+      shared.busy = false;
       if (id === shared.selected && document.activeElement === document.body) {
         (reviewerTrigger(target) ?? reviewerTrigger())?.focus({preventScroll:true});
       }
@@ -2590,7 +1991,7 @@ export function createDetail({ element, host = element, state: shared = createDe
       case "reviewers": return '<div data-island="reviewers"></div>';
       case "ticket": return ticketSlot;
       case "stack": return '<div data-island="stack"></div>';
-      default: return conversation();
+      default: return '<div data-island="conversation"></div>';
     }
   }
 
@@ -2616,11 +2017,6 @@ export function createDetail({ element, host = element, state: shared = createDe
       if (id === shared.selected && !result?.approval) await load();
     }
     return result;
-  }
-
-  function authoredByViewer(pr) {
-    const author = login(pr.author).toLowerCase();
-    return pr.mine || shared.data?.ranked?.mine || viewerLogins.some(viewer => viewer.toLowerCase() === author);
   }
 
   async function confirmPullRequestAction(options, trigger) {
@@ -2668,8 +2064,8 @@ export function createDetail({ element, host = element, state: shared = createDe
   }
 
   async function run(control, operation, restoreFocus = false) {
-    if (busy) return;
-    busy = true;
+    if (shared.busy) return;
+    shared.busy = true;
     if (control) control.disabled = true;
     showMessage("");
     try {
@@ -2678,7 +2074,7 @@ export function createDetail({ element, host = element, state: shared = createDe
       showMessage(String(cause));
     } finally {
       if (control) control.disabled = false;
-      busy = false;
+      shared.busy = false;
       if (restoreFocus && control.isConnected && document.activeElement === document.body) {
         control.focus({preventScroll:true});
       }
@@ -2696,7 +2092,7 @@ export function createDetail({ element, host = element, state: shared = createDe
     if (!mobile || !shared.selected || !shared.data) return;
     const {updatedSha: head, baseRef: base} = source();
     return {id: shared.selected, head, base, tab: shared.tab, previousPage, commit, commitFiles, path, bookmarkFilter,
-      descriptionExpanded, quietStatus: shared.quiet, position: scrollPosition(), pages: [...scrollPages], folds: [...fileFolds]};
+      descriptionExpanded: shared.descriptionExpanded, quietStatus: shared.quiet, position: scrollPosition(), pages: [...scrollPages], folds: [...fileFolds]};
   }
 
   function inlineKey(filePath) { return JSON.stringify([commit, filePath]); }
@@ -2709,7 +2105,7 @@ export function createDetail({ element, host = element, state: shared = createDe
     }
     scrollPages.set(scrollKey(), scrollPosition());
     if (path) {
-      if (inlineTarget?.path === path) inlineDrafts.set(inlineKey(path), inlineTarget);
+      if (shared.inlineTarget?.path === path) inlineDrafts.set(inlineKey(path), shared.inlineTarget);
       else inlineDrafts.delete(inlineKey(path));
     }
     path = next;
@@ -2718,7 +2114,7 @@ export function createDetail({ element, host = element, state: shared = createDe
     lastCommentAnchor = undefined;
     outdatedSheetPath = undefined;
     if (path) scopePaths.set(commit ?? "", path);
-    inlineTarget = next ? inlineDrafts.get(inlineKey(next)) : undefined;
+    shared.inlineTarget = next ? inlineDrafts.get(inlineKey(next)) : undefined;
     fileContents = undefined;
     diffMenuVisible = false;
   }
@@ -2738,10 +2134,10 @@ export function createDetail({ element, host = element, state: shared = createDe
   async function approve(text = drafts.get(shared.selected)?.summary) {
     if (!canReview(source()) || !isOpen(source())) return;
     const id = shared.selected;
-    const sent = { summary: text, lines: [...queued] };
+    const sent = { summary: text, lines: [...shared.queued] };
     const result = await write("review", { event:"APPROVE", body:sent.summary, comments:sent.lines, head:source().updatedSha });
-    composer = undefined;
-    if (!result?.approval) resetDraft(id);
+    shared.composer = undefined;
+    if (!result?.approval) resetDraft(shared, id);
     if (id === shared.selected) render();
     // The approval waits behind Undo. Keep the draft until it is really sent, so Undo or a
     // failed send leaves the summary and line comments in place.
@@ -2750,7 +2146,7 @@ export function createDetail({ element, host = element, state: shared = createDe
     if (result?.approval) void engine("awaitApproval", { approval: result.approval }).then(outcome => {
       if (outcome === "cancelled") void onApprovalUndone?.(id);
       if (outcome !== "sent") return;
-      clearSentDraft(id, sent);
+      clearSentDraft(shared, id, sent);
       if (id === shared.selected) render();
     }, () => {});
   }
@@ -2799,25 +2195,25 @@ export function createDetail({ element, host = element, state: shared = createDe
         const text = quoteReply(value, mobile ? "" : draft?.comment);
         if (!text || !draft) return;
         if (mobile) {
-          composer = "comment";
-          draftQuote = text;
-          mergeVisible = false;
+          shared.composer = "comment";
+          shared.draftQuote = text;
+          shared.mergeVisible = false;
         } else {
           draft.comment = text;
         }
         break;
       }
       case "compose":
-        composer = value || "review";
-        draftQuote = "";
-        mergeVisible = false;
+        shared.composer = value || "review";
+        shared.draftQuote = "";
+        shared.mergeVisible = false;
         break;
       case "cancelCompose":
-        composer = undefined;
-        mergeVisible = false;
+        shared.composer = undefined;
+        shared.mergeVisible = false;
         break;
-      case "description": descriptionExpanded = !descriptionExpanded; break;
-      case "resolvedConversation": showingResolved = !showingResolved; break;
+      case "description": shared.descriptionExpanded = !shared.descriptionExpanded; break;
+      case "resolvedConversation": shared.showingResolved = !shared.showingResolved; break;
       case "quiet": shared.quiet = !shared.quiet; break;
       case "focusFold": shared.focusFolded = !shared.focusFolded; break;
       case "tab":
@@ -2869,7 +2265,7 @@ export function createDetail({ element, host = element, state: shared = createDe
         return saveReadingPreference("diffFontSize", Math.max(mobile ? 8 : 9, Math.min(mobile ? 18 : 20, size)));
       }
       case "foldFile":
-        if (!isFolded(path) && (inlineTarget?.path === path || shared.data.threads?.some(thread =>
+        if (!isFolded(path) && (shared.inlineTarget?.path === path || shared.data.threads?.some(thread =>
           thread.path === path && drafts.get(id)?.replies.get(thread.id)?.body.trim()))) return;
         fileFolds.set(path, !isFolded(path));
         changePosition = undefined;
@@ -2973,7 +2369,7 @@ export function createDetail({ element, host = element, state: shared = createDe
         if (commit || !value) return;
         if (value !== path) switchFile(value);
         scopeRequest++;
-        inlineTarget = {path, subjectType: "FILE", body: ""};
+        shared.inlineTarget = {path, subjectType: "FILE", body: ""};
         break;
       case "toggleCheckDetails": {
         const check = shared.data?.checks?.find(item => item.id === value);
@@ -3025,14 +2421,14 @@ export function createDetail({ element, host = element, state: shared = createDe
         break;
       }
       case "inlineForm": {
-        if (!value) inlineTarget = undefined;
+        if (!value) shared.inlineTarget = undefined;
         else if (!commit && fileContents === undefined) {
           const [side, number] = value.split(":");
-          const next = lineTarget(inlineTarget, path, side, Number(number), extend && !mobile);
-          if (next === inlineTarget) return;
+          const next = lineTarget(shared.inlineTarget, path, side, Number(number), extend && !mobile);
+          if (next === shared.inlineTarget) return;
           // A cached diff can be edited while its automatic re-review comparison is loading.
           scopeRequest++;
-          inlineTarget = next;
+          shared.inlineTarget = next;
         }
         break;
       }
@@ -3047,7 +2443,7 @@ export function createDetail({ element, host = element, state: shared = createDe
         }
         return;
       }
-      case "removeLine": queued.splice(Number(value), 1); break;
+      case "removeLine": shared.queued.splice(Number(value), 1); break;
       case "updateBranch":
       case "autoMerge": {
         const pr = source();
@@ -3061,7 +2457,7 @@ export function createDetail({ element, host = element, state: shared = createDe
             generation !== request || id !== shared.selected || source().updatedSha !== revision.head || source().baseRef !== revision.base) return;
         const result = await write(action, {...revision, method: value}, {reload: false});
         if (id !== shared.selected || source().updatedSha !== revision.head || source().baseRef !== revision.base) return;
-        mergeLater = {...mergeLater, ...revision, ...result, [action]:false};
+        shared.mergeLater = {...shared.mergeLater, ...revision, ...result, [action]:false};
         await onUpdate();
         if (id === shared.selected) await load();
         return;
@@ -3122,8 +2518,8 @@ export function createDetail({ element, host = element, state: shared = createDe
           await write("merge", {method, ...revision});
           return;
         }
-        mergeVisible = { ...revision, method, bypassReasons, ...(checksOverride && {checksOverride}) };
-        composer = undefined;
+        shared.mergeVisible = { ...revision, method, bypassReasons, ...(checksOverride && {checksOverride}) };
+        shared.composer = undefined;
         break;
       }
       case "bookmark":
@@ -3228,9 +2624,9 @@ export function createDetail({ element, host = element, state: shared = createDe
         field?.focus();
         if (field) field.setSelectionRange(field.value.length, field.value.length);
       }
-      if ((action === "fileComment" || !mobile && action === "inlineForm") && inlineTarget) {
+      if ((action === "fileComment" || !mobile && action === "inlineForm") && shared.inlineTarget) {
         const current = [...element.querySelectorAll(".mac-inline-composer")].find(form =>
-          (form.closest("[data-stream-file]")?.dataset.streamFile ?? path) === inlineTarget.path);
+          (form.closest("[data-stream-file]")?.dataset.streamFile ?? path) === shared.inlineTarget.path);
         current?.scrollIntoView({ block: "nearest", inline: "nearest" });
         current?.querySelector("textarea")?.focus({ preventScroll: true });
       }
@@ -3262,13 +2658,13 @@ export function createDetail({ element, host = element, state: shared = createDe
     }
     if (control?.dataset.detail === "back") onClose().catch((cause) => showMessage(String(cause)));
     else if (control?.dataset.detail === "manageLabels") {
-      if (shared.selected && !busy) labelPicker.open(shared.selected);
+      if (shared.selected && !shared.busy) labelPicker.open(shared.selected);
     }
     else if (control?.dataset.detail === "openReviewerPicker") {
-      if (shared.selected && shared.data && !busy) reviewerPicker.open(shared.selected);
+      if (shared.selected && shared.data && !shared.busy) reviewerPicker.open(shared.selected);
     }
     else if (control?.dataset.detail === "askReviewer") {
-      if (!shared.selected || busy) return;
+      if (!shared.selected || shared.busy) return;
       const person = currentRoster().find(person => person.login === control.dataset.value);
       if (person && reviewerStatuses[person.status].ask) reviewerPicker.open(shared.selected, person.login, person);
     }
@@ -3341,8 +2737,8 @@ export function createDetail({ element, host = element, state: shared = createDe
       return;
     }
     if (!event.target.matches(".review-sheet")) return;
-    composer = undefined;
-    mergeVisible = false;
+    shared.composer = undefined;
+    shared.mergeVisible = false;
   }, true);
   element.addEventListener("input", (event) => {
     if (!event.isComposing) mentions.update(event.target);
@@ -3356,7 +2752,7 @@ export function createDetail({ element, host = element, state: shared = createDe
     }
     if (event.target.matches("[data-write=line] textarea")) {
       const file = event.target.closest?.("[data-stream-file]")?.dataset.streamFile;
-      const target = file && file !== path ? inlineDrafts.get(inlineKey(file)) : inlineTarget;
+      const target = file && file !== path ? inlineDrafts.get(inlineKey(file)) : shared.inlineTarget;
       if (target) {
         target.body = event.target.value;
         for (const submit of event.target.form.querySelectorAll("[name=mode]")) submit.disabled = !target.body.trim();
@@ -3374,7 +2770,7 @@ export function createDetail({ element, host = element, state: shared = createDe
       diffSearch.setQuery(event.target.value);
       applyDiffFind();
     }
-    if (event.target.matches(".review-composer [data-write=comment] textarea")) draftQuote = event.target.value;
+    if (event.target.matches(".review-composer [data-write=comment] textarea")) shared.draftQuote = event.target.value;
     if (event.target.matches(".desktop-comment textarea")) {
       const draft = drafts.get(shared.selected);
       if (draft) draft.comment = event.target.value;
@@ -3383,12 +2779,6 @@ export function createDetail({ element, host = element, state: shared = createDe
     if (event.target.matches("[data-write=review] textarea")) {
       const draft = drafts.get(shared.selected);
       if (draft) draft.summary = event.target.value;
-    }
-    if (event.target.matches(".phone-review-composer textarea")) {
-      const form = event.target.form;
-      const submit = form.querySelector('button[type="submit"]');
-      submit.disabled = submit.value !== "APPROVE" && !event.target.value.trim() &&
-        (form.dataset.write === "comment" || !queued.length);
     }
   });
   element.addEventListener("focusout", mentions.blur);
@@ -3451,15 +2841,6 @@ export function createDetail({ element, host = element, state: shared = createDe
     }
   });
   element.addEventListener("change", (event) => {
-    if (event.target.dataset.detailInput === "preview") {
-      const editor = event.target.closest(".review-composer").querySelector(".composer-editor");
-      const [field, preview] = editor.children;
-      const text = field.value.trim();
-      preview.innerHTML = text ? markdown(field.value) : '<span class="composer-empty">Nothing to preview.</span>';
-      field.hidden = event.target.checked;
-      preview.hidden = !event.target.checked;
-      return;
-    }
     if (event.target.dataset.detailInput !== "commit") return;
     const control = event.target;
     run(control, () => selectDiffScope(control.value));
@@ -3486,7 +2867,7 @@ export function createDetail({ element, host = element, state: shared = createDe
     if (generation !== scopeRequest) return;
     scrollPages.set(scrollKey(), scrollPosition());
     if (path) scopePaths.set(commit ?? "", path);
-    inlineTarget = undefined;
+    shared.inlineTarget = undefined;
     fileContents = undefined;
     commit = ref || undefined;
     changePosition = undefined;
@@ -3513,32 +2894,32 @@ export function createDetail({ element, host = element, state: shared = createDe
       const id = shared.selected;
       switch (form.dataset.write) {
         case "line": {
-          const target = inlineTarget;
+          const target = shared.inlineTarget;
           if (!target || commit || target.path !== path || !fields.body?.trim()) return;
           const {side, line, startLine, subjectType} = target;
           const anchor = subjectType === "FILE" ? {subjectType} : {side, line, ...(startLine ? {startLine} : {})};
           const item = {path, ...anchor, body: fields.body.trim()};
           if (fields.mode === "queue") {
-            queued.push({ ...item, revision: { head: source().updatedSha, base: source().baseRef } });
+            shared.queued.push({ ...item, revision: { head: source().updatedSha, base: source().baseRef } });
           }
           else await write("inlineComment", item, { reload: false });
-          if (id !== shared.selected || target !== inlineTarget) return;
+          if (id !== shared.selected || target !== shared.inlineTarget) return;
           if (mobile && fields.mode === "send" && subjectType !== "FILE") target.body = "";
-          else inlineTarget = undefined;
+          else shared.inlineTarget = undefined;
           if (fields.mode === "send") await load();
           else render();
           break;
         }
         case "review":
           if (fields.event === "APPROVE") return approve(fields.body);
-          if (fields.event === "REQUEST_CHANGES" && !fields.body?.trim() && (!mobile || !queued.length)) {
+          if (fields.event === "REQUEST_CHANGES" && !fields.body?.trim() && (!mobile || !shared.queued.length)) {
             throw new Error(mobile ? "Add a summary or an inline comment to request changes." : "Add a summary to request changes.");
           }
-          if (fields.event === "COMMENT" && !fields.body?.trim() && !queued.length) throw new Error("Write a comment first.");
-          await write("review", { ...fields, comments: queued, head: source().updatedSha });
-          resetDraft(id);
+          if (fields.event === "COMMENT" && !fields.body?.trim() && !shared.queued.length) throw new Error("Write a comment first.");
+          await write("review", { ...fields, comments: shared.queued, head: source().updatedSha });
+          resetDraft(shared, id);
           if (id === shared.selected) {
-            composer = undefined;
+            shared.composer = undefined;
             render();
           }
           break;
@@ -3557,20 +2938,20 @@ export function createDetail({ element, host = element, state: shared = createDe
           break;
         }
         case "merge":
-          if (!mergeVisible || !mergeMethods().includes(mergeVisible.method)) return;
+          if (!shared.mergeVisible || !mergeMethods().includes(shared.mergeVisible.method)) return;
           if (mergeConfirmationBlock(source())) {
             render();
             return;
           }
-          await write("merge", mergeVisible);
-          if (id === shared.selected) { mergeVisible = false; render(); }
+          await write("merge", shared.mergeVisible);
+          if (id === shared.selected) { shared.mergeVisible = false; render(); }
           break;
         case "comment":
           await write("comment", fields);
           if (form.classList.contains("desktop-comment")) drafts.get(id).comment = "";
           if (id === shared.selected) {
-            composer = undefined;
-            draftQuote = "";
+            shared.composer = undefined;
+            shared.draftQuote = "";
             render();
           }
           break;
@@ -3578,26 +2959,8 @@ export function createDetail({ element, host = element, state: shared = createDe
       }
     });
   });
-  /** Removes only what an approval sent; text or comments added during the hold stay. */
-  function clearSentDraft(id, sent) {
-    const draft = drafts.get(id);
-    if (!draft) return;
-    if (draft.summary === sent.summary) draft.summary = "";
-    for (const line of sent.lines) {
-      const index = draft.lines.indexOf(line);
-      if (index >= 0) draft.lines.splice(index, 1);
-    }
-  }
-
-  function resetDraft(id) {
-    const draft = drafts.get(id);
-    if (!draft) return;
-    draft.lines.length = 0;
-    draft.summary = "";
-  }
-
   async function shortcut(action) {
-    if (!shared.selected || !shared.data || busy) return;
+    if (!shared.selected || !shared.data || shared.busy) return;
     switch (action) {
       case "approve": return approve();
       case "requestChanges": return command("compose", "REQUEST_CHANGES");
@@ -3653,7 +3016,7 @@ export function createDetail({ element, host = element, state: shared = createDe
     let diffZoomQueue = Promise.resolve();
     document.addEventListener?.("keydown", (event) => {
       const step = zoomKeyStep(event);
-      if (step !== undefined && shared.selected && shared.data && !busy && !document.querySelector("dialog[open]:not([hidden])")) {
+      if (step !== undefined && shared.selected && shared.data && !shared.busy && !document.querySelector("dialog[open]:not([hidden])")) {
         if (readingZoom.shortcut(step)) {
           event.preventDefault();
           return;
@@ -3678,7 +3041,7 @@ export function createDetail({ element, host = element, state: shared = createDe
   }
 
   function hasQueuedDraft(id) {
-    return Boolean(drafts.get(id)?.lines.length);
+    return hasDraftLines(shared, id);
   }
 
   if (mobile) {
@@ -3829,5 +3192,5 @@ export function createDetail({ element, host = element, state: shared = createDe
   }
 
   return { state: shared, open, applyChecks, refreshCheckDurations, shortcut, setDiffPreferences, search, stepDiffFind, closeDiffFind, hasQueuedDraft, phoneRoute,
-    setViewerLogins(logins) { viewerLogins = logins; } };
+    setViewerLogins(logins) { shared.viewerLogins = logins; } };
 }

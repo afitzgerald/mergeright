@@ -15,7 +15,7 @@ const fixture = `
   import { detailStore } from "/detail-store.js";
   import { createDetail } from "/detail.js";
   import { createIslands } from "/detail-islands.js";
-  document.body.className = "desktop";
+  document.body.className = new URLSearchParams(location.search).get("platform") ?? "desktop";
   createApp(DetailPane).mount("#app");
   const stamp = "2026-01-01T00:00:00Z";
   const now = Math.floor(Date.now() / 1000);
@@ -48,7 +48,7 @@ const fixture = `
   window.opened = view.open("pr", pr);
 </script>`;
 
-async function open(page) {
+async function open(page, platform = "desktop") {
   await page.route("**/*", async route => {
     const url = new URL(route.request().url());
     if (url.origin !== origin) return route.abort();
@@ -62,7 +62,7 @@ async function open(page) {
     }
     return route.fulfill({ response: await route.fetch({ url: dev + url.pathname + url.search }) });
   });
-  await page.goto(origin);
+  await page.goto(`${origin}/?platform=${platform}`);
   await page.evaluate(() => window.opened);
 }
 
@@ -99,4 +99,65 @@ test("the Vue header, tab strip and checks list render the open pull request", a
   await expect(page.locator(".check-diagnostics")).toHaveCount(1);
 
   if (process.env.DETAIL_SHOT) await page.locator("#app").screenshot({ path: process.env.DETAIL_SHOT });
+});
+
+test("the Vue review composer keeps a typed review across repaints and pull request switches", async ({ page }) => {
+  await open(page);
+  await page.getByRole("button", { name: "Submit review" }).click();
+  const composer = page.locator(".mac-review-composer");
+  await expect(composer.getByRole("heading", { name: "Review" })).toBeVisible();
+  await expect(composer.locator(".composer-ref")).toHaveText("acme/widgets#482");
+  await expect(composer.locator(".composer-footer button")).toHaveText(["Cancel", "Comment", "Request changes", "Approve"]);
+  await expect(composer.locator("button.primary")).toHaveText("Comment");
+
+  const summary = composer.locator("textarea[name=body]");
+  await summary.fill("Looks good, one nit");
+  await composer.getByRole("switch", { name: "Preview" }).check();
+  await expect(composer.locator(".composer-preview-body")).toContainText("Looks good, one nit");
+  await expect(summary).toBeHidden();
+  await composer.getByRole("switch", { name: "Preview" }).uncheck();
+
+  // Mention suggestions come from the people on the pull request.
+  await summary.fill("");
+  await summary.pressSequentially("hi @ad");
+  await expect(page.locator(".mention-suggestions button")).toHaveText(["@ada Ada Lovelace"]);
+  await page.locator(".mention-suggestions button").click();
+  await expect(summary).toHaveValue("hi @ada ");
+  await summary.fill("Looks good, one nit");
+
+  // A repaint (another tab) remounts the island; the draft is read back from the state.
+  await page.getByRole("tab", { name: "Checks" }).click();
+  await expect(page.locator(".mac-review-composer textarea[name=body]")).toHaveValue("Looks good, one nit");
+
+  // Another pull request opens with an empty composer; coming back finds the draft.
+  await page.evaluate(() => window.view.open("other", { ...window.view.state.summary, id: "other" }));
+  await expect(page.locator(".mac-review-composer")).toHaveCount(0);
+  await page.getByRole("button", { name: "Submit review" }).click();
+  await expect(page.locator(".mac-review-composer textarea[name=body]")).toHaveValue("");
+  await page.evaluate(() => window.view.open("pr", window.view.state.summary));
+  await page.getByRole("button", { name: "Submit review" }).click();
+  await expect(page.locator(".mac-review-composer textarea[name=body]")).toHaveValue("Looks good, one nit");
+  await page.locator(".mac-review-composer").getByRole("button", { name: "Cancel" }).click();
+  await expect(page.locator(".mac-review-composer")).toHaveCount(0);
+
+  if (process.env.COMPOSER_SHOT) {
+    await page.getByRole("button", { name: "Submit review" }).click();
+    await page.locator("#app").screenshot({ path: process.env.COMPOSER_SHOT });
+  }
+});
+
+test("the phone review sheet opens from the action bar, enables Post with text and expands by its handle", async ({ page }) => {
+  await open(page, "mobile");
+  await page.locator('[data-detail="compose"][data-value="review"], [data-detail="compose"][data-value="comment"]').first().click();
+  const sheet = page.locator("dialog.phone-review-composer");
+  await expect(sheet).toBeVisible();
+  await expect(sheet.getByRole("heading", { name: "Comment" })).toBeVisible();
+  const post = sheet.getByRole("button", { name: "Post" });
+  await expect(post).toBeDisabled();
+  await sheet.locator("textarea").fill("Say it");
+  await expect(post).toBeEnabled();
+  await sheet.getByRole("button", { name: "Expand review sheet" }).click();
+  await expect(sheet).toHaveClass(/expanded/);
+  await page.locator("dialog.phone-review-composer").getByRole("button", { name: "Cancel" }).click();
+  await expect(page.locator("dialog.phone-review-composer")).toHaveCount(0);
 });

@@ -18,8 +18,8 @@ const view = computed(() => reviewersView(props.state));
       <p v-if="!view.rows.length" class="muted">Nobody has been asked yet.</p></div>
     <p v-if="view.footer" class="reviewer-list-footer">{{ view.footer }}</p>
     <template v-if="view.more">
-      <button v-if="view.moreAction" class="secondary" type="button" data-detail="conversationPage" data-value="reviewers">{{ view.more }}</button>
-      <small v-else class="muted">{{ view.more }}</small>
+      <button v-if="view.more.cursor" class="secondary" type="button" data-detail="conversationPage" data-value="reviewers">Load more {{ view.more.name }}</button>
+      <small v-else class="muted">Some {{ view.more.name }} are unavailable.</small>
     </template>
     <div class="reviewer-list-group"><ReviewButton title="Add reviewer" action="openReviewerPicker" glyph="personPlus" /></div>
   </section>
