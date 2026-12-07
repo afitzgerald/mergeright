@@ -79,7 +79,7 @@ const linearDescription = "Add a personal API key to see linked Linear issues on
     <div class="settings-welcome settings-hero">
       <span class="settings-badge" aria-hidden="true" v-html="icon('check')"></span>
       <h2 id="settings-title">You're in, {{ ctx.justSignedIn }}</h2>
-      <p class="settings-welcome-subtitle">The first sync pulls every open pull request you author, review or watch. Add more accounts any time in Settings → Accounts.</p>
+      <p class="settings-welcome-subtitle">The first sync loads open pull requests you author, review or watch from repositories MergeRight can access. Add more accounts any time in Settings → Accounts.</p>
       <ul class="settings-keys">
         <li><kbd>{{ keys[0] }}</kbd>Refresh</li>
         <li><kbd>{{ keys[1] }}</kbd>Switch bucket</li>

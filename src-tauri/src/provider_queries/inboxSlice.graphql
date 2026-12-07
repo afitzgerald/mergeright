@@ -49,7 +49,7 @@ query InboxSlice($query: String!, $after: String, $first: Int!) {
                     __typename
                     ... on CheckRun {
                       id name conclusion status detailsUrl startedAt completedAt
-                      checkSuite { app { slug } workflowRun { workflow { name } } }
+                      checkSuite { app { slug } workflowRun { databaseId event workflow { name } } }
                     }
                     ... on StatusContext { id context state targetUrl createdAt creator { login } }
                   }

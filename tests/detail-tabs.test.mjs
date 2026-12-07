@@ -951,6 +951,32 @@ for (const platform of ["desktop", "mobile"]) {
     assert.deepEqual(durations(), [{text: "42s"}]);
   });
 
+  test(platform + " Checks shows a queued Actions job waiting for a runner", async (t) => {
+    const startedAt = "2026-01-01T00:00:00Z";
+    const started = Date.parse(startedAt);
+    let now = started + 61_000;
+    t.mock.method(Date, "now", () => now);
+    const pr = { id: "pr", state: "open" };
+    const checks = [
+      { id: "native", name: "native", state: "queued", actionsJob: true, startedAt },
+      { id: "app", name: "App", state: "queued", startedAt },
+      { id: "lint", name: "Lint", state: "success", startedAt, completedAt: "2026-01-01T00:00:10Z" },
+    ];
+    const open = detailScreen(platform, "conversation", false, async action => action === "detail" ? { pr, checks } : null);
+    await open(pr.id);
+    await open.click("tab", "checks");
+    const durations = () => checkRows(open).map(row => row.duration.text);
+    assert.equal(durations().filter(text => /Waiting for a runner/.test(text ?? "")).length, 1);
+    assert.ok(durations().includes("Waiting for a runner · 1m 1s"));
+    assert.ok(durations().some(text => /^1m(?: 1s elapsed)?$/.test(text ?? "")));
+    if (platform === "desktop") assert.equal(checksView(open.state).counts, "1 passing · 1 running · 1 waiting for a runner");
+
+    // The Vue list re-reads the clock this tick sets.
+    now += 2000;
+    open.refreshCheckDurations();
+    assert.ok(durations().includes("Waiting for a runner · 1m 3s"));
+  });
+
   test(platform + " Checks warns when the provider has additional results", async () => {
     const fixture = {
       pr: { id: "pr", state: "open" },

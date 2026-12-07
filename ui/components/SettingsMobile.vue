@@ -6,6 +6,7 @@ import {
 } from "../settings-model.js";
 import SettingsAccountRow from "./SettingsAccountRow.vue";
 import SettingsAction from "./SettingsAction.vue";
+import SettingsLink from "./SettingsLink.vue";
 import SettingsGroup from "./SettingsGroup.vue";
 import SettingsLinear from "./SettingsLinear.vue";
 import SettingsPicker from "./SettingsPicker.vue";
@@ -28,6 +29,9 @@ const triageLists = ["urgentLabels", "deprioritizedLabels"];
   <SettingsGroup title="Accounts">
     <SettingsAccountRow v-for="account in state.accounts" :key="account.id" :account="account" :state="state" />
     <div class="settings-row"><SettingsAction command="addAccount" kind="settings-text">Add or replace an account</SettingsAction></div>
+    <div v-if="state.oauthAvailable && state.accounts.length" class="settings-row"><p class="settings-small">Missing organization PRs after signing in with GitHub?
+      <SettingsLink label="Manage MergeRight’s organization access" href="https://github.com/settings/applications" />
+      and refresh your inbox.</p></div>
   </SettingsGroup>
   <SettingsLinear :state="state" :replace="ctx.replaceLinear" />
   <SettingsGroup title="Appearance">

@@ -11,6 +11,8 @@ export const tierNames = [
 export const failingCheck = /failure|failed|error|action_required|timed_out/i;
 export const runningCheck = /running|pending|queued|in_progress|waiting|requested|expected/i;
 export const checkState = (item) => item.state ?? item.conclusion ?? item.status ?? "";
+// GitHub keeps an Actions job queued until a runner picks it up.
+export const waitingForRunner = (item) => item.actionsJob === true && /^queued$/i.test(checkState(item));
 
 export const failureTitles = {
   testFailure: "Test failure", compileError: "Build error", typeError: "Type error",
@@ -29,8 +31,9 @@ export function formatCheckDuration(milliseconds, compact = false) {
   return `${seconds}s`;
 }
 
-export function elapsedCheckDuration(started, now) {
-  return `${formatCheckDuration(Math.max(0, now - started))} elapsed`;
+export function elapsedCheckDuration(started, now, waiting = false) {
+  const duration = formatCheckDuration(Math.max(0, now - started));
+  return waiting ? `Waiting for a runner · ${duration}` : `${duration} elapsed`;
 }
 
 // { text, started }: `started` is set while the run is unfinished, so the view can tick it.
@@ -41,7 +44,7 @@ export function checkDuration(item, compact = false, now = Date.now()) {
   if (!Number.isFinite(started)) return {};
   if (item.completedAt) return { text: formatCheckDuration(Date.parse(item.completedAt) - started, compact) };
   if (!runningCheck.test(checkState(item))) return {};
-  return { text: elapsedCheckDuration(started, now), started };
+  return { text: elapsedCheckDuration(started, now, waitingForRunner(item)), started };
 }
 
 // The GitHub avatar over the monogram, which shows while it
@@ -136,12 +139,14 @@ export function hasFailingChecks(state, pr) {
 }
 
 export function checkCounts(checks) {
+  const matches = pattern => check => pattern.test(checkState(check));
   const counts = [
-    ["failing", failingCheck], ["passing", /^(success|passed)$/i],
-    ["running", runningCheck], ["cancelled", /^(cancelled|canceled)$/i],
-    ["skipped", /^(skipped|stale|neutral)$/i],
+    ["failing", matches(failingCheck)], ["passing", matches(/^(success|passed)$/i)],
+    ["running", check => runningCheck.test(checkState(check)) && !waitingForRunner(check)],
+    ["waiting for a runner", waitingForRunner],
+    ["cancelled", matches(/^(cancelled|canceled)$/i)], ["skipped", matches(/^(skipped|stale|neutral)$/i)],
   ];
-  return counts.map(([name, pattern]) => [checks.filter(check => pattern.test(checkState(check))).length, name])
+  return counts.map(([name, test]) => [checks.filter(test).length, name])
     .filter(([count]) => count).map(([count, name]) => `${count} ${name}`).join(" · ");
 }
 

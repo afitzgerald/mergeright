@@ -523,7 +523,7 @@
   min-width: 46px; height: 22px; padding: 0 11px; border-radius: 0; background: none; font-size: 20px; line-height: 1;
 }
 .settings-ios .settings-signin-intro { width: 100%; padding-block: 17px; }
-.settings-ios .settings-signin-intro strong { display: block; font-size: 19px; font-weight: 650; }
+.settings-ios .settings-signin-intro > strong { display: block; font-size: 19px; font-weight: 650; }
 .settings-ios .settings-signin-intro p { color: var(--settings-secondary); margin: 6px 0 0; font-size: 13px; line-height: 1.42; }
 .settings-ios .settings-permission { display: flex; flex-direction: column; padding: 7px 0; }
 .settings-ios [data-settings-swipe] { margin-inline: calc(-1 * var(--settings-card-inset)); overflow: hidden; touch-action: pan-y; }
