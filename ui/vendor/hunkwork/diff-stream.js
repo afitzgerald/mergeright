@@ -26,9 +26,23 @@ export function visibleItems(items, offsets, top, height) {
   return seen;
 }
 
+// Fills a stream node from its item. An item either returns markup from render(), or takes the
+// node in mount(node) (for a host framework to render into) and may return a cleanup function,
+// which runs before the node is refilled or dropped.
+export function fillItem(node, item) {
+  if (!item.mount) {
+    node.innerHTML = item.render();
+    return undefined;
+  }
+  node.textContent = "";
+  const cleanup = item.mount(node);
+  return typeof cleanup === "function" ? cleanup : undefined;
+}
+
 export function createDiffStream({ updateCurrent, updateVisible, didMount }) {
   let host, canvas, scope, geometry, items = [], offsets, height, frame, observer, viewportHeight, lastScroll;
   let mounted = new Map();
+  const cleanups = new Map();
   let measured = new Map();
   let index = new Map();
   const anchors = new Map();
@@ -80,7 +94,8 @@ export function createDiffStream({ updateCurrent, updateVisible, didMount }) {
       node.className = "diff-stream-item";
       node.dataset.streamFile = item.path;
       node.dataset.streamKey = item.key;
-      node.innerHTML = item.render();
+      release(item.key);
+      cleanups.set(item.key, fillItem(node, item));
       node.style.transform = `translateY(${offsets[i]}px)`;
       mounted.set(item.key, node);
       const next = [...canvas.children].find(child => index.get(child.dataset.streamKey) > i);
@@ -92,6 +107,7 @@ export function createDiffStream({ updateCurrent, updateVisible, didMount }) {
       if (needed.has(key)) continue;
       if (node.contains(host.ownerDocument.activeElement)) continue;
       observer?.unobserve(node);
+      release(key);
       node.remove();
       mounted.delete(key);
     }
@@ -103,6 +119,11 @@ export function createDiffStream({ updateCurrent, updateVisible, didMount }) {
       updateVisible?.(visibleItems(items, offsets, top, host.clientHeight));
     }
     if (added) didMount();
+  }
+
+  function release(key) {
+    cleanups.get(key)?.();
+    cleanups.delete(key);
   }
 
   function schedule() {
@@ -118,6 +139,7 @@ export function createDiffStream({ updateCurrent, updateVisible, didMount }) {
     observer = undefined;
     host = undefined;
     lastScroll = undefined;
+    for (const key of cleanups.keys()) release(key);
     mounted = new Map();
   }
 
@@ -204,7 +226,8 @@ export function createDiffStream({ updateCurrent, updateVisible, didMount }) {
   function refreshItem(key) {
     const node = mounted.get(key);
     if (!node) return false;
-    node.innerHTML = items[index.get(key)].render();
+    release(key);
+    cleanups.set(key, fillItem(node, items[index.get(key)]));
     didMount();
     schedule();
     return true;

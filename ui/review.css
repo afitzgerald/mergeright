@@ -1940,3 +1940,6 @@ body:not(.mobile) .detail .diff-row:has(.diff-comment) .diff-number { cursor: po
 
 /* A control running its command shows as busy; the section's own disabled state is Vue's to set. */
 .detail button[aria-busy="true"] { opacity: .55; pointer-events: none; }
+
+/* A Vue component mounted into a diff item draws inside this placeholder without a box of its own. */
+.diff-slot { display: contents; }

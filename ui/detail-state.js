@@ -66,11 +66,9 @@ export function createDetailState() {
     expandedThreads: new Set(),
     showingResolved: false,
     descriptionExpanded: false,
-    // Hooks detail.js fills for what it still owns: the reply and comment drafts (review drafts),
-    // and a diff-style thread card (diff).
+    // Hooks detail.js fills for what it still owns: the reply and comment drafts (review drafts).
     replyDraft: () => undefined,
     commentDraft: () => "",
-    threadMarkup: () => "",
     // Merge: the confirmation sheet's request, the engine's merge-later options, the merge queue
     // position, whether a command is running, and the logins the viewer signs in as.
     mergeVisible: false,
@@ -95,8 +93,6 @@ export function createDetailState() {
     renderedMarkdown: new Set(),
     outdatedExpanded: new Map(),
     outdatedSheetPath: undefined,
-    // Hook detail.js fills: the cards of the outdated threads, drawn as diff-style strings.
-    outdatedCards: () => "",
     // The status line under the header, in the composers and in the sheets.
     message: "",
     // A load that follows a review comparison shows "Loading changes since your last review".
@@ -106,6 +102,9 @@ export function createDetailState() {
     // Called by DetailPane.vue after each patch: detail.js does the DOM work that needs the new
     // markup (reading zoom, the diff stream, scroll, modal sheets). `diff` is DetailDiff's scroller.
     afterPaint: () => {},
+    // Set by DetailPane.vue: mounts Vue into diff stream items ({ slots(node, slots), gap(node, gap) },
+    // each returning its cleanup). Node has no Vue, so there it stays unset.
+    mountDiff: undefined,
     // The Linear ticket tab's services (detail.js owns the engine): { mac, mobile, loadPilot,
     // getIssue, getPullRequest, write, reload }.
     ticket: undefined,

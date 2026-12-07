@@ -1,6 +1,5 @@
 import {createRebuiltPatch} from "./rebuilt-patch.js";
 import { createFilePreview, filePreviewKind } from "./file-preview.js";
-import { escape, externalLink } from "./markup.js";
 import { createDetailLabelPicker } from "./pr-labels.js";
 import { createDetailState } from "./detail-state.js";
 import * as model from "./detail-model.js";
@@ -25,7 +24,6 @@ import { mountSplitScroll } from "./split-scroll.js";
 import * as diffModel from "./detail-model-diff.js";
 import { createDiffStreamMarkup } from "./detail-diff-stream.js";
 import { captureIphoneInlineSheet, openIphoneInlineSheet } from "./iphone-inline.js";
-import { threadMarkup } from "./detail-thread-markup.js";
 import { createCommands } from "./detail-commands.js";
 import { createDetailMenu } from "./detail-menu.js";
 import { installEvents } from "./detail-events.js";
@@ -68,7 +66,6 @@ export function createDetail({ element, state: shared = createDetailState(), flu
   shared.canJumpAnnotation = item => Boolean(annotationTarget(item));
   shared.replyDraft = thread => drafts.get(shared.selected)?.replies.get(thread);
   shared.commentDraft = () => drafts.get(shared.selected)?.comment ?? "";
-  shared.threadMarkup = thread => renderThread(thread);
 
   const reviewRange = () => fileModel.reviewRange(shared);
 
@@ -99,6 +96,7 @@ export function createDetail({ element, state: shared = createDetailState(), flu
   let streamTimer;
   let streamItems = [];
   let plainDiff = "";
+  let plainSlots = [];
   let splitScroll;
   let splitScope;
   const contextInteraction = "form :focus, dialog[open], .pull-diff-options[open]";
@@ -142,12 +140,11 @@ export function createDetail({ element, state: shared = createDetailState(), flu
     void repaint(scrollPosition());
   } });
   const diffMarkup = createDiffStreamMarkup({
-    state: shared, rebuilt, filePreview, diffContext, renderThread, annotationsFor, inlineKey,
-    message: () => shared.message, streamScope: () => streamScope(),
+    state: shared, rebuilt, filePreview, diffContext, annotationsFor, inlineKey,
+    streamScope: () => streamScope(),
     streamFiles,
   });
   const { buildStreamItems, prepareStreamFile, effectiveFile, searchableFiles, filePanel } = diffMarkup;
-  shared.outdatedCards = diffMarkup.outdatedCards;
   shared.diffQuery = () => diffSearch.query;
   function streamFiles(files) { publishIndicators(); return diffModel.streamFiles(shared, files); }
   const outdatedThreads = path => diffModel.outdatedThreads(shared, path);
@@ -191,6 +188,7 @@ export function createDetail({ element, state: shared = createDetailState(), flu
     publishIndicators();
     session.contextRenderPending = false;
     plainDiff = "";
+    plainSlots = [];
     const open = menu.current();
     pending.restoreMenu = open?.id === shared.selected && open?.generation === session.request && open?.tab === shared.tab ? open : undefined;
     menu.close();
@@ -232,7 +230,7 @@ export function createDetail({ element, state: shared = createDetailState(), flu
       streamItems = buildStreamItems(streamFiles(files), bookmarks);
     } else {
       // No browser (Node tests): draw the file as one string so its side effects still run.
-      plainDiff = diffMarkup.filePanel(chosen, bookmarks);
+      plainDiff = diffMarkup.filePanel(chosen, bookmarks, "all", undefined, undefined, plainSlots);
     }
   }
 
@@ -683,13 +681,6 @@ export function createDetail({ element, state: shared = createDetailState(), flu
     return canReviewPr(shared, pr);
   }
 
-  function renderThread(thread, options) {
-    return threadMarkup(thread, {...options, inlineReply: !mobile && options?.inDiff,
-      draftReply: drafts.get(shared.selected)?.replies.get(thread.id),
-      formatTime: options?.inDiff ? inlineCommentTime : undefined,
-      displayNames: !mobile && options?.inDiff});
-  }
-
   const hasTicket = () => model.hasTicket(shared);
 
   const visibleTab = () => model.visibleTab(shared);
@@ -697,17 +688,6 @@ export function createDetail({ element, state: shared = createDetailState(), flu
   const stackItems = () => model.stackItems(shared);
 
 
-
-  const relativeAge = (value, calendar = false) => model.relativeAge(value, calendar, mobile);
-
-  function inlineCommentTime({ createdAt, url }) {
-    if (!createdAt && createdAt !== 0) return "";
-    const date = new Date(typeof createdAt === "number" ? createdAt * 1000 : createdAt);
-    if (!Number.isFinite(date.valueOf())) return "";
-    const age = relativeAge(date.getTime() / 1000, true);
-    const full = date.toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" });
-    return `<time datetime="${date.toISOString()}" title="${escape(full)}">${externalLink(age, url)}</time>`;
-  }
 
 
 
@@ -1183,6 +1163,6 @@ export function createDetail({ element, state: shared = createDetailState(), flu
   installEvents(ctx);
   if (mobile) installPhoneGestures(ctx);
 
-  return { state: shared, diffHtml: () => plainDiff, open, applyChecks, refreshCheckDurations, shortcut, setDiffPreferences, search, stepDiffFind, closeDiffFind, hasQueuedDraft, phoneRoute,
+  return { state: shared, diffHtml: () => plainDiff, diffSlots: () => plainSlots, open, applyChecks, refreshCheckDurations, shortcut, setDiffPreferences, search, stepDiffFind, closeDiffFind, hasQueuedDraft, phoneRoute,
     setViewerLogins(logins) { shared.viewerLogins = logins; } };
 }

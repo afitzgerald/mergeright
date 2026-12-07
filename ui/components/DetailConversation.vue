@@ -5,6 +5,7 @@ import ConversationActivity from "./ConversationActivity.vue";
 import ConversationComment from "./ConversationComment.vue";
 import DetailFailures from "./DetailFailures.vue";
 import DetailThread from "./DetailThread.vue";
+import DiffThread from "./DiffThread.vue";
 import ReviewButton from "./ReviewButton.vue";
 import { icon } from "../icons.js";
 import { escape, login, markdown } from "../markup.js";
@@ -85,7 +86,7 @@ const unavailable = control => `Some ${control.name} are unavailable.`;
           <p v-for="(commit, at) in entry.row.commits" :key="at"><code>{{ commit.sha }}</code> {{ commit.subject }}</p></details>
       </template>
       <details v-if="view.settled.length" class="settled-threads"><summary>{{ view.resolvedLabel }}</summary>
-        <Raw v-for="thread in view.settled" :key="thread.id" :html="state.threadMarkup(thread)" /></details>
+        <DiffThread v-for="thread in view.settled" :key="thread.id" :state="state" :thread="thread" /></details>
       <div v-if="view.pages.length" class="activity-actions conversation-pages"><template v-for="control in view.pages" :key="control.section">
         <button v-if="control.cursor" class="secondary" type="button" data-detail="conversationPage" :data-value="control.section">Load more {{ control.name }}</button>
         <small v-else class="muted">{{ unavailable(control) }}</small></template></div></section>
