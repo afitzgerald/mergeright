@@ -1,4 +1,3 @@
-import { escape } from "./markup.js";
 import { icon } from "./icons.js";
 
 const trailingSwipeWidth = 78;
@@ -47,16 +46,6 @@ export function createInboxActions({ rows, mobile, getDesktopMenu, getPhoneMenu,
   function closeSwipe() {
     if (open) paint(shell(open.id), 0);
     open = undefined;
-  }
-
-  function wrap(row, markup) {
-    if (!mobile) return markup;
-    const action = (id, title, glyph) => `<button type="button" data-row-action="${id}" tabindex="-1">${glyph}<span>${title}</span></button>`;
-    return `<div data-swipe-row="${escape(row.id)}" class="swipe-row">
-      ${canApprove(row) ? `<div class="swipe-actions leading" aria-hidden="true">${action("approve", "Approve",
-        `<span class="swipe-approve-icon">${icon("done", "", "checkmark.seal.fill")}</span>`)}</div>` : ""}
-      <div class="swipe-actions trailing" aria-hidden="true">${action("browser", "Open", icon("compass"))}${action("muteRepo", "Mute repo", icon("bell"))}</div>
-      ${markup}</div>`;
   }
 
   function refresh() {
@@ -335,5 +324,6 @@ export function createInboxActions({ rows, mobile, getDesktopMenu, getPhoneMenu,
     }, true);
   }
 
-  return { wrap, refresh, close: () => { cancelHold(); closeSwipe(); closeMenu(); } };
+  // The rows themselves (and their swipe wrappers) are rendered by InboxList.vue.
+  return { canApprove, refresh, close: () => { cancelHold(); closeSwipe(); closeMenu(); } };
 }

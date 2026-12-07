@@ -114,9 +114,8 @@ test("inbox swipe-approve gate is the engine's viewerCanReview", () => {
   globalThis.window = { addEventListener: noop };
   const actions = createInboxActions({ rows: target, mobile: true, findRow: () => undefined,
     hasQueuedDraft: () => false, run: noop });
-  const row = fields => actions.wrap({ id: "a", state: "open", ...fields }, "");
-  assert.doesNotMatch(row({ mine: false, draft: false, viewerCanReview: false }), /swipe-actions leading/);
-  assert.match(row({ mine: true, draft: false, viewerCanReview: true }), /swipe-actions leading/);
+  assert.equal(actions.canApprove({ id: "a", mine: false, draft: false, viewerCanReview: false }), false);
+  assert.equal(actions.canApprove({ id: "a", mine: true, draft: false, viewerCanReview: true }), true);
 });
 
 test("an inbox menu that fails to open never runs a row action", (t) => {

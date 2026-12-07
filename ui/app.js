@@ -1,20 +1,20 @@
+import { nextTick } from "vue";
 import { escape, markdown } from "./markup.js";
 import { createDetail } from "./detail.js";
 import { createSettings } from "./settings.js";
-import { icon, stackBadge, tierIcon } from "./icons.js";
+import { icon } from "./icons.js";
 import { createInboxActions } from "./inbox-actions.js";
 import { installPaneResizing } from "./pane-resize.js";
 import { pushedPRChange } from "./phone-push.js";
 import { accountBudget } from "./account-budget.js";
 import { installMacTitlebar } from "./mac-titlebar.js";
-import { prLabelChip } from "./pr-labels.js";
 import { savedFilterIcon } from "./saved-filters.js";
 import { mountSavedFilters } from "./screens/saved-filters-entry.js";
 import { createInboxSearch } from "./inbox-search.js";
 import { loadControls } from "./controls.js";
 import { store } from "./store.js";
 import { desktop, mac } from "./platform.js";
-import { avatar, hostname, numberBadge, relativeTime, tierTone } from "./inbox-format.js";
+import { avatar, hostname, numberBadge, relativeTime } from "./inbox-format.js";
 
 document.body.classList.toggle("mobile", !desktop);
 document.body.classList.toggle("desktop", desktop);
@@ -46,7 +46,6 @@ const icons = {
   drafts: "pencil",
   settings: "gear",
 };
-const tierIcons = ["merge", "warning", "cross", "refresh", "bubble", "personPlus", "overdue", "clock", "eye", "more"];
 const tabs = [
   ["needsMyReview", "Review", "eye.fill"],
   ["mine", "Mine", "person.crop.circle.fill"],
@@ -63,19 +62,17 @@ let reading = false;
 let manualRefreshes = 0;
 let selectInFlight = false;
 let shelfTimer;
-let restoreScroll;
 let reportedError;
 let reportedAt; // syncedAt when reportedError was set
 let dismissedSyncError;
 const lastInboxHTML = new Map();
-const inboxScroll = new Map();
 const phoneRoutes = new Map();
 let pendingPhoneRoute;
 let phonePush;
 let phoneMoveToast;
 let approvedSelection;
 const marksKey = "mergeright.inbox.read";
-const readMarks = new Map(Object.entries(readLocalMarks()));
+store.readMarks = readLocalMarks();
 const detailView = createDetail({
   element: detail,
   engine,
@@ -132,7 +129,7 @@ async function loadRowMenu() {
   }
   return desktopRowMenu;
 }
-const rowActions = createInboxActions({
+const rowActions = store.rowActions = createInboxActions({
   rows, mobile: !desktop, findRow,
   getDesktopMenu: () => desktopRowMenu,
   getPhoneMenu: () => mountPhoneRowMenu,
@@ -194,10 +191,7 @@ function report(error) {
   reportedAt = store.snapshot?.syncedAt;
   dismissedSyncError = undefined;
   if (store.snapshot) { renderStatus(); renderBanners(); }
-  else setHTML("rows", `<div class="placeholder">
-    <h2>Could not load the inbox</h2><p>${escape(reportedError)}</p>
-    <button class="primary" data-action="refresh">Retry</button>
-  </div>`);
+  else store.loadError = reportedError;
 }
 
 async function refreshView() {
@@ -222,6 +216,7 @@ async function refreshView() {
         continue;
       }
       if (linked || approvedSelection !== snapshot.selected) approvedSelection = undefined;
+      store.query = query;
       store.snapshot = snapshot;
       // A sync that finished after the report, with no error, clears the old message.
       if (reportedError && !snapshot.syncError && snapshot.syncedAt !== reportedAt) reportedError = undefined;
@@ -244,6 +239,7 @@ async function refreshView() {
         }
       }
       render(linked && snapshot.openTicket);
+      await nextTick();
       if (desktop && linked && snapshot.selected) {
         rows.querySelector(`[data-pr="${CSS.escape(snapshot.selected)}"]`)?.scrollIntoView({block:"nearest"});
       }
@@ -387,12 +383,7 @@ function render(openTicket = false) {
   if (!desktop) setHTML("scope-icon", icon("scope", "", store.ownerScope === "all" ? undefined : "line.3.horizontal.decrease.circle.fill"));
   scopeControl.classList.toggle("scoped", store.ownerScope !== "all");
   renderBanners();
-  const query = search.value.trim();
   if (searchClear) searchClear.hidden = !search.value;
-  const total = (desktop ? group?.total : group?.scopedTotal) ?? 0;
-  $("filter-notice").hidden = !query;
-  setHTML("filter-notice", query ? `<span>Filtered by “${escape(query)}”</span><span>${visibleRows().length} of ${total}</span>
-    <button data-action="clearSearch">Clear</button>` : "");
   $("toggle-focus").disabled = !store.snapshot.selected && !store.focusMode;
   setHTML("toggle-focus", icon(store.focusMode ? "contract" : "expand"));
   $("toggle-focus").setAttribute("aria-label", store.focusMode ? "Show pull request list" : "Focus on pull request");
@@ -400,7 +391,6 @@ function render(openTicket = false) {
   setHTML("diff-layout", ["unified", "split"].map((layout) => `<button class="tool-button" data-layout="${layout}"
     aria-pressed="${(store.snapshot.diffLayout ?? "unified") === layout}" aria-label="${layout === "unified" ? "Unified diff" : "Split diff"}"
     title="${layout === "unified" ? "Unified diff" : "Split diff"}">${icon(layout)}</button>`).join(""));
-  renderRows();
   renderStatus();
   renderSurface(openTicket);
   renderToast();
@@ -409,143 +399,6 @@ function render(openTicket = false) {
 
 
 
-
-// Last scroll offset of a drawn list. A re-render, or a placeholder flash while
-// a sync runs, would otherwise leave the list back at the top.
-let listScroll = 0;
-rows.addEventListener("scroll", () => {
-  if (!rows.querySelector(":scope > .placeholder")) listScroll = rows.scrollTop;
-}, { passive: true });
-
-function renderRows() {
-  if (!desktop) rows.dataset.inboxTab = store.bucket;
-  const sections = visibleSections();
-  const limit = inboxLimitNotice();
-  const notices = desktop ? "" : inboxNoticeMarkup(limit);
-  const banner = notices ? `<div class="inbox-notices" aria-live="polite">${notices}</div>` : "";
-  if (sections.length) {
-    const activeElement = document.activeElement?.dataset.pr;
-    setHTML("rows", banner + sections.map((section) => {
-      const row = section.rows[0];
-      const tone = section.id === "urgent" ? "pink" : section.id === "checksRunning" ? "orange" : tierTone(row);
-      const special = section.id === "urgent" ? "flame" : section.id === "checksRunning" ? "clock" :
-        section.rows.every((item) => item.draft && item.tier === 9) ? "pencil" : "";
-      return `<section class="inbox-group" aria-label="${escape(section.title)}">
-        <h2 class="group-title"><span class="tier-icon tone-${tone}">${special ? icon(special) : tierIcon(row.tier, tierIcons[row.tier])}</span>${escape(section.title)}</h2>
-        ${section.rows.map(renderRow).join("")}
-      </section>`;
-    }).join(""));
-    if (activeElement) rows.querySelector(`[data-pr="${CSS.escape(activeElement)}"]`)?.focus({ preventScroll: true });
-    if (restoreScroll) applyScrollRestoration();
-    else rows.scrollTop = listScroll;
-    rowActions.refresh();
-    return;
-  }
-  const emptyTitles = {
-    needsMyReview: ["Nothing waiting on you.", "Every review request has been answered. Enjoy it."],
-    mine: ["No open pull requests.", "Pull requests you author land here as soon as they are opened."],
-    drafts: ["No drafts.", "Drafts stay here, out of the queues, until you mark one ready for review."],
-    watching: ["Nothing on the watch list.", "Add repositories to the watch list in Settings to follow them here."],
-    following: ["Nothing new in the repositories you follow.", "Add a repository or owner/* under Following in Settings."],
-  };
-  const [title, description] = limit ? ["No results loaded.", ""] : emptyTitles[store.bucket] ?? emptyTitles.needsMyReview;
-  const searchHelp = '<button type="button" class="secondary search-help-link" data-action="searchSyntax" aria-haspopup="dialog">Search syntax</button>';
-  let empty;
-  let searchEmpty = false;
-  if (store.snapshot.storageError) {
-    empty = `${icon("warning")}<h2>Inbox unavailable</h2><p>${escape(store.snapshot.storageError)}</p>`;
-  } else if (!store.snapshot.accounts) {
-    empty = `${icon("personPlus", "", "person.crop.circle.badge.plus")}<h2>No account yet</h2><p>MergeRight needs a GitHub account before it can show you anything.</p><button class="primary" data-action="onboarding">Add Account…</button>`;
-  } else if (!store.snapshot.enabledAccounts) {
-    empty = '<h2>No enabled accounts</h2><p>Enable an account in Settings to load your inbox.</p><button class="primary" data-action="settings">Open Settings</button>';
-  } else if (store.snapshot.syncing && !store.snapshot.syncedAt) {
-    empty = '<h2>Loading</h2>';
-  } else if (!desktop && search.value) {
-    searchEmpty = true;
-    empty = `${icon("search")}<h2>No Results for “${escape(search.value)}”</h2><p>Check the spelling or try a new search.</p>${searchHelp}`;
-  } else if (!desktop && store.ownerScope !== "all") {
-    empty = `${icon("scope")}<h2>Nothing in this organization scope</h2><p>Choose All organizations to see everything.</p>`;
-  } else if (search.value || store.ownerScope !== "all") {
-    // The bucket's own empty state, with the subtitle naming the filter.
-    const reason = search.value.trim() ? `No pull request in this bucket matches “${escape(search.value)}”.`
-      : "Nothing here in the selected organization scope.";
-    empty = `${icon(icons[store.bucket])}<h2>${title}</h2><p>${reason}</p>${search.value.trim() ? searchHelp : ""}`;
-  } else {
-    empty = `${icon(icons[store.bucket])}<h2>${title}</h2>${description ? `<p>${description}</p>` : ""}`;
-  }
-  setHTML("rows", `${banner}<div class="placeholder${searchEmpty ? " inbox-search-empty" : ""}">${empty}</div>`);
-  rowActions.close();
-  applyScrollRestoration();
-}
-
-function cornerItem(name, tone, label, count = "", symbol) {
-  return `<span class="row-corner-item tone-${tone}" title="${label}">${icon(name, "", symbol)}${count}</span>`;
-}
-
-function rowCorner(row) {
-  let result = "";
-  const review = row.bucket === "needsMyReview";
-  const watch = row.bucket === "watching" || row.bucket === "following";
-  if (watch && row.state && row.state !== "open") return row.state === "merged" ? "Merged" : "Closed";
-  switch (row.mergeRequest?.status) {
-    case "pending": return "Merge pending";
-    case "enqueued": return "In merge queue";
-    case "failed": return "Merge failed";
-    case "unknown": return "Merge outcome unknown";
-  }
-  // looksReadyToMerge collapses the rest to one icon.
-  const ready = row.looksReadyToMerge;
-  if (watch && ready) result += cornerItem("done", "good", "Ready to merge", "", "arrow.triangle.merge");
-  // A row of yours shows only what it is in transit for (engine inTransit).
-  if (row.inTransit?.kind === "checks") return cornerItem("clock", "orange", "Checks running", "", "clock.fill");
-  if (row.inTransit?.kind === "reReview") {
-    const text = row.inTransit.who ? `Waiting on ${escape(row.inTransit.who)}'s re-review` : "Waiting on a re-review";
-    return cornerItem("hourglass", "orange", text, "", "hourglass");
-  }
-  if ((watch && !ready) || review) {
-    if (watch && row.checks === "success") result += cornerItem("done", "good", "Checks passed", "", "checkmark.circle.fill");
-    if ((watch || review) && row.checks === "failure") result += cornerItem("cross", "danger", "Checks failed", "", "xmark.octagon.fill");
-    if ((watch || review) && row.checks === "pending") result += cornerItem("clock", "orange", "Checks running", "", "clock.fill");
-    if ((watch || review) && row.conflicted) result += cornerItem("conflict", "danger", "Merge conflict");
-    if ((watch || review) && row.reviewDecision === "changes_requested") result += cornerItem("bubble", "orange", "Changes requested", "", "exclamationmark.bubble.fill");
-    // Only standing human approvals count; a bot-only approval shows no seal.
-    if (watch && row.hasApprovedReview) result += cornerItem("done", "good", "Approved review", "", "checkmark.seal.fill");
-  }
-  if (watch && row.unresolvedThreads) result += cornerItem("bubble", "neutral",
-    row.unresolvedCountIsPartial ? "Unresolved review threads (partial count)" : "Unresolved review threads",
-    row.unresolvedCountIsPartial ? `${row.unresolvedThreads}+` : row.unresolvedThreads);
-  return result;
-}
-
-function renderRow(row) {
-  const titleText = escape(row.title).replace(/-(?=\S)/g, "-&#8288;");
-  const title = `<span class="row-title">${titleText}</span>`;
-  const activity = row.lastActivityAt ?? row.updated;
-  const age = row.bucket !== "mine" && (row.bucket !== "needsMyReview" || row.tier === 9) && activity
-    ? `<time datetime="${new Date(activity * 1000).toISOString()}">${escape(relativeTime(activity))}</time>` : "";
-  const stack = stackBadge(row.stackPosition, row.stack);
-  const person = row.mine && store.snapshot.accounts === 1 ? "" : avatar(row.authorAvatarUrl, row.authorDisplayName || row.author, row.author);
-  const corner = rowCorner(row);
-  let lines;
-  if (desktop) {
-    const tags = row.labels.slice(0, 3).map(prLabelChip).join("");
-    const unread = (readMarks.get(row.id) ?? Infinity) < row.updated;
-    lines = `<span class="row-top">${person}${title}<span class="row-number">#${row.number}</span></span>
-      <span class="row-meta"><span class="unread-dot${unread ? " unread" : ""}" ${unread ? 'aria-label="Updated since read"' : 'aria-hidden="true"'}></span>${stack}<span class="grow"></span>${corner}${age}</span>
-      ${tags ? `<span class="row-labels">${tags}${row.labels.length > 3 ? `+${row.labels.length - 3}` : ""}</span>` : ""}`;
-  } else {
-    const repo = row.repo.split("/").pop();
-    const reason = row.reason.split("·")[0].trim();
-    const subtitle = reason.startsWith("Reviewed, last touched") || reason.startsWith("Draft, last touched") ? "" : reason;
-    lines = `<span class="row-top">${row.draft ? icon("pencil") : ""}
-      <span class="row-repo">${escape(repo)} #${row.number}</span>${stack}<span class="grow"></span>${age}</span>
-      ${title}${person || subtitle || corner ? `<span class="row-meta">${person}${person ? `<span>${escape(row.author)}</span>` : ""}
-        ${person && subtitle ? "·" : ""}${subtitle ? `<span class="row-subtitle">${escape(subtitle)}</span>` : ""}<span class="grow"></span>${corner}</span>` : ""}`;
-  }
-  return rowActions.wrap(row, `<button class="row tone-${tierTone(row)} ${row.draft ? "draft" : ""}" data-pr="${escape(row.id)}"
-    title="${escape(row.reason)}" aria-current="${desktop && row.id === store.snapshot.selected}"><span class="row-body">${lines}</span>
-    ${desktop ? "" : icon("chevron", "row-chevron")}</button>`);
-}
 
 function inboxLimitNotice() {
   const review = store.bucket === "needsMyReview";
@@ -709,9 +562,8 @@ async function runRowAction(action, row) {
     case "copyBranch": return engine("copyText", {text:row.headRef});
     case "copyLinearLink": return engine("copyText", {text:row.ticketUrl});
     case "markRead":
-      readMarks.set(row.id, Math.floor(Date.now() / 1000));
-      try { localStorage.setItem(marksKey, JSON.stringify(Object.fromEntries(readMarks))); } catch { /* The mark remains available in this window. */ }
-      renderRows();
+      store.readMarks = { ...store.readMarks, [row.id]: Math.floor(Date.now() / 1000) };
+      try { localStorage.setItem(marksKey, JSON.stringify(store.readMarks)); } catch { /* The mark remains available in this window. */ }
       return;
     case "approve": {
       const result = await engine("write", { id: row.id, kind: "review", event: "APPROVE", head: row.updatedSha });
@@ -798,14 +650,6 @@ function changeInboxBucket(id) {
   rowActions.close();
   store.focusMode = false;
   document.body.classList.remove("focus-mode");
-  inboxScroll.set(previous, rows.scrollTop);
-  restoreScroll = id;
-}
-
-function applyScrollRestoration() {
-  if (!restoreScroll) return;
-  rows.scrollTop = listScroll = inboxScroll.get(restoreScroll) ?? 0;
-  restoreScroll = undefined;
 }
 
 store.dispatch = dispatch;
