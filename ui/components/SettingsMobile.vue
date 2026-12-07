@@ -81,5 +81,6 @@ const triageLists = ["urgentLabels", "deprioritizedLabels"];
   <SettingsGroup>
     <div class="settings-row"><SettingsAction command="whatsNew" kind="settings-text" :disabled="!state.whatsNewAvailable">What's New</SettingsAction></div>
     <div class="settings-row"><SettingsAction command="acknowledgements" kind="settings-text">Acknowledgements</SettingsAction></div>
+    <div v-if="state.appVersion" class="settings-row"><div class="settings-control"><span>Version</span><span class="settings-value">{{ state.appVersion }}</span></div></div>
   </SettingsGroup>
 </template>
