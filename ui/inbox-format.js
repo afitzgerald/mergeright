@@ -2,6 +2,7 @@ import { escape } from "./markup.js";
 import { desktop } from "./platform.js";
 
 // Formatting shared by the inbox regions.
+export const bucketIcons = { needsMyReview: "eye", mine: "person", watching: "binoculars", following: "buildings", drafts: "pencil" };
 const syncAge = new Intl.RelativeTimeFormat("en", { style: "narrow", numeric: "always" });
 
 export function relativeTime(seconds) {

@@ -5,9 +5,8 @@ import { desktop } from "../platform.js";
 import { icon } from "../icons.js";
 import { savedFilterIcon } from "../saved-filters.js";
 import { accountBudget } from "../account-budget.js";
-import { avatar, hostname, numberBadge } from "../inbox-format.js";
+import { avatar, bucketIcons, hostname, numberBadge } from "../inbox-format.js";
 
-const bucketIcons = { needsMyReview: "eye", mine: "person", watching: "binoculars", following: "buildings", drafts: "pencil" };
 const filters = computed(() => (store.snapshot?.filters ?? []).filter((filter) => !filter.hidden));
 const accounts = computed(() => (store.snapshot?.accountRows ?? []).map((account) => {
   const limit = account.rateLimit;

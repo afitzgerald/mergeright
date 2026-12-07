@@ -256,15 +256,15 @@ export function createDiffStreamMarkup(ctx) {
       const fileNotes = !state.commit && (state.data.threads?.some(thread => thread.path === filePath && thread.subjectType === "FILE") ||
         state.queued.some(comment => comment.path === filePath && comment.subjectType === "FILE") ||
         filePath === state.path && state.inlineTarget?.subjectType === "FILE");
+      const outdated = !mobile && !state.commit && outdatedThreads(state, filePath).length > 0;
       if (isFoldedFile || full || preview || file.binary || !recovered.patch || onlyWhitespace(recovered)) {
         const previewHeight = kind === "image" ? (mobile ? 360 : 420) : (mobile ? 480 : 560);
         if (!isFoldedFile || startsFolded(file) || fileNotes) items.push(panelItem({key:JSON.stringify([filePath,"body"]), path:filePath,
           height:isFoldedFile ? 34 : preview ? previewHeight : 75,
           image:!isFoldedFile && !full && kind === "image" ? file : undefined,
-        }, fileNotes, slots => filePanel(file, bookmarks, "body", undefined, undefined, slots)));
+        }, fileNotes || outdated && !isFoldedFile && !full && !preview, slots => filePanel(file, bookmarks, "body", undefined, undefined, slots)));
         continue;
       }
-      const outdated = !mobile && !state.commit && outdatedThreads(state, filePath).length > 0;
       if (file.previousPath || fileNotes || outdated) {
         items.push(panelItem({key:JSON.stringify([filePath,"intro"]), path:filePath, height:36},
           fileNotes || outdated, slots => filePanel(file, bookmarks, "intro", undefined, undefined, slots)));

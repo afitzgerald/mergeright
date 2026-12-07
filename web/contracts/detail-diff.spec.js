@@ -27,6 +27,9 @@ const fixture = `
     { path: "docs/notes.md", status: "renamed", previousPath: "docs/old.md", additions: 5, deletions: 5, patch },
     { path: "README.md", status: "modified", additions: 5, deletions: 24, patch },
   ];
+  // ?binary=1 puts a binary file with an outdated thread (and no file comment) first.
+  const binary = new URLSearchParams(location.search).has("binary");
+  if (binary) files.unshift({ path: "assets/data.bin", status: "modified", additions: 0, deletions: 0, binary: true });
   const commits = [{ oid: "1111111aaaa", messageHeadline: "Add the cache" }, { oid: "2222222bbbb", messageHeadline: "Wire it in" }];
   const view = createDetail({
     element: document.querySelector("#detail"),
@@ -35,7 +38,8 @@ const fixture = `
       if (action === "detail") return { pr, files, commits, bookmarks: ["README.md"], body: "Body",
         preferences: { firstDetailTab: "files" },
         threads: [{ id: "t1", resolved: false, path: "src/queue.rs", line: 1, comments: [{ author: "dana", body: "Why cache here?" }] },
-          { id: "t2", resolved: false, path: "src/queue.rs", line: null, outdated: true, comments: [{ author: "dana", body: "Old line remark" }] }] };
+          { id: "t2", resolved: false, path: "src/queue.rs", line: null, outdated: true, comments: [{ author: "dana", body: "Old line remark" }] },
+          ...(binary ? [{ id: "t3", resolved: false, path: "assets/data.bin", line: null, outdated: true, comments: [{ author: "dana", body: "Binary remark" }] }] : [])] };
       if (action === "write" && payload.kind === "commitFiles") return [files[1]];
       return null;
     },
@@ -44,7 +48,7 @@ const fixture = `
   window.opened = view.open("pr", pr);
 </script>`;
 
-async function open(page, platform = "desktop") {
+async function open(page, platform = "desktop", query = "") {
   await page.route("**/*", async route => {
     const url = new URL(route.request().url());
     if (url.origin !== origin) return route.abort();
@@ -58,7 +62,7 @@ async function open(page, platform = "desktop") {
     }
     return route.fulfill({ response: await route.fetch({ maxRetries: 5, url: dev + url.pathname + url.search }) });
   });
-  await page.goto(`${origin}/?platform=${platform}`);
+  await page.goto(`${origin}/?platform=${platform}${query}`);
   await page.evaluate(() => window.opened);
   // The pane repaints once more after the first file opens (a stream timer); wait it out so a
   // menu opened below is not closed by that repaint.
@@ -90,6 +94,12 @@ test("the Mac diff draws the change walk, options menu and search bar from Vue",
   await find.getByRole("button", { name: "Done" }).click();
   await expect(find).toHaveCount(0);
   await expect(walk.locator(".diff-file-count")).toHaveText("4 files");
+});
+
+test("a binary file's outdated comments show their strip without a file comment", async ({ page }) => {
+  await open(page, "desktop", "&binary=1");
+  const panel = page.locator(".diff-stream-item", { has: page.locator(".binary-diff") });
+  await expect(panel.locator(".outdated-strip")).toContainText("1 comment on code that has since changed");
 });
 
 test("a repaint keeps the diff scroller and closes the options menu its command came from", async ({ page }) => {

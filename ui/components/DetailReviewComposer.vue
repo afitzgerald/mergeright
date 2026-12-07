@@ -1,4 +1,5 @@
 <script setup>
+import { vModalDialog } from "./modal-dialog.js";
 import { onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { computed } from "./detail-computed.js";
 import ReviewButton from "./ReviewButton.vue";
@@ -52,7 +53,7 @@ onBeforeUnmount(() => events.abort());
 </script>
 
 <template>
-  <dialog v-if="v.mobile" ref="dialog" :class="['review-composer', 'review-sheet', 'phone-review-composer', { expanded }]" :aria-label="v.heading">
+  <dialog v-modal-dialog v-if="v.mobile" ref="dialog" :class="['review-composer', 'review-sheet', 'phone-review-composer', { expanded }]" :aria-label="v.heading">
     <button ref="handle" class="phone-review-detent" type="button" :aria-label="expanded ? 'Minimize review sheet' : 'Expand review sheet'" :aria-expanded="expanded"></button>
     <form :data-write="v.comment ? 'comment' : 'review'">
       <header class="composer-header"><button class="secondary" type="button" data-detail="cancelCompose" data-value="">Cancel</button><h3>{{ v.heading }}</h3>

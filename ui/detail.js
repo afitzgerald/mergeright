@@ -195,6 +195,8 @@ export function createDetail({ element, state: shared = createDetailState(), flu
     mentions.clear();
     pending.splitOffsets = splitScroll?.offsets();
     splitScroll = undefined;
+    // Before suspend: it unmounts the Teleported sheet, taking its detent, scroll and caret along.
+    pending.inlineSheet = mobile ? captureIphoneInlineSheet(element) : undefined;
     stream.suspend();
     streamItems = [];
     if (!shared.selected || shared.tab !== "files" || !shared.path) {
@@ -203,7 +205,6 @@ export function createDetail({ element, state: shared = createDetailState(), flu
     }
     if (!shared.selected || shared.tab !== "files" || !shared.path || shared.fileContents !== undefined || isFolded(shared.path)) rebuilt.select(null);
     if (!shared.selected || shared.tab !== "files" || !shared.path || shared.fileContents !== undefined || isFolded(shared.path) || !visiblePreviewKind()) filePreview.select(null);
-    pending.inlineSheet = mobile ? captureIphoneInlineSheet(element) : undefined;
     document.body.classList.toggle("detail-open", Boolean(shared.selected));
     if (!shared.selected) {
       document.body.classList.remove("detail-destination");
@@ -244,8 +245,6 @@ export function createDetail({ element, state: shared = createDetailState(), flu
 
   // DetailPane calls this after each patch. `diff` is DetailDiff's scroller, when the pane has one.
   shared.afterPaint = ({ diff }) => {
-    // A modal sheet (composer, merge confirmation, outdated comments) opens when it first appears.
-    for (const dialog of element.querySelectorAll("dialog.review-sheet:not([open])")) dialog.showModal();
     if (!pending.waiting) return;
     pending.waiting = false;
     syncFileDivider?.();

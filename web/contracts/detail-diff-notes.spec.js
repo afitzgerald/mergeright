@@ -145,3 +145,28 @@ test("the phone's line sheet and threads draw from Vue", async ({ page }) => {
   await expect(sheet.locator('button[name="mode"][value="queue"]')).toBeEnabled();
   expect(await page.evaluate(() => window.view.state.inlineTarget.body)).toBe("From the phone");
 });
+
+test("a repaint keeps the phone line sheet's detent, scroll and caret", async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 340 });
+  await open(page, "mobile");
+  await page.locator(".phone-files-link").click();
+  await page.locator('[data-detail="file"][data-value="app.js"]').first().click();
+  await page.locator(".diff-row", { hasText: "line 102" }).locator(".diff-code").click();
+  const sheet = page.locator("dialog.iphone-inline-sheet[open]");
+  const field = sheet.locator("textarea");
+  await field.fill(Array.from({ length: 40 }, (_, index) => "note " + index).join("\n"));
+  await expect(sheet).toHaveClass(/expanded/);
+  await field.evaluate(element => element.setSelectionRange(7, 12));
+  const scroll = await sheet.locator(".iphone-inline-scroll").evaluate(element => {
+    element.scrollTop = 60;
+    return element.scrollTop;
+  });
+  expect(scroll).toBeGreaterThan(0);
+  // A repaint (the font size) rebuilds the stream, and the sheet with it.
+  await page.evaluate(() => window.view.setDiffPreferences({ diffFontSize: 15 }));
+  await expect.poll(() => page.evaluate(() => window.view.state.paints)).toBeGreaterThan(0);
+  await expect(sheet).toHaveClass(/expanded/);
+  await expect(field).toBeFocused();
+  expect(await field.evaluate(element => [element.selectionStart, element.selectionEnd])).toEqual([7, 12]);
+  expect(await sheet.locator(".iphone-inline-scroll").evaluate(element => element.scrollTop)).toBe(scroll);
+});

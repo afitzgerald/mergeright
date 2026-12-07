@@ -5,9 +5,8 @@ import { Raw } from "./Raw.js";
 import { store } from "../store.js";
 import { desktop } from "../platform.js";
 import { icon, tierIcon } from "../icons.js";
-import { inboxNotices, tierTone } from "../inbox-format.js";
+import { bucketIcons, inboxNotices, tierTone } from "../inbox-format.js";
 
-const bucketIcons = { needsMyReview: "eye", mine: "person", watching: "binoculars", following: "buildings", drafts: "pencil" };
 const tierIcons = ["merge", "warning", "cross", "refresh", "bubble", "personPlus", "overdue", "clock", "eye", "more"];
 const emptyTitles = {
   needsMyReview: ["Nothing waiting on you.", "Every review request has been answered. Enjoy it."],

@@ -168,3 +168,30 @@ test("an inbox menu that fails to open never runs a row action", (t) => {
   assert.deepEqual(dispatched, []);
   assert.equal(classes.has("menu-open"), false);
 });
+
+test("closing the inbox leaves the detail pane's menu on the shared desktop menu open", () => {
+  const noop = () => {};
+  const handlers = new Map();
+  const button = { dataset: { pr: "a" }, closest: () => button, classList: { add: noop, remove: noop }, focus: noop };
+  const rows = { querySelector: () => button, addEventListener: (type, handler) => handlers.set(type, handler) };
+  const row = { id: "a" };
+  let shown;
+  let closes = 0;
+  const shared = {
+    open(options) { shown = options; },
+    close(restore) { closes++; shown?.onClose?.(restore); shown = undefined; },
+  };
+  globalThis.CSS = { escape: text => text };
+  const actions = createInboxActions({ rows, mobile: false, findRow: () => row, getDesktopMenu: () => shared, run: noop });
+  // The detail pane opened this menu; the inbox has none of its own.
+  shared.open({ label: "File actions" });
+  actions.close();
+  handlers.get("scroll")();
+  assert.equal(closes, 0);
+  assert.equal(shown.label, "File actions");
+  // A menu the inbox opened still closes with it.
+  handlers.get("contextmenu")({ target: button, clientX: 1, clientY: 1, preventDefault: noop });
+  assert.equal(shown.label, "Pull request actions");
+  actions.close();
+  assert.equal(shown, undefined);
+});

@@ -1,9 +1,10 @@
 <script setup>
+import { vModalDialog } from "./modal-dialog.js";
 import { computed } from "./detail-computed.js";
 import { mergeConfirmationView } from "../detail-model-merge.js";
 
-// The merge confirmation sheet for state.mergeVisible. detail.js shows it as a modal after each
-// paint; its form submit (data-write="merge") and Cancel (data-detail="cancelCompose") are
+// The merge confirmation sheet for state.mergeVisible. It opens itself as a modal.
+// Its form submit (data-write="merge") and Cancel (data-detail="cancelCompose") are
 // delegated on #detail, so a cancelled sheet never runs the merge command.
 defineOptions({ inheritAttrs: false });
 const props = defineProps({ state: { type: Object, required: true } });
@@ -11,7 +12,7 @@ const view = computed(() => mergeConfirmationView(props.state));
 </script>
 
 <template>
-  <dialog :class="['review-sheet', 'merge-confirmation', view.mobile && 'phone-material-surface', view.warning && 'merge-bypass-confirmation']" aria-labelledby="merge-confirmation-title">
+  <dialog v-modal-dialog :class="['review-sheet', 'merge-confirmation', view.mobile && 'phone-material-surface', view.warning && 'merge-bypass-confirmation']" aria-labelledby="merge-confirmation-title">
     <h3 id="merge-confirmation-title" :tabindex="view.mobile ? -1 : undefined" :autofocus="view.mobile">{{ view.title }}</h3>
     <p v-if="view.warning">{{ view.warningText }}</p>
     <p v-else>{{ view.summary.title }}<br>{{ view.summary.lines }} lines across {{ view.summary.files }} files.</p>

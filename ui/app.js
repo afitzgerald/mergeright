@@ -1,5 +1,5 @@
 import { nextTick, reactive } from "vue";
-import { escape, markdown } from "./markup.js";
+import { markdown } from "./markup.js";
 import { createDetail } from "./detail.js";
 import { detailStore } from "./detail-store.js";
 import { createSettings } from "./settings.js";
@@ -246,7 +246,6 @@ function syncSettingsTab() {
 
 function render(openTicket = false) {
   inboxSearch.refresh();
-  const group = store.snapshot.buckets.find((item) => item.id === store.bucket);
   const compact = desktop && store.snapshot.compactSidebar;
   document.body.classList.toggle("compact", compact);
   if (store.focusMode && !store.snapshot.selected) {
@@ -260,7 +259,6 @@ function render(openTicket = false) {
   syncPaneBounds();
   savedFilters.setFilters(store.snapshot.filters);
   syncSettingsTab();
-  const accountRows = store.snapshot.accountRows ?? [];
   renderStatus();
   renderSurface(openTicket);
   if (mac && !store.snapshot.storageError) updateTray();

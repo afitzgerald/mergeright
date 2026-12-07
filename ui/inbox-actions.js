@@ -102,7 +102,9 @@ export function createInboxActions({ rows, mobile, getDesktopMenu, getPhoneMenu,
     const mountPhoneMenu = mobile && getPhoneMenu?.();
     const desktopMenu = !mobile && getDesktopMenu?.();
     if (!mountPhoneMenu && !desktopMenu) return;
-    closeMenu();
+    // The desktop row menu is shared with the detail pane: replace whatever it shows, whoever opened it.
+    if (mobile) closeMenu();
+    else desktopMenu.close();
     menuRow = row.id;
     const entries = mobile ? [
       ["copyLink", "Copy link", "link"], ["browser", "Open in browser", "compass"],
@@ -174,7 +176,8 @@ export function createInboxActions({ rows, mobile, getDesktopMenu, getPhoneMenu,
 
   function closeMenu(restoreFocus = false) {
     if (!mobile) {
-      getDesktopMenu?.()?.close(restoreFocus);
+      // Only a menu this list opened (menuRow, cleared by its onClose); the detail pane's is not ours.
+      if (menuRow) getDesktopMenu?.()?.close(restoreFocus);
       return;
     }
     const id = menuRow;

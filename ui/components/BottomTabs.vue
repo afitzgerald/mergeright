@@ -14,17 +14,24 @@ function badge(id) {
 
 // `--native-tabs` (iOS): the host draws a system tab bar. It adds a message handler, and each post
 // from here updates it. Selection comes back as a click on the button below, which app.css hides.
-function postToNative() {
+// The effect re-runs on every snapshot replacement, so it posts only when the payload changed; the
+// host's `nativetabs` event asks for it again regardless.
+let lastPosted;
+function postToNative(force) {
   const handler = window.webkit?.messageHandlers?.mergeright_tabs;
   if (!handler || !store.snapshot) return;
   document.documentElement.dataset.nativeTabs = "";
-  handler.postMessage({
+  const message = {
     selected: active.value,
     items: tabs.map(([id, title, symbol]) => ({ id, title, symbol, badge: badge(id) })),
-  });
+  };
+  const json = JSON.stringify(message);
+  if (force !== true && json === lastPosted) return;
+  lastPosted = json;
+  handler.postMessage(message);
 }
-watchEffect(postToNative);
-addEventListener("nativetabs", postToNative);
+watchEffect(() => postToNative());
+addEventListener("nativetabs", () => postToNative(true));
 </script>
 
 <template>
