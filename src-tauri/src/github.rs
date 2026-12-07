@@ -2448,12 +2448,26 @@ fn collect_checks(rollup: &Value, host: &str) -> Checks {
         } else {
             total
         });
-    let aggregate = match text(&rollup["state"]) {
+    let mut aggregate = match text(&rollup["state"]) {
         "SUCCESS" => "success",
         "PENDING" | "EXPECTED" => "pending",
         "FAILURE" | "ERROR" => "failure",
         _ => "none",
     };
+    // GitHub's rollup state still counts superseded runs. With every current row in hand,
+    // judge from those rows instead.
+    let complete = count == Some(runs.len() as u32);
+    if complete && decoded > runs.len() && !runs.is_empty() {
+        let states = || runs.iter().map(|row| text(&row["state"]));
+        aggregate = if states().any(|state| crate::triage::is_red(state)
+            || matches!(state, "cancelled" | "timed_out" | "action_required" | "startup_failure" | "stale")) {
+            "failure"
+        } else if states().any(crate::triage::is_pending) {
+            "pending"
+        } else {
+            "success"
+        };
+    }
     Checks {
         rollup: crate::triage::summarize_checks(aggregate, &runs, count == Some(runs.len() as u32)),
         unfinished: crate::triage::is_pending(aggregate)
@@ -2515,8 +2529,23 @@ fn check_rows(rollup: &Value, host: &str) -> (Vec<Value>, usize) {
             "name": name, "state": status, "url": url, "workflow": workflow, "startedAt": started,
             "completedAt": completed, "externalId": external_id, "jobId": external_id.as_ref().filter(|_| actions_job),
             "runId": run_id, "actionsJob": actions_job, "kind": kind, "producer": producer,
-            "databaseId": check["databaseId"], "required": check["isRequired"] }));
+            "databaseId": check["databaseId"], "required": check["isRequired"],
+            "workflowRun": check["checkSuite"]["workflowRun"]["databaseId"],
+            "event": check["checkSuite"]["workflowRun"]["event"] }));
     }
+    // A rerun of a workflow on the same head (a concurrency cancel, a re-trigger) supersedes the
+    // older run. GitHub's Checks view shows only the latest run of each workflow, so drop the rest.
+    let mut latest = HashMap::<(String, String), u64>::new();
+    for row in &checks {
+        if let Some(run) = row["workflowRun"].as_u64() {
+            let key = (text(&row["workflow"]).to_owned(), text(&row["event"]).to_owned());
+            let newest = latest.entry(key).or_insert(run);
+            *newest = (*newest).max(run);
+        }
+    }
+    checks.retain(|row| row["workflowRun"].as_u64().is_none_or(|run| {
+        latest[&(text(&row["workflow"]).to_owned(), text(&row["event"]).to_owned())] == run
+    }));
     (checks, decoded)
 }
 
@@ -5000,6 +5029,26 @@ mod tests {
             rollup["contexts"]["pageInfo"]["hasNextPage"] = json!(true);
             assert_eq!(required_check_problem(&rollup, "github.com"), None);
         }
+    }
+
+    #[test]
+    fn a_superseded_workflow_run_does_not_fail_the_checks() {
+        let run = |id: &str, name: &str, conclusion: &str, run: u64| json!({"id":id,"name":name,
+            "conclusion":conclusion,"isRequired":true,
+            "checkSuite":{"workflowRun":{"databaseId":run,"event":"pull_request","workflow":{"name":"CI"}}}});
+        let mut rollup = json!({"state":"FAILURE","contexts":{"totalCount":4,"nodes":[
+            run("a","build","CANCELLED",1), run("b","Build ${{ matrix.name }}","CANCELLED",1),
+            run("c","build","SUCCESS",2), {"id":"d","context":"external","state":"SUCCESS","isRequired":true}
+        ]}});
+        let checks = collect_checks(&rollup, "github.com");
+        assert_eq!(checks.runs.iter().map(|row| text(&row["id"])).collect::<Vec<_>>(), ["c", "d"]);
+        assert_eq!(checks.rollup, "success");
+        assert_eq!(required_check_problem(&rollup, "github.com"), None);
+
+        rollup["contexts"]["nodes"][2]["conclusion"] = json!("CANCELLED");
+        assert_eq!(collect_checks(&rollup, "github.com").rollup, "failure");
+        rollup["contexts"]["nodes"][2]["checkSuite"]["workflowRun"]["event"] = json!("push");
+        assert_eq!(collect_checks(&rollup, "github.com").runs.len(), 4);
     }
 
     #[test]
