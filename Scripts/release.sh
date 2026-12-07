@@ -140,14 +140,16 @@ if [[ $follows_mac = true ]]; then
 fi
 dir=${RUNNER_TEMP:-$(mktemp -d)}
 # Every build type ships one version. Only desktop, which publishes every platform, takes the
-# next one: the newest mac-v tag's, one patch up. An Apple-only release (both, ios, macos, zip)
+# next one: the newest mac-v tag's, one patch up, or tauri.conf.json's version when that is newer
+# (how a minor or major release is cut). An Apple-only release (both, ios, macos, zip)
 # ships the newest mac-v version again under a new build number, so it never uses a version
 # the other platforms skip. MAC_VERSION overrides both. Remote tags also cover releases whose
 # cask update still needs a retry. The notes start after the newest tag below that version.
 read -r mac_version previous_tag < <(git ls-remote --tags --refs origin 'refs/tags/mac-v*' |
     MAC_VERSION=${MAC_VERSION:-} PLATFORM=$platform python3 -c '
 import json, os, re, sys
-versions = [tuple(map(int, json.load(open("src-tauri/tauri.conf.json"))["version"].split(".")))]
+configured = tuple(map(int, json.load(open("src-tauri/tauri.conf.json"))["version"].split(".")))
+versions = [configured]
 tagged = []
 for line in sys.stdin:
     match = re.fullmatch(r"[0-9a-f]+\s+refs/tags/mac-v(\d+)\.(\d+)\.(\d+)", line.strip())
@@ -157,6 +159,9 @@ if os.environ["MAC_VERSION"]:
     version = tuple(map(int, os.environ["MAC_VERSION"].split(".")))
 elif os.environ["PLATFORM"] != "desktop" and tagged:
     version = max(tagged)
+elif tagged and configured > max(tagged):
+    # A minor or major bump: set the version in tauri.conf.json and it ships as written.
+    version = configured
 else:
     major, minor, patch = max(versions + tagged)
     version = (major, minor, patch + 1)
