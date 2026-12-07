@@ -79,6 +79,25 @@ export function createDetailState() {
     queueDetail: undefined,
     busy: false,
     viewerLogins: [],
+    // The diff. Layout (split is Mac only), wrapping, whether whitespace-only changes are hidden,
+    // the open search bar and its match count, the phone options sheet, and the Mac change walk's
+    // position ({ path, ids, index, count, edge, waiting }). `settings` is the stored reading
+    // preferences (diffLayout, diffFontSize, zoom, ...); `diffQuery` reads the search text.
+    split: undefined,
+    wrap: true,
+    hideWhitespace: false,
+    diffFind: false,
+    diffFindCount: "",
+    diffQuery: () => "",
+    diffMenuVisible: false,
+    changePosition: undefined,
+    settings: {},
+    // Markdown files shown rendered, and the outdated-comment strips (per path) and phone sheet.
+    renderedMarkdown: new Set(),
+    outdatedExpanded: new Map(),
+    outdatedSheetPath: undefined,
+    // Hook detail.js fills: the cards of the outdated threads, drawn as diff-style strings.
+    outdatedCards: () => "",
     // Published by detail.js at each paint for the action bar and merge sheet: the status line
     // and the preferred merge method.
     message: "",
