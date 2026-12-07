@@ -316,20 +316,6 @@
 .release-notes-sheet h2 { margin: 0; }
 .release-notes-sheet .settings-document { min-height: 0; height: auto; padding: 0; }
 .release-notes-sheet form { display: flex; justify-content: flex-end; }
-.settings-remove-confirmation {
-  width: min(400px, calc(100% - 32px)); padding: 18px; border: 1px solid var(--line);
-  border-radius: 14px; background: var(--panel); color: var(--text);
-}
-.settings-remove-confirmation::backdrop { background: #0008; }
-.settings-remove-confirmation h2 { margin: 0; font-size: 17px; }
-.settings-remove-confirmation p { margin: 10px 0; }
-.settings-remove-confirmation form { display: flex; justify-content: flex-end; gap: 8px; margin-top: 14px; }
-.settings-remove-confirmation button { min-height: 32px; padding: 4px 12px; border: 1px solid var(--line); border-radius: 8px; background: var(--surface); }
-.settings-ios + .settings-remove-confirmation {
-  inset: auto 0 0; margin: 0; width: 100%; max-width: 100%;
-  padding-bottom: max(18px, env(safe-area-inset-bottom)); border-radius: 20px 20px 0 0;
-}
-.settings-ios + .settings-remove-confirmation button { min-height: 44px; }
 .settings-loading { padding: 12px; color: var(--settings-secondary); }
 .settings-mac .settings-welcome, .settings-mac .settings-account-form { padding: 24px; }
 .settings-mac .settings-welcome { flex: 1; min-height: 0; }
@@ -461,6 +447,8 @@
 }
 #settings-dialog.settings-ios.settings-main,
 #settings-dialog.settings-ios.settings-list { height: 100dvh; z-index: 6; }
+/* Settings is nonmodal on phones; lift its confirmation above the tab bar. */
+#settings-dialog.settings-ios:has(.pilot-confirm) { z-index: 12; }
 #settings-dialog.settings-ios.settings-main .settings-body,
 #settings-dialog.settings-ios.settings-list .settings-body { padding-bottom: calc(var(--tab-footprint, 85px) + 11px); }
 #settings-dialog.settings-ios.settings-onboarding,
@@ -485,8 +473,8 @@
 }
 #settings-dialog.settings-ios.settings-main .settings-header h2 { opacity: 0; }
 #settings-dialog.settings-ios.settings-main[data-settings-scrolled] .settings-header {
-  background: color-mix(in srgb, var(--settings-bg) 72%, transparent);
-  -webkit-backdrop-filter: blur(16px); backdrop-filter: blur(16px);
+  background: color-mix(in srgb, var(--settings-bg) var(--chrome-mix, 72%), transparent);
+  -webkit-backdrop-filter: var(--chrome-nofilter, blur(16px)); backdrop-filter: var(--chrome-nofilter, blur(16px));
 }
 #settings-dialog.settings-ios.settings-main[data-settings-scrolled] .settings-header h2 { opacity: 1; }
 #settings-dialog.settings-ios.settings-list .settings-header {

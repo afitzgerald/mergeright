@@ -1,0 +1,53 @@
+/* Shared chrome tokens. Load before the app stylesheet.
+   Roles: control group (persistent actions), popover (transient choices). Work surfaces
+   (diffs, terminal, forms) stay opaque and never read these tokens.
+   Hooks for rules that keep their own look: var(--chrome-mix, 88%) as the fill percentage,
+   var(--chrome-nofilter, blur(20px)) as the backdrop filter, var(--chrome-edge, #8886) as the border.
+   Each hook is unset by default and set in the solid fallback below. Set both backdrop-filter prefixes. */
+:root {
+  --chrome-focus: light-dark(#007aff, #0a94ff);
+  --chrome-hover: light-dark(#0000000d, #ffffff14);
+
+  --popover-fill: light-dark(
+    color-mix(in srgb, #f6f6f6 var(--chrome-mix, 92%), transparent),
+    color-mix(in srgb, #343535 var(--chrome-mix, 94%), transparent));
+  --popover-fg: light-dark(#1e1e1e, #efefef);
+  --popover-border: var(--chrome-edge, #8886);
+  --popover-radius: 10px;
+  --popover-shadow: 0 8px 28px #0006;
+  --popover-blur: var(--chrome-nofilter, blur(24px) saturate(1.2));
+  --popover-selected: light-dark(#e1efff, #1c3b53);
+
+  --control-group-solid: light-dark(#fafafa, #38393a);
+  --control-group-fill: color-mix(in srgb, var(--control-group-solid) var(--chrome-mix, 81%), transparent);
+  --control-group-fg: light-dark(#1e1e1e, #efefef);
+  --control-group-border: var(--chrome-edge, #8886);
+  --control-group-radius: 999px;
+  --control-group-shadow: inset 0 1px 3px #ffffff25, 0 2px 9px #0002;
+  --control-group-blur: var(--chrome-nofilter, blur(18px) saturate(1.3));
+  --control-group-selected: light-dark(#8882, #0005);
+}
+
+/* Solid fallback: opaque fill, strong edge, no backdrop filter. The attribute covers WebViews
+   that do not expose the media features. */
+@media (prefers-reduced-transparency: reduce), (prefers-contrast: more), (forced-colors: active) {
+  :root {
+    --chrome-mix: 100%; --chrome-nofilter: none; --chrome-edge: CanvasText;
+    --chrome-hover: light-dark(#0000001f, #ffffff2e);
+    --popover-selected: light-dark(#cde3ff, #234c73);
+    --control-group-selected: light-dark(#0003, #fff3);
+  }
+}
+:root[data-chrome="solid"] {
+  --chrome-mix: 100%; --chrome-nofilter: none; --chrome-edge: CanvasText;
+  --chrome-hover: light-dark(#0000001f, #ffffff2e);
+  --popover-selected: light-dark(#cde3ff, #234c73);
+  --control-group-selected: light-dark(#0003, #fff3);
+}
+@media (forced-colors: active) {
+  :root {
+    --chrome-focus: Highlight; --chrome-hover: Highlight;
+    --popover-fg: CanvasText; --popover-selected: Highlight;
+    --control-group-solid: Canvas; --control-group-fg: CanvasText; --control-group-selected: Highlight;
+  }
+}

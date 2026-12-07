@@ -3,7 +3,7 @@ import { createFilePreview, filePreviewKind, renderFilePreview } from "./file-pr
 import { escape, externalLink, markdown, dateLabel, label, login, quoteReply } from "./markup.js";
 import { icon, stackBadge, tierIcon } from "./icons.js";
 import { createDetailLabelPicker, prLabelChip } from "./pr-labels.js";
-import { createTicketView } from "./ticket.js";
+import { confirmWithControls, loadControls } from "./controls.js";
 import {
   changeGroups, commentAnchor, contextColumns, contextSections, createDiffContext, createDiffSearch,
   createDiffStream, edgeStep, fileOrder, filesConflictingWithBase, fileTreeRows, headerKey,
@@ -275,7 +275,9 @@ function patchView(file, threads, split, wrap, highlightsSyntax, hideWhitespace,
   });
 }
 
-export function createDetail({ element, engine, onClose, onUpdate, onSelect, onSwipePR, rowFor, onApprovalHeld, onApprovalUndone }) {
+export function createDetail({ element, engine, onClose, onUpdate, onSelect, onSwipePR, rowFor, onApprovalHeld, onApprovalUndone,
+  loadPilot = loadControls, getDesktopMenu,
+  loadTicketView = () => import("./vendor/row-menu/ticket-view.js") }) {
   let selected;
   let summary;
   let loadedSummary;
@@ -369,8 +371,7 @@ export function createDetail({ element, engine, onClose, onUpdate, onSelect, onS
   let splitScope;
   let contextRenderPending = false;
   const contextInteraction = "form :focus, dialog[open], .pull-diff-options[open]";
-  let fileMenuPath;
-  let contextMenuOrigin;
+  let detailMenu;
   let suppressedFileSwipe;
   const copiedTimers = new WeakMap();
   let viewerLogins = [];
@@ -432,13 +433,66 @@ export function createDetail({ element, engine, onClose, onUpdate, onSelect, onS
     trigger: reviewerTrigger,
   });
 
-  const ticketView = createTicketView({
-    element, mac: mac || mobile,
-    getIssue: () => data?.linear?.issue ?? data?.linear,
-    getPullRequest: () => selected,
-    write: (kind, payload) => engine("write", { ...payload, kind }),
-    reload: preserveTicketEditor => load(undefined, preserveTicketEditor),
-  });
+  let ticketHost, ticketView, ticketMount;
+  const ticketSlot = '<div class="ticket-view" data-ticket-view></div>';
+  const currentTicket = () => data?.linear?.issue ?? data?.linear;
+
+  function updateTicketView(visible) {
+    const snapshot = {
+      visible, issue: currentTicket(), error: data?.linearError ?? (!data ? error : undefined),
+      pending: Boolean(data?.ticketPending ?? (!data && loading)),
+      url: source().ticketUrl ?? source().ticket?.url,
+    };
+    if (ticketView) return ticketView.update(snapshot);
+    if (!visible || ticketMount) return;
+    const host = ticketHost;
+    ticketMount = Promise.resolve().then(loadTicketView).then(({ mountTicketView }) => {
+      if (ticketHost !== host) return;
+      ticketView = mountTicketView(host, {
+        mac, mobile, loadPilot,
+        getIssue: currentTicket,
+        getPullRequest: () => selected,
+        write: (kind, payload) => engine("write", { ...payload, kind }),
+        reload: () => load(undefined, true),
+      });
+      updateTicketView(host.isConnected);
+    }).catch(error => {
+      if (ticketHost !== host) return;
+      host.textContent = "Could not load the Linear ticket view.";
+      console.warn(host.textContent, error);
+    }).finally(() => {
+      if (ticketHost === host) ticketMount = undefined;
+    });
+  }
+
+  // Leave the already mounted ticket and its scroll container connected while
+  // refreshing the surrounding PR chrome. Moving a focused textarea through a
+  // detached fragment dismisses the keyboard on WebKit.
+  function paintDetail(markup, showingTicket) {
+    if (showingTicket && ticketHost?.parentElement && element.contains(ticketHost)) {
+      const next = document.createElement("template");
+      next.innerHTML = markup;
+      let old = ticketHost;
+      let replacement = next.content.querySelector("[data-ticket-view]");
+      while (old !== element) {
+        while (old.previousSibling) old.previousSibling.remove();
+        while (old.nextSibling) old.nextSibling.remove();
+        while (replacement.previousSibling) old.before(replacement.parentNode.firstChild);
+        while (replacement.nextSibling) old.parentNode.append(replacement.nextSibling);
+        old = old.parentElement;
+        replacement = replacement.parentNode;
+        if (old !== element && replacement.nodeType === 1) {
+          for (const { name, value } of replacement.attributes) old.setAttribute(name, value);
+        }
+      }
+    } else {
+      element.innerHTML = markup;
+      const slot = showingTicket ? element.querySelector("[data-ticket-view]") : null;
+      if (slot && ticketHost) slot.replaceWith(ticketHost);
+      else if (slot) ticketHost = slot;
+    }
+    updateTicketView(Boolean(showingTicket && ticketHost));
+  }
 
   async function open(id, row, route) {
     if (id === selected) {
@@ -488,7 +542,8 @@ export function createDetail({ element, engine, onClose, onUpdate, onSelect, onS
     rebuilt.clear();
     filePreview.clear();
     renderedMarkdown.clear();
-    ticketView.reset();
+    ticketView?.unmount();
+    ticketHost = ticketView = ticketMount = undefined;
     if (selected !== id) resynced = undefined;
     selected = id;
     summary = row;
@@ -640,7 +695,7 @@ export function createDetail({ element, engine, onClose, onUpdate, onSelect, onS
     restoreScroll(scroll);
   }
 
-  async function load(route = data ? undefined : retryRoute, preserveTicketEditor) {
+  async function load(route = data ? undefined : retryRoute, waitForTicket = false) {
     const generation = ++request;
     const id = selected;
     // Swiping through the inbox keeps the overview available even on PRs awaiting re-review.
@@ -652,7 +707,7 @@ export function createDetail({ element, engine, onClose, onUpdate, onSelect, onS
     loading = true;
     error = undefined;
     retryRoute = route;
-    if (!preserveTicketEditor) render();
+    render();
     if (mobile && !data) {
       loadTimer = setTimeout(() => {
         if (generation !== request || data) return;
@@ -698,7 +753,7 @@ export function createDetail({ element, engine, onClose, onUpdate, onSelect, onS
       if (next?.ticketPending && data?.pr?.id === id && data.linear) next.linear ??= data.linear;
       if (displayData(next, route)) scroll = route.position;
       error = undefined;
-      loadPending(id, next, early);
+      const ticketRefresh = loadPending(id, next, early, generation);
       void loadMergeInfo();
       if (moved) void onUpdate();
       const pr = source();
@@ -725,6 +780,7 @@ export function createDetail({ element, engine, onClose, onUpdate, onSelect, onS
           scopeNotice = "The reviewed commit is unavailable. Showing the full diff.";
         }
       }
+      if (waitForTicket) await ticketRefresh;
       if (generation === request) retryRoute = undefined;
     } catch (cause) {
       if (generation !== request) return;
@@ -733,9 +789,9 @@ export function createDetail({ element, engine, onClose, onUpdate, onSelect, onS
       if (generation === request) {
         clearTimeout(loadTimer);
         loading = false;
-        if (preserveTicketEditor) preserveTicketEditor(render);
-        else render();
-        restoreScroll(scroll);
+        const latestScroll = waitForTicket && visibleTab() === "ticket" ? scrollPosition() : scroll;
+        render();
+        restoreScroll(latestScroll);
       }
     }
   }
@@ -802,8 +858,8 @@ export function createDetail({ element, engine, onClose, onUpdate, onSelect, onS
   }
 
   // The engine returns the conversation first; files and the Linear ticket follow on their own.
-  function loadPending(id, loaded, early) {
-    const sameDetail = () => selected === id && data?.pr?.updatedSha === loaded.pr?.updatedSha;
+  function loadPending(id, loaded, early, generation) {
+    const sameDetail = () => selected === id && generation === request && data === loaded;
     const fill = (apply) => {
       if (!sameDetail()) return;
       apply();
@@ -825,9 +881,12 @@ export function createDetail({ element, engine, onClose, onUpdate, onSelect, onS
         fill(() => { delete data.filesPending; data.errors = {...data.errors, files: String(cause)}; });
       });
     }
-    if (loaded.ticketPending) (early?.ticket ?? settle(engine("detailTicket", { id }))).then(({value: ticket, error: cause}) =>
+    if (loaded.ticketPending) return (early?.ticket ?? settle(engine("detailTicket", { id }))).then(({value: ticket, error: cause}) =>
       fill(() => {
-        if (cause === undefined) data.linear = ticket;
+        if (cause === undefined) {
+          data.linear = ticket;
+          delete data.linearError;
+        }
         else data.linearError = String(cause);
         delete data.ticketPending;
       }));
@@ -900,7 +959,7 @@ export function createDetail({ element, engine, onClose, onUpdate, onSelect, onS
     // Until the lookup lands, a likely ticket (a known link, or an issue key in the title or
     // branch) keeps the Linear tab in place instead of popping it in later.
     const expected = data ? data.ticketPending && data.ticketExpected : summary?.ticketExpected;
-    return Boolean(data?.linear || expected || source().ticket || source().ticketUrl);
+    return Boolean(data?.linear || data?.linearError || expected || source().ticket || source().ticketUrl);
   }
 
   function visibleTab() {
@@ -1204,7 +1263,7 @@ export function createDetail({ element, engine, onClose, onUpdate, onSelect, onS
     // in .reading-content, at the reading zoom, so it does not grow when the detail lands.
     if (loading) return `${mobile && ["conversation", "ticket"].includes(tab)
       ? `<div class="reading-content">${phoneOverview(source())}</div>` : ""}
-      <p class="muted detail-loading" role="status">Loading ${visibleTab() === "ticket" ? "ticket" : "conversation"}…</p>`;
+      <p class="muted detail-loading" role="status">Loading conversation…</p>`;
     if (!error) return "";
     if (!mobile) return `<p class="error">${escape(error)}</p>${button("Retry", "reload")}`;
     return `<div class="phone-load-error"><div role="alert">${icon("warning")}
@@ -1216,7 +1275,9 @@ export function createDetail({ element, engine, onClose, onUpdate, onSelect, onS
       selectCheckIndicators(tab === "files");
     } else fileIndicators.select();
     contextRenderPending = false;
-    fileMenuPath = undefined;
+    const menu = detailMenu;
+    const restoreMenuOrigin = menu?.id === selected && menu?.generation === request && menu?.tab === tab;
+    closeDetailMenu();
     mentions.clear();
     const splitOffsets = splitScroll?.offsets();
     splitScroll = undefined;
@@ -1240,7 +1301,7 @@ export function createDetail({ element, engine, onClose, onUpdate, onSelect, onS
     document.body.classList.toggle("detail-open", Boolean(selected));
     if (!selected) {
       document.body.classList.remove("detail-destination");
-      element.innerHTML = empty;
+      paintDetail(empty, false);
       syncFileDivider?.();
       readingZoom.mount();
       return;
@@ -1257,10 +1318,11 @@ export function createDetail({ element, engine, onClose, onUpdate, onSelect, onS
     const visible = Boolean(data);
     const phoneDiff = mobile && tab === "files" && path && visible;
     const diffMenuFile = phoneDiff && diffMenuVisible && scopedFiles().find(file => file.path === path);
-    const readingKey = (visible || mobile && loading) && onDetail
+    const showingTicket = visibleTab() === "ticket";
+    const readingKey = (visible || mobile && loading || showingTicket) && onDetail
       ? mobile || visibleTab() === "conversation" ? "conversationZoom" : "ticketZoom"
       : undefined;
-    element.innerHTML = `
+    paintDetail(`
       ${mobile ? phoneNavigation(pr, onDetail) : `
         ${focused ? reviewButton(`#${pr.number ?? ""} ${pr.title ?? ""}`, "focusFold", focusFolded ? "down" : "chevron", {kind:"focus-strip"}) : ""}
         ${!focused || !focusFolded ? `${titleMarkup(pr)}${securityBanner()}${actionBar(pr)}${composer && !mergeVisible ? reviewComposer(false) : ""}${desktopTabs(pr)}` : ""}
@@ -1277,15 +1339,14 @@ export function createDetail({ element, engine, onClose, onUpdate, onSelect, onS
       <div class="review-content ${mobile && !onDetail ? "phone-destination" : ""}" aria-busy="${loading}">
         ${visible ? `${error ? `<p class="error">${escape(error)} ${button("Retry", "reload")}</p>` : ""}
           ${readingKey ? '<div class="reading-content">' : ""}${mobile && onDetail ? phoneOverview(pr) : ""}${panel()}${readingKey ? "</div>" : ""}` :
-          detailLoadStatus()}
+          showingTicket ? `<div class="reading-content">${mobile ? phoneOverview(pr) : ""}${ticketSlot}</div>` : detailLoadStatus()}
       </div>
       ${mobile && onDetail ? actionBar(pr) : ""}
       ${mobile && visible && tab === "files" ? fileStepper() : ""}
       ${!mobile && visible && visibleTab() === "conversation" && !/merged|closed/i.test(data.state ?? pr.state ?? "") ? desktopComment() : ""}
       ${mergeVisible ? mergeConfirmation(pr) : mobile && composer ? reviewComposer(true) : ""}
       ${mobile && tab === "files" && path === outdatedSheetPath && outdatedSheetPath ? outdatedSheet() : ""}
-      <div class="row-menu detail-context-menu phone-menu-surface" role="menu" hidden></div>
-    `;
+    `, showingTicket);
     syncFileDivider?.();
     if (focusedDivider) element.querySelector(fileListDivider)?.focus({ preventScroll: true });
     readingZoom.mount(element.querySelector(".review-content"), readingKey, settings[readingKey]);
@@ -1324,6 +1385,10 @@ export function createDetail({ element, engine, onClose, onUpdate, onSelect, onS
       if (focusedField.selectionStart != null) {
         field?.setSelectionRange(focusedField.selectionStart, focusedField.selectionEnd, focusedField.selectionDirection);
       }
+    }
+    if (restoreMenuOrigin && document.activeElement === document.body) {
+      const origin = menu.value ? fileListButton(menu.value) : element.querySelector(".header-title h2");
+      origin?.focus({preventScroll:true});
     }
   }
 
@@ -2052,71 +2117,119 @@ export function createDetail({ element, engine, onClose, onUpdate, onSelect, onS
     return [...element.querySelectorAll(".mac-file-row [data-detail=file]")].find(row => row.dataset.value === filePath);
   }
 
-  function showFileMenu(row, x, y) {
-    if (!row) return;
-    fileMenuPath = row.dataset.fileRow;
-    const marked = (data.bookmarks ?? []).includes(fileMenuPath);
-    const entries = [
-      ["copyFilePath", "Copy path", "link"],
-      ["bookmark", marked ? "Remove bookmark" : "Bookmark", "bookmark"],
-      ["browseFiles", "Open in browser", "external"],
-    ];
-    showDetailMenu("Changed file actions", entries, fileMenuPath, row.querySelector("[data-detail=file]"), x, y);
+  function showTitleMenu(origin, x, y, keyboard = false) {
+    void showDetailMenu("Pull request title actions", [["copyTitle", "Copy Title", "link"]], origin, x, y, keyboard);
   }
 
-  function showDetailMenu(label, entries, value, origin, x, y) {
-    const menu = element.querySelector(".detail-context-menu");
-    if (!menu) return;
-    contextMenuOrigin = origin;
-    menu.setAttribute("aria-label", label);
-    menu.innerHTML = entries.map(([action, title, glyph]) => `<button type="button" role="menuitem" data-detail="${action}"
-      data-value="${escape(value)}">${icon(glyph)}${title}</button>`).join("");
-    menu.hidden = false;
-    menu.style.left = `${Math.max(6, Math.min(x, innerWidth - menu.offsetWidth - 6))}px`;
-    menu.style.top = `${Math.max(6, Math.min(y, innerHeight - menu.offsetHeight - 6))}px`;
-    menu.querySelector("button")?.focus({preventScroll:true});
+  function showFileMenu(row, x, y, keyboard) {
+    const value = row.dataset.fileRow;
+    const marked = (data.bookmarks ?? []).includes(value);
+    void showDetailMenu("Changed file actions", [
+      ["copyFilePath", "Copy path"],
+      ["bookmark", marked ? "Remove bookmark" : "Bookmark"],
+      ["browseFiles", "Open in browser"],
+    ], row.querySelector("[data-detail=file]"), x, y, keyboard, value);
   }
 
   function closeDetailMenu(restoreFocus = false) {
-    const menu = element.querySelector(".detail-context-menu");
-    if (menu) menu.hidden = true;
-    const origin = contextMenuOrigin;
-    fileMenuPath = undefined;
-    contextMenuOrigin = undefined;
-    if (restoreFocus) origin?.focus({preventScroll:true});
+    detailMenu?.close(restoreFocus);
   }
 
-  function handleDetailMenuKey(event) {
-    if (event.key === "ContextMenu" || event.shiftKey && event.key === "F10") {
-      const title = event.target.closest(".header-title h2");
-      const row = !mobile && event.target.closest(".mac-file-row");
-      if (!row && !title) return false;
-      event.preventDefault();
-      const box = event.target.getBoundingClientRect();
-      if (title) showDetailMenu("Pull request title actions", [["copyTitle","Copy Title","link"]], "", title, box.left, box.bottom);
-      else showFileMenu(row, box.left, box.bottom);
-      return true;
+  async function showDetailMenu(label, entries, origin, x, y, keyboard, value) {
+    if (!origin || !selected || (mobile && detailMenu?.origin === origin)) return;
+    closeDetailMenu();
+    const id = selected;
+    const generation = request;
+    const listeners = new AbortController();
+    let host;
+    let unmount;
+    const menu = detailMenu = { id, generation, tab, origin, value, close: finish };
+    function finish(restoreFocus) {
+      if (detailMenu !== menu) return;
+      detailMenu = undefined;
+      listeners.abort();
+      unmount?.();
+      host?.remove();
+      if (restoreFocus && origin.isConnected) origin.focus({preventScroll:true});
     }
-    const menu = event.target.closest(".detail-context-menu");
-    if (!menu) return false;
-    if (event.key === "Escape") {
+    const isCurrent = () => detailMenu === menu && selected === id && request === generation && origin.isConnected;
+    const items = entries.map(([action, label, glyph]) => ({
+      label,
+      ...(mobile && { glyph: icon(glyph) }),
+      onSelect() {
+        if (!isCurrent()) return menu.close(false);
+        menu.close(true);
+        void run(undefined, async () => {
+          await command(action, value);
+          // Bookmark reloads the file list; restore the row if focus was lost during that reload.
+          if (action === "bookmark" && selected === id && request === generation + 1 && document.activeElement === document.body) {
+            fileListButton(value)?.focus({preventScroll:true});
+          }
+        });
+      },
+    }));
+    // Reka owns desktop dismissal after it mounts. The phone host also accepts
+    // outside taps without blocking the underlying detail controls.
+    const capture = { capture: true, signal: listeners.signal };
+    document.addEventListener("pointerdown", event => {
+      if (!host?.contains(event.target)) menu.close(false);
+    }, capture);
+    window.addEventListener("keydown", event => {
+      if (event.key !== "Escape" || host?.contains(event.target)) return;
       event.preventDefault();
       event.stopPropagation();
-      closeDetailMenu(true);
-      return true;
+      menu.close(true);
+    }, capture);
+    window.addEventListener("blur", () => menu.close(false), { signal: listeners.signal });
+    try {
+      if (mobile) {
+        const pilot = await loadPilot();
+        if (!isCurrent()) return finish(false);
+        host = document.createElement("div");
+        host.className = "row-menu phone-menu-surface detail-phone-menu";
+        host.classList.toggle("keyboard-navigation", keyboard);
+        host.addEventListener("keydown", event => {
+          if (event.key === "Tab" && !event.defaultPrevented) finish(true);
+        });
+        host.style.setProperty("--menu-x", `${x}px`);
+        host.style.setProperty("--menu-y", `${y}px`);
+        document.body.append(host);
+        unmount = pilot.mountPhoneRowMenu(host, {
+          label, items,
+          onClose: () => finish(true),
+          onReady() {
+            if (!isCurrent()) return finish(false);
+            host.style.setProperty("--menu-width", `${host.offsetWidth}px`);
+            host.style.setProperty("--menu-height", `${host.offsetHeight}px`);
+          },
+        });
+        return;
+      }
+      const desktopMenu = await getDesktopMenu();
+      if (!isCurrent()) return finish(false);
+      listeners.abort();
+      desktopMenu.open({ label, items: [items], anchor: () => new DOMRect(x, y, 0, 0), keyboard,
+        collisionPadding: 6, onClose: finish });
+      menu.close = restore => {
+        if (detailMenu === menu) desktopMenu.close(restore);
+      };
+    } catch (cause) {
+      finish(true);
+      console.warn("Could not open the detail context menu", cause);
     }
-    if (event.key === "Tab") {
-      closeDetailMenu(true);
-      return false;
-    }
-    if (!["ArrowDown", "ArrowUp", "Home", "End"].includes(event.key)) return false;
-    const choices = [...menu.querySelectorAll("button")];
-    const current = choices.indexOf(event.target);
-    const next = event.key === "Home" ? 0 : event.key === "End" ? choices.length - 1 :
-      (current + (event.key === "ArrowDown" ? 1 : -1) + choices.length) % choices.length;
+  }
+
+  function openDetailContext(event, keyboard = false) {
+    const title = event.target.closest(".header-title h2");
+    const row = !mobile && event.target.closest(".mac-file-row");
+    if (!row && !title) return false;
     event.preventDefault();
-    event.stopPropagation();
-    choices[next]?.focus();
+    keyboard ||= !event.clientX && !event.clientY;
+    const box = keyboard && (title ?? event.target).getBoundingClientRect();
+    const x = keyboard ? box.left : event.clientX;
+    const y = keyboard ? box.bottom : event.clientY;
+    if (title) showTitleMenu(title, x, y, keyboard);
+    else showFileMenu(row, x, y, keyboard);
     return true;
   }
 
@@ -2222,6 +2335,7 @@ export function createDetail({ element, engine, onClose, onUpdate, onSelect, onS
   function refreshMacFileIndicators() {
     const pane = element.querySelector(".mac-file-rows");
     if (!pane) return;
+    if (detailMenu?.value) closeDetailMenu(true);
     const files = scopedFiles();
     const info = fileListInfo(files);
     const control = pane.querySelector("button:focus")?.dataset;
@@ -3054,18 +3168,13 @@ ${escape(text)}</pre>` : "";
     }
   }
 
-  function ticketPanel() {
-    if (data.ticketPending && !data.linear) return '<p class="muted detail-loading" role="status">Loading ticket…</p>';
-    return ticketView.render(data.linear?.issue ?? data.linear, data.linearError, { url: source().ticketUrl ?? source().ticket?.url });
-  }
-
   function panel() {
     if (!data) return "";
     switch (visibleTab()) {
       case "files": return filesPanel();
       case "checks": return checksPanel();
       case "reviewers": return reviewersPanel();
-      case "ticket": return ticketPanel();
+      case "ticket": return ticketSlot;
       case "stack": return stackSection();
       default: return conversation();
     }
@@ -3100,36 +3209,36 @@ ${escape(text)}</pre>` : "";
     return pr.mine || data?.ranked?.mine || viewerLogins.some(viewer => viewer.toLowerCase() === author);
   }
 
-  function confirmPullRequestAction({title, description, action, destructive = false}) {
-    const dialog = document.createElement("dialog");
-    dialog.className = "reviewer-picker " + (mobile ? `phone-pr-confirmation${destructive ? " phone-pr-close" : ""} phone-material-surface` : "reviewer-confirmation");
-    dialog.setAttribute("aria-label", title);
-    if (mobile) {
-      const anchor = element.querySelector(destructive ? ".pr-action-menu > summary" : ".phone-actions .review-actions-row");
-      const bounds = anchor?.getBoundingClientRect();
-      if (bounds) {
-        dialog.style.setProperty("--pr-confirm-anchor-left", `${bounds.left}px`);
-        dialog.style.setProperty("--pr-confirm-anchor-y", `${destructive ? bounds.top + bounds.height / 2 : bounds.top}px`);
-      }
-      dialog.addEventListener("click", event => {
-        if (event.target === dialog) dialog.close("cancel");
-      });
+  async function confirmPullRequestAction(options, trigger) {
+    const id = selected;
+    const generation = request;
+    const pr = source();
+    const isCurrent = () => {
+      const current = source();
+      return id === selected && generation === request && trigger?.isConnected !== false &&
+        current.updatedSha === pr.updatedSha && current.baseRef === pr.baseRef &&
+        current.state === pr.state && current.draft === pr.draft;
+    };
+    if (!mobile) return confirmWithControls(loadPilot, { ...options, trigger }, isCurrent);
+
+    const anchor = element.querySelector(options.destructive ? ".pr-action-menu > summary" : ".phone-actions .review-actions-row")
+      ?? trigger;
+    const bounds = anchor?.getBoundingClientRect?.();
+    const phoneOptions = { ...options, trigger, presentation: "mobile", dismissOnOutside: true };
+    if (!bounds?.height) return confirmWithControls(loadPilot, phoneOptions, isCurrent);
+
+    // More actions has room to its left; other actions anchor above the action row.
+    const beside = options.destructive && bounds.left > 210;
+    const container = document.createElement("div");
+    container.className = beside ? "phone-pr-prompt phone-pr-prompt-beside" : "phone-pr-prompt";
+    container.style.setProperty("--pr-prompt-x", `${bounds.left}px`);
+    container.style.setProperty("--pr-prompt-y", `${beside ? bounds.top + bounds.height / 2 : bounds.top}px`);
+    document.body.append(container);
+    try {
+      return await confirmWithControls(loadPilot, { ...phoneOptions, container }, isCurrent);
+    } finally {
+      container.remove();
     }
-    // UIKit breaks a title after a slash ("Convert acme/ | platform #107 to a | draft?").
-    dialog.innerHTML = `<section class="reviewer-confirm-body"><h2${mobile ? ' tabindex="-1" autofocus' : ""}>${mobile ? escape(title).replaceAll("/", "/<wbr>") : escape(title)}</h2>
-      <p>${escape(description[0])}<span class="confirm-tail">${escape(description[1])}</span></p>
-      <form method="dialog" class="reviewer-confirm-actions">
-        <button value="cancel"${mobile ? "" : " autofocus"}>Cancel</button>
-        <button value="confirm" class="${destructive ? "negative" : "primary"}">${escape(action)}</button>
-      </form></section>`;
-    document.body.append(dialog);
-    return new Promise(resolve => {
-      dialog.addEventListener("close", () => {
-        dialog.remove();
-        resolve(dialog.returnValue === "confirm");
-      }, {once:true});
-      dialog.showModal();
-    });
   }
 
   function showMessage(text) {
@@ -3144,18 +3253,21 @@ ${escape(text)}</pre>` : "";
     }
   }
 
-  async function run(control, operation) {
+  async function run(control, operation, restoreFocus = false) {
     if (busy) return;
     busy = true;
-    control.disabled = true;
+    if (control) control.disabled = true;
     showMessage("");
     try {
       await operation();
     } catch (cause) {
       showMessage(String(cause));
     } finally {
-      control.disabled = false;
+      if (control) control.disabled = false;
       busy = false;
+      if (restoreFocus && control.isConnected && document.activeElement === document.body) {
+        control.focus({preventScroll:true});
+      }
     }
   }
 
@@ -3229,8 +3341,9 @@ ${escape(text)}</pre>` : "";
     }, () => {});
   }
 
-  async function command(action, value, extend = false) {
+  async function command(action, value, extend = false, trigger) {
     const id = selected;
+    const generation = request;
     const position = scrollPosition();
     let moved = false;
     let jumpFile;
@@ -3486,9 +3599,9 @@ ${escape(text)}</pre>` : "";
         if (!entry?.value?.canRerun) return;
         const pr = source();
         const check = data.checks.find(item => item.id === value);
-        if (!await confirmPullRequestAction({title: "Re-run job and dependents?", action: "Re-run job",
-          description: [check.name, "GitHub will start another attempt for this job and jobs that depend on it."]}) ||
-          diagnosticFor(value) !== entry) return;
+        if (!await confirmPullRequestAction({title: "Re-run job and dependents?", confirmLabel: "Re-run job",
+          description: `${check.name ?? ""}\nGitHub will start another attempt for this job and jobs that depend on it.`}, trigger) ||
+          generation !== request || diagnosticFor(value) !== entry) return;
         await write("rerunVerifiedJob", {checkId: value, head: pr.updatedSha, base: pr.baseRef}, {reload: false});
         if (diagnosticFor(value) === entry) {
           entry.value.canRerun = false;
@@ -3530,8 +3643,8 @@ ${escape(text)}</pre>` : "";
         const confirmation = update ? "Update branch" : "Enable auto-merge";
         const description = update ? `GitHub will merge ${pr.baseRef} into ${pr.headRef}.` :
           `GitHub will merge only #${pr.number} once its requirements pass.`;
-        if (!await confirmPullRequestAction({title, action: confirmation, description: [description, ""]}) ||
-            id !== selected || source().updatedSha !== revision.head || source().baseRef !== revision.base) return;
+        if (!await confirmPullRequestAction({title, confirmLabel: confirmation, description}, trigger) ||
+            generation !== request || id !== selected || source().updatedSha !== revision.head || source().baseRef !== revision.base) return;
         const result = await write(action, {...revision, method: value}, {reload: false});
         if (id !== selected || source().updatedSha !== revision.head || source().baseRef !== revision.base) return;
         mergeLater = {...mergeLater, ...revision, ...result, [action]:false};
@@ -3601,7 +3714,7 @@ ${escape(text)}</pre>` : "";
       }
       case "bookmark":
         await engine("bookmark", { id, path: value });
-        if (selected === id) await load();
+        if (selected === id && request === generation) await load();
         return;
       case "muteRepo":
       case "muteAuthor":
@@ -3653,10 +3766,10 @@ ${escape(text)}</pre>` : "";
       case "close": {
         const pr = source();
         const confirmed = await confirmPullRequestAction({
-          title:`Close ${pr.repo} #${pr.number}?`, action:"Close pull request", destructive:true,
-          description:[pr.title, "It can be reopened on GitHub."],
-        });
-        if (confirmed && id === selected) return write(action, {});
+          title:`Close ${pr.repo} #${pr.number}?`, confirmLabel:"Close pull request", destructive:true,
+          description:`${pr.title ?? ""}\nIt can be reopened on GitHub.`,
+        }, trigger);
+        if (confirmed && id === selected && generation === request) return write(action, {});
         return;
       }
       case "draft":
@@ -3666,10 +3779,10 @@ ${escape(text)}</pre>` : "";
         const toDraft = action === "draft";
         const confirmed = authoredByViewer(pr) || await confirmPullRequestAction({
           title:toDraft ? `Convert ${ref} to a draft?` : `Mark ${ref} ready for review?`,
-          action:toDraft ? "Convert to draft" : "Ready for review",
-          description:[pr.title, `Opened by ${login(pr.author)}.`],
-        });
-        if (confirmed && id === selected) return write(action, {});
+          confirmLabel:toDraft ? "Convert to draft" : "Ready for review",
+          description:`${pr.title ?? ""}\nOpened by ${login(pr.author)}.`,
+        }, trigger);
+        if (confirmed && id === selected && generation === request) return write(action, {});
         return;
       }
     }
@@ -3727,15 +3840,6 @@ ${escape(text)}</pre>` : "";
     const control = event.target.closest("button[data-detail]");
     const commentLine = !control && (mobile || event.target.closest(".diff-number"))
       ? event.target.closest(".diff-row")?.querySelector(".diff-comment") : undefined;
-    if (control?.closest?.(".detail-context-menu")) {
-      const {value, detail: action} = control.dataset;
-      const id = selected;
-      closeDetailMenu(true);
-      return run(control, async () => {
-        await command(action, value);
-        if (selected === id && value) fileListButton(value)?.focus({preventScroll:true});
-      });
-    }
     if (mobile && suppressedFileSwipe && performance.now() < suppressedFileSwipe.until &&
         control?.dataset.detail === "file" && event.target.closest(".phone-file-row") === suppressedFileSwipe.row) return;
     const section = event.target.closest("[data-stream-file]");
@@ -3756,11 +3860,12 @@ ${escape(text)}</pre>` : "";
     }
     else if (control) run(control, async () => {
       const menu = (mobile && control.closest?.(".pr-action-menu")) || control.closest?.(".pr-action-menu, .merge-methods");
+      const trigger = menu?.querySelector("summary") ?? control;
       if (menu) {
         menu.open = false;
-        menu.querySelector("summary")?.focus({preventScroll:true});
+        trigger.focus({preventScroll:true});
       }
-      const result = await command(control.dataset.detail, control.dataset.value);
+      const result = await command(control.dataset.detail, control.dataset.value, false, trigger);
       if (control.dataset.detail === "toggleFailure") {
         const next = [...element.querySelectorAll?.('[data-detail="toggleFailure"]') ?? []]
           .find(button => button.dataset.value === control.dataset.value);
@@ -3777,30 +3882,19 @@ ${escape(text)}</pre>` : "";
       clearTimeout(copiedTimers.get(control));
       control.dataset.copied = "";
       copiedTimers.set(control, setTimeout(() => delete control.dataset.copied, 1200));
-    });
+    }, ["updateBranch", "rerunVerifiedJob"].includes(control.dataset.detail));
     else if (!mobile && event.target.closest(".mac-file-row")) {
       const row = event.target.closest(".mac-file-row");
       return run(row.querySelector('[data-detail="file"]'), () => command("file", row.dataset.fileRow));
     } else if (commentLine) run(commentLine, () => command("inlineForm", commentLine.dataset.value, event.shiftKey));
   });
-  element.addEventListener("contextmenu", event => {
-    const title = event.target.closest(".header-title h2");
-    const row = !mobile && event.target.closest(".mac-file-row");
-    if (title || row) {
-      event.preventDefault();
-      if (title) showDetailMenu("Pull request title actions", [["copyTitle","Copy Title","link"]], "", title, event.clientX, event.clientY);
-      else showFileMenu(row, event.clientX, event.clientY);
-    }
-  });
-  document.addEventListener?.("pointerdown", event => {
-    if (contextMenuOrigin && !event.target.closest(".detail-context-menu")) closeDetailMenu();
-  }, true);
+  element.addEventListener("contextmenu", event => openDetailContext(event));
   if (!mobile) {
     element.addEventListener("scroll", event => {
       if (!event.target.matches?.(".mac-file-rows")) return;
       if (event.target.closest(".mac-file-list")?.dataset.fileListPr !== selected) return;
       fileListState.scroll = event.target.scrollTop;
-      if (fileMenuPath) closeDetailMenu();
+      if (detailMenu?.value) closeDetailMenu();
     }, true);
     document.addEventListener?.("pointerdown", event => {
       if (!event.target.closest(".file-scope")) element.querySelector(".file-scope[open]")?.removeAttribute("open");
@@ -3891,7 +3985,9 @@ ${escape(text)}</pre>` : "";
     if (contextRenderPending) queueMicrotask(applyPendingContext);
   });
   element.addEventListener("keydown", (event) => {
-    if (handleDetailMenuKey(event)) return;
+    if (!event.defaultPrevented && !event.isComposing &&
+        (event.key === "ContextMenu" || event.shiftKey && event.key === "F10") &&
+        openDetailContext(event, true)) return;
     if (mobile && event.key === "Escape") {
       if (diffMenuVisible) {
         event.preventDefault();
@@ -4180,6 +4276,7 @@ ${escape(text)}</pre>` : "";
 
     function cancelTitleHold() {
       clearTimeout(titleHold?.timer);
+      titleHold?.heading.classList.remove("title-touch-hold");
       titleHold = undefined;
     }
     element.addEventListener("pointerdown", event => {
@@ -4187,9 +4284,9 @@ ${escape(text)}</pre>` : "";
       if (!heading || event.pointerType !== "touch" || !event.isPrimary) return;
       const {clientX: x, clientY: y, pointerId} = event;
       cancelTitleHold();
-      titleHold = {x, y, pointerId, timer:setTimeout(() => {
-        if (heading.isConnected) showDetailMenu("Pull request title actions",
-          [["copyTitle", "Copy Title", "link"]], "", heading, x, y);
+      heading.classList.add("title-touch-hold");
+      titleHold = {heading, x, y, pointerId, timer:setTimeout(() => {
+        if (heading.isConnected) showTitleMenu(heading, x, y);
       }, 500)};
     });
     element.addEventListener("pointermove", event => {
@@ -4197,6 +4294,11 @@ ${escape(text)}</pre>` : "";
           Math.hypot(event.clientX - titleHold.x, event.clientY - titleHold.y) > 10) cancelTitleHold();
     });
     for (const event of ["pointerup", "pointercancel"]) element.addEventListener(event, cancelTitleHold);
+    element.addEventListener("scroll", event => {
+      if (!event.target.matches?.(".review-content")) return;
+      cancelTitleHold();
+      closeDetailMenu();
+    }, true);
 
     function showFileAction(row, offset) {
       row.style.setProperty("--bookmark-offset", `${offset}px`);
@@ -4250,11 +4352,11 @@ ${escape(text)}</pre>` : "";
       element.style.removeProperty("--back-swipe-offset");
       element.classList.remove("back-swiping");
     }
-    const swipeOverlay = "dialog[open], .detail-context-menu:not([hidden]), .review-more[open]";
+    const swipeOverlay = "dialog[open], .review-more[open]";
     element.addEventListener("touchstart", event => {
       if (navigationSwipe) resetNavigationSwipe();
       const horizontalDiff = event.target.closest(".diff-stream-scroll");
-      if (!selected || event.defaultPrevented || event.touches.length !== 1 || element.querySelector(swipeOverlay) ||
+      if (!selected || event.defaultPrevented || event.touches.length !== 1 || detailMenu || element.querySelector(swipeOverlay) ||
           event.target.closest("button, input, textarea, select, a, summary, [contenteditable]") ||
           (horizontalDiff && horizontalDiff.scrollWidth > horizontalDiff.clientWidth)) return;
       const {clientX: x, clientY: y} = event.touches[0];
@@ -4271,6 +4373,7 @@ ${escape(text)}</pre>` : "";
     element.addEventListener("touchmove", event => {
       const swipe = navigationSwipe;
       if (!swipe) return;
+      if (detailMenu) return resetNavigationSwipe();
       if (event.defaultPrevented || !event.cancelable || event.touches.length !== 1) return resetNavigationSwipe();
       const dx = event.touches[0].clientX - swipe.x;
       const dy = event.touches[0].clientY - swipe.y;
@@ -4291,7 +4394,7 @@ ${escape(text)}</pre>` : "";
       resetNavigationSwipe();
       if (!swipe.active || event.defaultPrevented || event.touches.length) return;
       event.preventDefault();
-      if (swipe.id !== selected || swipe.route !== tab || swipe.file !== path || element.querySelector(swipeOverlay)) return;
+      if (swipe.id !== selected || swipe.route !== tab || swipe.file !== path || detailMenu || element.querySelector(swipeOverlay)) return;
       const {clientX: x, clientY: y} = event.changedTouches[0];
       const dx = x - swipe.x;
       const distance = Math.min(96, element.clientWidth / 4);

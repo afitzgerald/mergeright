@@ -1,6 +1,7 @@
 import { escape, externalLink, inlineMarkdownWithoutLinks } from "./markup.js";
 import { icon } from "./icons.js";
 import { accountBudget } from "./account-budget.js";
+import { confirmWithControls, loadControls } from "./controls.js";
 
 const desktopPanes = [
   ["general", "General", "gear"], ["accounts", "Accounts", "people"], ["sync", "Sync", "refresh"],
@@ -338,7 +339,7 @@ function tokenCreationURL(desktop) {
   return target.href;
 }
 
-export function createSettings({ dialog, engine, desktop, mac = desktop, onUpdate, onTabVisibilityChange, standalone = false }) {
+export function createSettings({ dialog, engine, desktop, mac = desktop, onUpdate, onTabVisibilityChange, standalone = false, loadPilot = loadControls }) {
   const panes = mac ? desktopPanes : desktopPanes.filter(([id]) => id !== "notifications");
   const credentialStore = mac ? "Keychain" : android ? "app's private storage" : "system credential store";
   let state;
@@ -782,25 +783,16 @@ export function createSettings({ dialog, engine, desktop, mac = desktop, onUpdat
     if (dialog.open) await load();
   }
 
-  function confirmAccountRemoval(account) {
-    const confirmation = document.createElement("dialog");
+  function confirmAccountRemoval(account, control, isCurrent) {
     const title = desktop ? "Remove this account?" : "Sign out?";
-    const remove = `${desktop ? "Remove" : "Sign out"} ${account.login}`;
-    confirmation.className = "settings-remove-confirmation";
-    confirmation.setAttribute("aria-label", title);
-    confirmation.innerHTML = `<h2>${title}</h2>${desktop ? `<p>Its token is deleted from the ${credentialStore}. You will need to sign in to ${escape(hostname(account.host))} again to get it back.</p>` : ""}
-      <form method="dialog">
-        <button type="submit" value="cancel" autofocus>Cancel</button>
-        <button type="submit" value="remove" class="negative">${escape(remove)}</button>
-      </form>`;
-    dialog.after(confirmation);
-    return new Promise(resolve => {
-      confirmation.addEventListener("close", () => {
-        confirmation.remove();
-        resolve(confirmation.returnValue === "remove");
-      }, {once:true});
-      confirmation.showModal();
-    });
+    const confirmLabel = `${desktop ? "Remove" : "Sign out"} ${account.login}`;
+    const description = desktop
+      ? `Its token is deleted from the ${credentialStore}. You will need to sign in to ${hostname(account.host)} again to get it back.`
+      : "";
+    return confirmWithControls(loadPilot, {
+      title, description, confirmLabel, destructive: true, trigger: control, container: dialog,
+      ...(desktop ? {} : { presentation: "mobile", dismissOnOutside: true }),
+    }, isCurrent);
   }
 
   function cancelDevice() {
@@ -1062,10 +1054,18 @@ export function createSettings({ dialog, engine, desktop, mac = desktop, onUpdat
         case "removeAccount": {
           const account = state.accounts.find((item) => item.id === value);
           if (!account) break;
-          if (await confirmAccountRemoval(account)) await update("removeAccount", { id: value });
-          else if (control.isConnected) {
-            control.disabled = false;
-            control.focus({preventScroll:true});
+          const active = generation;
+          const isCurrent = () => dialog.open && !dialog.hidden && generation === active &&
+            control.isConnected && state.accounts.includes(account);
+          try {
+            if (await confirmAccountRemoval(account, control, isCurrent) && isCurrent()) {
+              await update("removeAccount", { id: value });
+            }
+          } finally {
+            if (isCurrent()) {
+              control.disabled = false;
+              control.focus({preventScroll:true});
+            }
           }
           break;
         }

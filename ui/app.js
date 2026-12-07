@@ -8,8 +8,10 @@ import { pushedPRChange } from "./phone-push.js";
 import { accountBudget } from "./account-budget.js";
 import { installMacTitlebar } from "./mac-titlebar.js";
 import { prLabelChip } from "./pr-labels.js";
-import { createSavedFilters, savedFilterIcon } from "./saved-filters.js";
+import { savedFilterIcon } from "./saved-filters.js";
+import { mountSavedFilters } from "./vendor/row-menu/saved-filters.js";
 import { createInboxSearch } from "./inbox-search.js";
+import { loadControls } from "./controls.js";
 
 const mac = /Macintosh/.test(navigator.userAgent) && navigator.maxTouchPoints < 2;
 const desktop = mac || !/iPhone|iPad|iPod|Macintosh|Android/.test(navigator.userAgent);
@@ -84,6 +86,7 @@ const detailView = createDetail({
   onSelect: (id) => dispatch(`open:${id}`),
   onSwipePR: selectAdjacentPR,
   rowFor: (id) => findRow(id),
+  getDesktopMenu: () => rowMenuReady,
   onClose: async () => {
     focusMode = false;
     document.body.classList.remove("focus-mode");
@@ -97,21 +100,63 @@ const settingsView = createSettings({
   dialog: $("settings-dialog"), engine, desktop, mac, onUpdate: refreshView,
   onTabVisibilityChange: renderPhoneTabs,
 });
-const savedFilters = createSavedFilters({
-  dialog: $("saved-filters-dialog"), engine, search, onChange: refreshView, onToggle: toggleFilter,
+async function changeSavedFilter(action, payload) {
+  await engine(action, payload);
+  await refreshView();
+}
+const savedFilters = mountSavedFilters($("saved-filters-host"), {
+  commands: {
+    save: payload => changeSavedFilter("saveFilter", payload),
+    remove: payload => changeSavedFilter("deleteFilter", payload),
+    move: payload => changeSavedFilter("moveFilter", payload),
+    setHidden: payload => changeSavedFilter("setBuiltinFilterHidden", payload),
+  },
+  getQuery: () => search.value,
+  onToggle: toggleFilter,
+  openSearchSyntax: () => inboxSearch.open(true),
 });
 const inboxSearch = createInboxSearch({
-  search, editor: $("saved-filter-query"), dialog: $("search-syntax-dialog"),
-  reference: $("search-syntax-fields"), lists: [$("search-suggestions"), $("saved-filter-suggestions")],
+  search, editor: savedFilters.queryInput, dialog: $("search-syntax-dialog"),
+  reference: $("search-syntax-fields"), lists: [$("search-suggestions"), savedFilters.suggestions],
   getValues: () => current?.searchValues ?? {},
 });
+let desktopRowMenu;
+let mountPhoneRowMenu;
+let refreshButton;
+const refreshHost = $("refresh-host");
+const phoneRefreshContent = desktop ? undefined : document.createElement("span");
+if (phoneRefreshContent) $("status").before(refreshHost);
+async function loadRowMenu() {
+  try {
+    const pilot = await loadControls();
+    if (desktop) desktopRowMenu = pilot?.createRowMenu();
+    else mountPhoneRowMenu = pilot?.mountPhoneRowMenu;
+  } catch (error) {
+    console.warn("Could not load the row menu", error);
+  }
+  return desktopRowMenu;
+}
 const rowActions = createInboxActions({
-  rows, menu: $("row-menu"), mobile: !desktop, findRow,
+  rows, mobile: !desktop, findRow,
+  getDesktopMenu: () => desktopRowMenu,
+  getPhoneMenu: () => mountPhoneRowMenu,
   hasQueuedDraft: (id) => detailView.hasQueuedDraft?.(id) ?? true,
   run: (action, row) => runRowAction(action, row).catch(report),
 });
+const rowMenuReady = loadRowMenu();
 
-$("refresh").innerHTML = icon("refresh");
+void loadControls().then(pilot => {
+  if (!pilot) return;
+  refreshButton = pilot.mountToolbarRefresh(refreshHost, {
+    id: "refresh",
+    class: desktop ? "tool-button" : "sync-status phone-refresh",
+    title: "Refresh",
+    "aria-label": "Refresh",
+    icon: phoneRefreshContent ?? icon("refresh"),
+    onClick: () => dispatch("refresh").catch(report),
+  });
+  renderRefreshButton();
+}).catch(error => console.warn("Could not mount the Refresh button", error));
 $("search-icon").innerHTML = icon("search");
 $("search-syntax").innerHTML = icon("question");
 $("scope-icon").innerHTML = icon("scope");
@@ -330,7 +375,7 @@ function render(openTicket = false) {
     <span class="nav-label">${escape(filter.name)}</span>
   </button>`).join(""));
   $("manage-filters").disabled = $("phone-saved-filters").disabled = false;
-  savedFilters.render(current.filters);
+  savedFilters.setFilters(current.filters);
   renderPhoneTabs();
   const accountRows = current.accountRows ?? [];
   $("accounts-group").hidden = !accountRows.length;
@@ -583,20 +628,38 @@ function renderBanners() {
   setHTML("banners", failure + inboxNoticeMarkup());
 }
 
+function isSyncing() {
+  return Boolean(current?.syncing) || manualRefreshes > 0;
+}
+
+function renderRefreshButton() {
+  if (!refreshButton) return;
+  const syncing = isSyncing();
+  refreshButton.disabled = syncing || Boolean(current?.storageError);
+  refreshButton.classList.toggle("spinning", syncing);
+  if (syncing) refreshButton.setAttribute("aria-busy", "true");
+  else refreshButton.removeAttribute("aria-busy");
+  if (phoneRefreshContent) {
+    const failed = !syncing && Boolean(visibleSyncError());
+    const markup = syncing ? '<span class="sync-spinner" aria-hidden="true"></span>'
+      : current?.syncedAt ? escape(relativeTime(current.syncedAt)) : "Never";
+    if (phoneRefreshContent.innerHTML !== markup) phoneRefreshContent.innerHTML = markup;
+    refreshButton.hidden = failed;
+    $("status").hidden = !failed;
+    refreshButton.title = $("status").title || "Refresh";
+  }
+}
+
 function renderStatus() {
-  const syncing = current.syncing || manualRefreshes > 0;
-  $("refresh").disabled = syncing || Boolean(current.storageError);
-  $("refresh").classList.toggle("spinning", syncing);
-  const time = current.syncedAt ? escape(relativeTime(current.syncedAt)) : "Never";
-  const status = syncing && !desktop
-    ? '<span class="sync-spinner" aria-hidden="true"></span><span class="sr-only">Updating…</span>'
-    : `<span>${syncing ? "Updating…" : time}</span>`;
+  const syncing = isSyncing();
   const error = visibleSyncError();
-  const markup = !desktop && !syncing && error
-    ? `<button type="button" class="sync-error" aria-label="Sync failed" data-action="showSyncError">${icon("warning")}</button>`
-    : `${desktop && !syncing ? icon("history") : ""}${status}`;
+  const time = current.syncedAt ? escape(relativeTime(current.syncedAt)) : "Never";
+  const markup = desktop ? `${syncing ? "" : icon("history")}<span>${syncing ? "Updating…" : time}</span>`
+    : !syncing && error ? `<button type="button" class="sync-error" aria-label="Sync failed" data-action="showSyncError">${icon("warning")}</button>`
+      : "";
   setHTML("status", markup);
   $("status").title = error || (current.syncedAt ? new Date(current.syncedAt * 1000).toLocaleString() : "No sync has completed yet");
+  renderRefreshButton();
 }
 
 function announcePhoneMove(text, previous) {
@@ -875,6 +938,7 @@ async function dispatch(action) {
       reportedError = dismissedSyncError = undefined;
       manualRefreshes++;
       if (current) renderStatus();
+      else renderRefreshButton();
       try {
         await engine("refresh");
         await refreshView();
@@ -884,6 +948,7 @@ async function dispatch(action) {
       } finally {
         manualRefreshes--;
         if (current) renderStatus();
+        else renderRefreshButton();
       }
       return;
     }
@@ -933,7 +998,7 @@ document.addEventListener("click", (event) => {
   else if (layout) changeLayout(layout).catch(report);
   else if (target) selectBucket(target).catch(report);
   else if (filter) toggleFilter(filter);
-  else if (action === "searchSyntax") inboxSearch.open(button.hasAttribute("data-search-editor"));
+  else if (action === "searchSyntax") inboxSearch.open(false);
   else if (action) dispatch(action).catch(report);
 });
 
@@ -962,6 +1027,7 @@ search.addEventListener("input", () => {
 document.addEventListener("keydown", (event) => {
   if (event.defaultPrevented || event.isComposing || document.querySelector("dialog[open]:not([hidden])")) return;
   if (event.key === "Escape") {
+    if (event.target.closest?.(".pilot-row-menu")) return;
     if (detailView.closeDiffFind()) event.preventDefault();
     return;
   }
@@ -1036,7 +1102,8 @@ if (desktop) {
   }, { passive: true });
   rows.addEventListener("touchend", (event) => {
     const end = event.changedTouches[0];
-    if (pullStart && end && end.clientY - pullStart.clientY > 75 && Math.abs(end.clientX - pullStart.clientX) < 60 && !current?.syncing) {
+    if (pullStart && end && end.clientY - pullStart.clientY > 75 && Math.abs(end.clientX - pullStart.clientX) < 60 &&
+        !isSyncing() && !current?.storageError) {
       dispatch("refresh").catch(report);
     }
     pullStart = undefined;

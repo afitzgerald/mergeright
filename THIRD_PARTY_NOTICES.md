@@ -4,6 +4,8 @@ The macOS and iOS builds use the following Rust packages. Versions and license i
 
 The Markdown renderer bundles Mermaid 12.3.0 (MIT). The frontend includes `ui/vendor/mermaid-LICENSE.txt` and the vendor script retains its bundled third-party notices.
 
+The Vue controls and Saved Filters pilot bundles Nuxt UI and its runtime dependencies. The build generates their license texts in `ui/vendor/row-menu/LICENSE.md` alongside the compiled modules.
+
 The desktop interface bundles [Inter 4.1](https://github.com/rsms/inter/releases/tag/v4.1) under the SIL Open Font License 1.1. The license is in `ui/vendor/fonts/Inter-LICENSE.txt`.
 
 The Ubuntu build uses the [GTK Rust bindings](https://crates.io/crates/gtk/0.18.2) (MIT) and the [libsecret](https://crates.io/crates/libsecret/0.4.0) and [libsecret-sys](https://crates.io/crates/libsecret-sys/0.4.0) Rust bindings (MIT, copyright © 2022 GNOME Community).

@@ -117,7 +117,24 @@ def smoke(app, mac):
         item = f'#buckets [data-bucket="{bucket}"]'
         app.click(item)
         app.see(item + '[aria-current="page"]')
-    app.click("#refresh")
+    app.click("#refresh[data-pilot-toolbar-refresh]")
+    app.js("""
+        const row = document.querySelector('#rows [data-pr]');
+        row.focus();
+        row.dispatchEvent(new KeyboardEvent('keydown', { key: 'F10', shiftKey: true, bubbles: true, cancelable: true }));
+    """)
+    app.see('.pilot-row-menu [role="menuitem"]')
+    wait_for("focus on the first row action", lambda: app.js("""
+        return document.activeElement.matches('.pilot-row-menu [role="menuitem"]') &&
+            document.activeElement.textContent.trim() === 'Open in Browser';
+    """))
+    app.js("""
+        document.activeElement.dispatchEvent(new KeyboardEvent('keydown', {
+            key: 'Escape', bubbles: true, cancelable: true
+        }));
+    """)
+    wait_for("desktop row menu dismissal and focus restoration", lambda:
+             not app.visible(".pilot-row-menu") and app.js("return document.activeElement.matches('#rows [data-pr]')"))
     app.type("#search", "payment webhook")
     wait_for(
         "the payment webhook search result",
@@ -239,6 +256,7 @@ def phone_smoke(app):
         tab = f'#bottom-tabs [data-bucket="{bucket}"]'
         app.click(tab)
         app.see(tab + '[aria-current="page"]')
+    phone_inbox_controls(app)
     app.type("#search", "payment webhook")
     wait_for(
         "the payment webhook search result",
@@ -283,6 +301,62 @@ def phone_smoke(app):
     wait_for("the wrap preference to change",
              lambda: app.js("return document.querySelector(arguments[0]).checked;", wrap) != before)
     print("PASS Settings and a diff preference", flush=True)
+
+
+def phone_inbox_controls(app):
+    refresh = "#refresh[data-pilot-toolbar-refresh]:not(:disabled)"
+    app.see(refresh)
+    app.js("""
+        const button = document.querySelector(arguments[0]);
+        window.refreshWasBusy = false;
+        new MutationObserver(records => {
+            window.refreshWasBusy ||= button.disabled ||
+                records.some(record => record.attributeName === 'aria-busy' && record.oldValue === 'true');
+        }).observe(button, {attributes: true, attributeOldValue: true});
+    """, refresh)
+    app.click(refresh)
+    wait_for("Refresh entered the busy state", lambda: app.js("return window.refreshWasBusy"))
+    app.see(refresh)
+
+    point = app.js("""
+        const row = document.querySelector('#rows [data-pr]');
+        row.scrollIntoView({block: 'center'});
+        const {x, y, width, height} = row.getBoundingClientRect();
+        return [Math.round(x + width / 2), Math.round(y + height / 2)];
+    """)
+    x, y = point
+
+    def gesture(steps):
+        app.command("POST", "/actions", {"actions": [{
+            "type": "pointer", "id": "finger", "parameters": {"pointerType": "touch"},
+            "actions": [
+                {"type": "pointerMove", "x": x, "y": y, "duration": 0},
+                {"type": "pointerDown", "button": 0}, *steps,
+                {"type": "pointerUp", "button": 0},
+            ],
+        }]})
+
+    menu = '.inbox-phone-row-menu [role="menu"]'
+    gesture([{"type": "pause", "duration": 750}])
+    app.see(menu)
+    app.see(".row-menu-preview[inert]")
+    assert app.js("""
+        const [menu] = document.querySelectorAll(arguments[0]);
+        const actions = [...menu.querySelectorAll('[role="menuitem"]')].map(item => item.textContent.trim());
+        const {left, right, top, bottom} = menu.getBoundingClientRect();
+        return document.querySelectorAll('[aria-label="Pull request actions"]').length === 1 &&
+            actions.length === 3 && actions[0] === 'Copy link' && actions[1] === 'Open in browser' &&
+            actions[2].startsWith('Mute ') &&
+            left >= 0 && right <= innerWidth && top >= 0 && bottom <= innerHeight &&
+            !document.body.classList.contains('detail-open');
+    """, menu), "Long press must open just the shared menu with the phone actions"
+    app.click(f'{menu} [role="menuitem"]')  # Copy link.
+    wait_for("menu and preview dismissal", lambda: not app.visible(menu) and not app.visible(".row-menu-preview"))
+    assert not app.visible("body.detail-open #detail"), "Selecting a menu item must not select the row"
+    gesture([{"type": "pointerMove", "x": x - 120, "y": y, "duration": 250}])
+    app.see('.swipe-actions.trailing[aria-hidden="false"] [data-row-action="browser"]')
+    assert not app.visible(menu), "A swipe must reveal swipe actions without opening the menu"
+    print("PASS phone Refresh, row long press, preview, copy, and swipe", flush=True)
 
 
 def unused_port():

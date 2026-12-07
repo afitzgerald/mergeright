@@ -108,12 +108,46 @@ test("Set draft needs an open PR and the viewer to be the author or able to upda
 
 test("inbox swipe-approve gate is the engine's viewerCanReview", () => {
   const noop = () => {};
-  const target = { addEventListener: noop, before: noop, classList: { add: noop, remove: noop }, setAttribute: noop,
+  const target = { addEventListener: noop, classList: { add: noop, remove: noop }, setAttribute: noop,
     querySelector: () => null, querySelectorAll: () => [] };
-  globalThis.document = { createElement: () => target, addEventListener: noop, body: { classList: { contains: () => false } } };
-  const actions = createInboxActions({ rows: target, menu: target, mobile: true, findRow: () => undefined,
+  globalThis.document = { createElement: () => target, addEventListener: noop, body: { append: noop } };
+  globalThis.window = { addEventListener: noop };
+  const actions = createInboxActions({ rows: target, mobile: true, findRow: () => undefined,
     hasQueuedDraft: () => false, run: noop });
   const row = fields => actions.wrap({ id: "a", state: "open", ...fields }, "");
   assert.doesNotMatch(row({ mine: false, draft: false, viewerCanReview: false }), /swipe-actions leading/);
   assert.match(row({ mine: true, draft: false, viewerCanReview: true }), /swipe-actions leading/);
+});
+
+test("an inbox menu that fails to open never runs a row action", (t) => {
+  const noop = () => {};
+  t.mock.method(console, "warn", noop);
+  const handlers = new Map();
+  const classes = new Set();
+  const row = { id: "a" };
+  const button = {
+    dataset: { pr: row.id },
+    closest: () => button,
+    classList: { add: name => classes.add(name), remove: name => classes.delete(name) },
+    focus: noop,
+  };
+  const rows = {
+    querySelector: () => button,
+    addEventListener: (type, handler) => handlers.set(type, handler),
+  };
+  const dispatched = [];
+  let menu;
+  globalThis.CSS = { escape: text => text };
+  createInboxActions({
+    rows, mobile: false, findRow: id => id === row.id ? row : undefined,
+    getDesktopMenu: () => ({
+      open(options) { menu = options; throw new Error("Could not render the dropdown"); },
+      close: noop,
+    }),
+    run: action => dispatched.push(action),
+  });
+  handlers.get("contextmenu")({ target: button, clientX: 1, clientY: 1, preventDefault: noop });
+  menu.items[0][0].onSelect();
+  assert.deepEqual(dispatched, []);
+  assert.equal(classes.has("menu-open"), false);
 });

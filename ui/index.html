@@ -6,6 +6,7 @@
   <meta name="color-scheme" content="light dark">
   <meta name="referrer" content="no-referrer">
   <title>MergeRight</title>
+  <link rel="stylesheet" href="vendor/row-menu/tokens.css">
   <link rel="stylesheet" href="app.css">
   <link rel="stylesheet" href="review.css">
   <link rel="stylesheet" href="file-preview.css">
@@ -17,7 +18,7 @@
 <body>
   <header class="app-toolbar" aria-label="Inbox controls" data-tauri-drag-region="deep">
     <div class="toolbar-actions">
-      <button class="tool-button" data-action="refresh" id="refresh" title="Refresh" aria-label="Refresh"></button>
+      <span id="refresh-host"></span>
       <button class="tool-button" data-action="focusMode" id="toggle-focus" title="Focus on pull request" aria-label="Focus on pull request"></button>
     </div>
     <h1 id="title" class="toolbar-title">Needs my review</h1>
@@ -91,7 +92,6 @@
   </main>
 
   <nav id="bottom-tabs" class="bottom-tabs" aria-label="Inbox tabs"></nav>
-  <div id="row-menu" class="row-menu phone-menu-surface" role="menu" aria-label="Pull request actions" hidden></div>
   <dialog id="sync-error-dialog" class="sync-error-dialog" aria-labelledby="sync-error-title" aria-describedby="sync-error-message">
     <form method="dialog">
       <h2 id="sync-error-title">Sync failed</h2>
@@ -123,42 +123,7 @@
       </button>
     </section>
   </dialog>
-  <dialog id="saved-filters-dialog" class="saved-filters-dialog" aria-labelledby="saved-filters-title">
-    <header>
-      <h2 id="saved-filters-title">Saved filters</h2>
-      <button type="button" class="secondary" data-saved-filter="done" autofocus>Done</button>
-    </header>
-    <section id="saved-filters-list-view" aria-label="Filter list">
-      <p>Select a filter to add or remove its search terms. Drag a handle to reorder, or hide built-in filters you don’t use.</p>
-      <p id="saved-filter-list-error" role="alert" hidden></p>
-      <ul id="saved-filters-list"></ul>
-      <button type="button" class="primary" data-saved-filter="add">New filter</button>
-    </section>
-    <form id="saved-filter-editor" hidden>
-      <fieldset class="saved-filter-fields">
-        <label for="saved-filter-name">Name</label>
-        <input id="saved-filter-name" type="text" placeholder="Release branches" autocomplete="off" required>
-        <label for="saved-filter-query">Search query</label>
-        <div class="saved-filter-query">
-          <input id="saved-filter-query" type="text" placeholder="base:release/*"
-            autocomplete="off" autocapitalize="off" spellcheck="false" required>
-          <ul id="saved-filter-suggestions" class="search-suggestions" role="listbox" aria-label="Search suggestions" hidden></ul>
-        </div>
-        <button type="button" class="secondary search-help-link" data-action="searchSyntax"
-          data-search-editor aria-haspopup="dialog">Search syntax</button>
-        <fieldset class="saved-filter-icon-picker">
-          <legend>Icon</legend>
-          <div class="saved-filter-icon-options"></div>
-        </fieldset>
-        <p id="saved-filter-error" role="alert" hidden></p>
-        <footer>
-          <button type="button" class="secondary" data-saved-filter="delete" hidden>Delete filter</button>
-          <button type="button" class="secondary" data-saved-filter="cancel">Cancel</button>
-          <button type="submit" class="primary">Save filter</button>
-        </footer>
-      </fieldset>
-    </form>
-  </dialog>
+  <div id="saved-filters-host"></div>
   <dialog id="settings-dialog" aria-labelledby="settings-title">
     <header class="settings-header">
       <h2 id="settings-title">Settings</h2>

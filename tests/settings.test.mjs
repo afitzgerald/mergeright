@@ -2,6 +2,83 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { createSettings } from "../ui/settings.js";
 
+for (const desktop of [true, false]) test(`${desktop ? "desktop" : "mobile"} account removal confirms within Settings and rejects a stale answer`, async () => {
+  globalThis.document = { addEventListener() {} };
+  globalThis.window = { addEventListener() {} };
+  const handlers = new Map();
+  const body = { querySelector: () => null, replaceChildren() {} };
+  const elements = new Map([
+    [".settings-body", body], [".settings-header", {}], [".settings-message", {}],
+  ]);
+  const dialog = {
+    open: false,
+    show() { this.open = true; },
+    showModal() { this.open = true; },
+    querySelector: selector => elements.get(selector),
+    addEventListener: (name, handler) => handlers.set(name, handler),
+  };
+  const removals = [];
+  const prompts = [];
+  let answer;
+  const settings = createSettings({
+    dialog, desktop, standalone: desktop, onUpdate: async () => {},
+    async engine(action, payload) {
+      if (action === "removeAccount") removals.push(payload);
+      if (action === "settings") return {
+        accounts: [{ id: "fixture-account", host: "https://github.com", login: "fixture", scopes: [] }],
+        preferences: {},
+      };
+    },
+    loadPilot: () => ({
+      confirmAction(options) {
+        prompts.push(options);
+        return new Promise(resolve => { answer = resolve; });
+      },
+    }),
+  });
+  const control = {
+    dataset: { settings: "removeAccount", value: "fixture-account" },
+    isConnected: true, focus() { this.focused = !this.disabled; },
+  };
+  const flush = () => new Promise(resolve => setImmediate(resolve));
+  const click = async () => {
+    handlers.get("click")({ target: { closest: () => control } });
+    await flush();
+  };
+
+  await settings.open();
+  await click();
+  assert.equal(prompts[0].container, dialog);
+  assert.equal(prompts[0].trigger, control);
+  assert.equal(prompts[0].confirmLabel, desktop ? "Remove fixture" : "Sign out fixture");
+  assert.equal(prompts[0].destructive, true);
+  if (desktop) {
+    assert.match(prompts[0].description, /token is deleted.*github\.com/);
+  } else {
+    assert.equal(prompts[0].presentation, "mobile");
+    assert.equal(prompts[0].description, "");
+  }
+  answer(false);
+  await flush();
+  assert.equal(control.focused, true);
+  assert.deepEqual(removals, []);
+
+  await click();
+  dialog.open = false;
+  handlers.get("close")();
+  await settings.open();
+  answer(true);
+  await flush();
+  assert.deepEqual(removals, []);
+
+  await click();
+  await click();
+  assert.equal(prompts.length, 3);
+  answer(true);
+  await flush();
+  assert.deepEqual(removals, [{ id: "fixture-account" }]);
+});
+
 test("iPhone Settings replaces the account monogram when sync finds its avatar", async () => {
   globalThis.document = { addEventListener() {} };
   globalThis.window = { addEventListener() {} };

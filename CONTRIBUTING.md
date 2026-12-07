@@ -7,9 +7,11 @@ cargo test --manifest-path src-tauri/Cargo.toml   # Rust engine
 node --test 'tests/*.test.mjs'                    # shared UI logic
 ```
 
-Run both before you open a pull request. `ui/` is plain JavaScript with no bundler, so there
-is no install step. The README has the macOS and iOS build commands. `docs/signing.md` covers
-code signing and TestFlight.
+Run both before you open a pull request. Normal builds embed `ui/` directly, including the
+generated Vue assets in `ui/vendor/row-menu/`. After editing `ui/screens/` or updating
+glass-controls, regenerate and check them with `npm --prefix web ci`, `npm --prefix web run build`
+and `npm --prefix web test`. The README has the macOS and iOS build commands.
+`docs/signing.md` covers code signing and TestFlight.
 
 Put new logic that can fail without anyone noticing under a test: ranking rules, diff parsing,
 response mapping, caches. Trivial code needs none.

@@ -61,6 +61,112 @@ function detailScreen(platform, firstDetailTab, focused = false, engineOverride,
   return open;
 }
 
+for (const platform of ["desktop", "mobile"]) test(`${platform} Close PR confirms the selected fixture and ignores a stale answer`, async () => {
+  const writes = [];
+  const prompts = [];
+  const message = {};
+  let answer;
+  let pendingBundle;
+  let releaseBundle;
+  let failure;
+  let head = "original";
+  const bundle = {
+    confirmAction(options) {
+      prompts.push(options);
+      return new Promise(resolve => { answer = resolve; });
+    },
+  };
+  const open = detailScreen(platform, "conversation", false, async (action, payload) => {
+    if (action === "write") writes.push(payload);
+    if (action !== "detail") return null;
+    return { pr: { id: payload.id, repo: "fixture/repo", number: 7, title: "Fixture PR", author: "reviewer", updatedSha: head } };
+  }, undefined, {
+    loadPilot: () => {
+      if (failure === "missing") return undefined;
+      if (failure === "mount") return { confirmAction: async () => { throw new Error("Mount failed"); } };
+      return pendingBundle ?? bundle;
+    },
+  });
+  const summary = {
+    isConnected: true, focus() {},
+    getBoundingClientRect: () => ({ left: 350, top: 600, height: 36 }),
+  };
+  const position = new Map();
+  const containers = [];
+  globalThis.document.createElement = () => ({
+    style: { setProperty: (key, value) => position.set(key, value) },
+    remove() { this.removed = true; },
+  });
+  globalThis.document.body.append = container => containers.push(container);
+  const elements = new Map([
+    [".pr-action-menu > summary", summary], [".review-message", message],
+  ]);
+  open.query(selector => elements.get(selector));
+  const menu = { open: true, querySelector: () => summary };
+  const control = {
+    dataset: { detail: "close" },
+    closest: selector => selector.includes(".pr-action-menu") ? menu : null,
+  };
+  const click = () => open.dispatch("click", { target: { closest: () => control } });
+  const flush = () => new Promise(resolve => setImmediate(resolve));
+
+  await open("fixture-a");
+  failure = "missing";
+  await click();
+  assert.match(message.textContent, /Could not open the confirmation/);
+  failure = "mount";
+  await click();
+  assert.match(message.textContent, /Mount failed/);
+  assert.deepEqual(writes, []);
+  failure = undefined;
+
+  await click();
+  assert.equal(menu.open, false);
+  assert.deepEqual(prompts[0], {
+    title: "Close fixture/repo #7?", description: "Fixture PR\nIt can be reopened on GitHub.",
+    confirmLabel: "Close pull request", destructive: true, trigger: summary,
+    ...(platform === "mobile" ? { presentation: "mobile", dismissOnOutside: true, container: containers.at(-1) } : {}),
+  });
+  if (platform === "mobile") {
+    assert.match(containers.at(-1).className, /phone-pr-prompt-beside/);
+    assert.equal(position.get("--pr-prompt-x"), "350px");
+    assert.equal(position.get("--pr-prompt-y"), "618px");
+  }
+  answer(false);
+  await flush();
+  assert.deepEqual(writes, []);
+
+  pendingBundle = new Promise(resolve => { releaseBundle = resolve; });
+  await click();
+  await open("fixture-b");
+  releaseBundle(bundle);
+  pendingBundle = undefined;
+  await flush();
+  assert.equal(prompts.length, 1);
+
+  await click();
+  await open("fixture-a");
+  await open("fixture-b");
+  answer(true);
+  await flush();
+  assert.deepEqual(writes, []);
+
+  await click();
+  head = "new-head";
+  await open("fixture-b", { updatedSha: head });
+  answer(true);
+  await flush();
+  assert.deepEqual(writes, []);
+
+  await click();
+  await click();
+  assert.equal(prompts.length, 4);
+  answer(true);
+  await flush();
+  assert.deepEqual(writes, [{ id: "fixture-b", kind: "close" }]);
+  assert.ok(containers.every(container => container.removed));
+});
+
 test("phone detail swipes request the next or previous PR without taking over back, scrolling, or controls", async (t) => {
   const actions = [];
   globalThis.getComputedStyle = () => ({ overflowX: "auto" });
@@ -112,19 +218,19 @@ test("swiping to a re-review keeps its overview open", async () => {
 for (const platform of ["desktop", "mobile"]) {
   test(platform + " opens a deep-linked Linear ticket even when its pull request is already open", async () => {
     const open = detailScreen(platform, "conversation", true);
-    assert.match(await open("linked", undefined, { ticket: true }), /class="review-block ticket-panel"/);
-    assert.doesNotMatch(await open.click("tab", "conversation"), /class="review-block ticket-panel"/);
-    assert.match(await open("linked", undefined, { ticket: true }), /class="review-block ticket-panel"/);
+    assert.match(await open("linked", undefined, { ticket: true }), /data-ticket-view/);
+    assert.doesNotMatch(await open.click("tab", "conversation"), /data-ticket-view/);
+    assert.match(await open("linked", undefined, { ticket: true }), /data-ticket-view/);
   });
 
   test(platform + " opens linked issues and falls back for an unlinked PR", async () => {
     const open = detailScreen(platform, "ticket");
     const linked = await open("linked");
-    assert.match(linked, /class="review-block ticket-panel"/);
+    assert.match(linked, /data-ticket-view/);
     assert.match(linked, /aria-selected="true" data-detail="tab" data-value="ticket"/);
     assert.ok(linked.indexOf('data-value="ticket"') < linked.indexOf('data-value="conversation"'));
     const unlinked = await open("unlinked");
-    assert.doesNotMatch(unlinked, /class="review-block ticket-panel"|data-value="ticket"/);
+    assert.doesNotMatch(unlinked, /data-ticket-view|data-value="ticket"/);
     assert.match(unlinked, /A pull request description/);
     if (platform === "desktop") assert.match(unlinked, /class="desktop-comment"/);
   });
@@ -284,7 +390,7 @@ for (const platform of ["desktop", "mobile"]) {
 }
 
 test("iPhone uses Linear regardless of the Mac preference", async () => {
-  assert.match(await detailScreen("mobile", "files")("linked"), /class="review-block ticket-panel"/);
+  assert.match(await detailScreen("mobile", "files")("linked"), /data-ticket-view/);
 });
 
 test("Mac detail shows re-review and prior approval beside the review actions", async () => {
@@ -474,18 +580,74 @@ for (const platform of ["desktop", "mobile"]) {
   });
 }
 
+test("detail context actions ignore a stale loader and a superseded menu", async () => {
+  const copies = [];
+  const menus = [];
+  let resolveMenu;
+  const desktopMenu = {
+    open(options) { menus.push(options); },
+    close(restore) { menus.at(-1).onClose(restore); },
+  };
+  let available = new Promise(resolve => { resolveMenu = resolve; });
+  const open = detailScreen("desktop", "conversation", false, async (action, payload) => {
+    if (action === "copyText") copies.push(payload.text);
+    return action === "detail" ? { pr: { id: payload.id, title: payload.id } } : null;
+  }, undefined, { getDesktopMenu: () => available });
+  const windowEvents = globalThis.window = new EventTarget();
+  const documentEvents = new EventTarget();
+  globalThis.document.addEventListener = documentEvents.addEventListener.bind(documentEvents);
+  let focused;
+  function heading(id) {
+    const target = {
+      isConnected: true,
+      closest: selector => selector === ".header-title h2" ? target : null,
+      focus: () => { focused = id; },
+    };
+    return target;
+  }
+  function context(target) {
+    return open.dispatch("contextmenu", { target, clientX: 30, clientY: 40, preventDefault() {} });
+  }
+
+  await open("first");
+  await context(heading("first"));
+  await open("second");
+  resolveMenu(desktopMenu);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(menus.length, 0);
+
+  const second = heading("second");
+  available = new Promise(resolve => { resolveMenu = resolve; });
+  await context(second);
+  const escape = new Event("keydown", { cancelable: true });
+  Object.defineProperty(escape, "key", { value: "Escape" });
+  windowEvents.dispatchEvent(escape);
+  resolveMenu(desktopMenu);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(menus.length, 0);
+  assert.equal(focused, "second");
+
+  await context(second);
+  const [prior] = menus;
+  await context(second);
+  prior.items[0][0].onSelect();
+  assert.deepEqual(copies, []);
+  menus.at(-1).items[0][0].onSelect();
+  assert.deepEqual(copies, ["second"]);
+});
+
 for (const platform of ["desktop", "mobile"]) {
   test(platform + " follows late issue links and respects an explicit tab choice", async () => {
     const open = detailScreen(platform, "ticket");
     await open("late");
     open.linkIssue("late");
-    assert.match(await open.click("reload"), /class="review-block ticket-panel"/);
+    assert.match(await open.click("reload"), /data-ticket-view/);
     assert.match(await open.click("tab", "conversation"), /A pull request description/);
-    assert.doesNotMatch(await open.click("reload"), /class="review-block ticket-panel"/);
+    assert.doesNotMatch(await open.click("reload"), /data-ticket-view/);
     await open("other");
     const reopened = await open("late");
     if (platform === "desktop") assert.match(reopened, /A pull request description/);
-    else assert.match(reopened, /class="review-block ticket-panel"/);
+    else assert.match(reopened, /data-ticket-view/);
   });
 }
 
@@ -1124,6 +1286,8 @@ for (const platform of ["desktop", "mobile"]) {
   test(platform + " confirms Close and another author's draft transitions before writing", async () => {
     const writes = [];
     const message = {};
+    const prompts = [];
+    let answer;
     const pr = {id:"pr", number:42, repo:"fixture/project", title:"Fixture", author:"Alice", state:"open", draft:false};
     let canUpdate = false;
     let deny = false;
@@ -1136,33 +1300,25 @@ for (const platform of ["desktop", "mobile"]) {
         return true;
       }
       return action === "detail" ? {pr, canUpdate, preferences:{confirmBeforeMerge:false}} : null;
+    }, undefined, {
+      loadPilot: () => ({
+        confirmAction(options) {
+          prompts.push(options);
+          return new Promise(resolve => { answer = resolve; });
+        },
+      }),
     });
-    const dialogs = [];
-    globalThis.document.body.append = dialog => dialogs.push(dialog);
-    globalThis.document.createElement = tag => {
-      assert.equal(tag, "dialog");
-      return {
-        setAttribute(name, value) { this[name] = value; },
-        addEventListener(name, handler) { this[name] = handler; },
-        showModal() { this.open = true; },
-        remove() { this.open = false; },
-      };
-    };
     open.query(selector => selector === ".review-message" ? message : null);
     const dismiss = async (button, title) => {
-      const dialog = dialogs.at(-1);
-      assert.equal(dialog["aria-label"], title);
-      assert.equal(dialog.open, true);
-      dialog.returnValue = button;
-      dialog.close();
+      assert.equal(prompts.at(-1).title, title);
+      answer(button === "confirm");
       await new Promise(resolve => setImmediate(resolve));
-      assert.equal(dialog.open, false);
     };
     await open(pr.id);
     assert.doesNotMatch(open.html(), /data-detail="draft"/);
     assert.match(open.html(), /data-detail="close"/);
     await open.click("close");
-    assert.match(dialogs.at(-1).innerHTML, /It can be reopened on GitHub/);
+    assert.match(prompts.at(-1).description, /It can be reopened on GitHub/);
     assert.deepEqual(writes, []);
     await dismiss("cancel", "Close fixture/project #42?");
     assert.deepEqual(writes, []);
@@ -1170,7 +1326,7 @@ for (const platform of ["desktop", "mobile"]) {
     await open.click("reload");
     assert.match(open.html(), /aria-label="Convert to draft…"/);
     await open.click("draft");
-    assert.match(dialogs.at(-1).innerHTML, /Opened by Alice/);
+    assert.match(prompts.at(-1).description, /Opened by Alice/);
     await dismiss("cancel", "Convert fixture/project #42 to a draft?");
     assert.deepEqual(writes, []);
     deny = true;
@@ -1190,10 +1346,10 @@ for (const platform of ["desktop", "mobile"]) {
 
     open.setViewerLogins(["ALICE"]);
     await open.click("reload");
-    const dialogsBeforeOwnAction = dialogs.length;
+    const promptsBeforeOwnAction = prompts.length;
     await open.click("draft");
     assert.deepEqual(writes[2], {id:pr.id, kind:"draft"});
-    assert.equal(dialogs.length, dialogsBeforeOwnAction);
+    assert.equal(prompts.length, promptsBeforeOwnAction);
     canUpdate = false;
     deny = true;
     await open.click("reload");
@@ -1574,7 +1730,7 @@ for (const platform of ["desktop", "mobile"]) {
     let html = await open("first");
     assert.match(html, /Merging this pull request will resolve a <strong>low<\/strong> severity Dependabot alert on qs/);
     assert.match(html, /href="https:\/\/git\.example\.test\/team\/repo\/security\/dependabot\/1" data-external/);
-    assert.ok(html.indexOf('class="security-alert') < html.indexOf('class="review-block ticket-panel"'));
+    assert.ok(html.indexOf('class="security-alert') < html.indexOf('data-ticket-view'));
     alerts.push({severity:"critical",package:"other",url:alerts[0].url},{severity:"low",package:"qs",url:alerts[0].url});
     html = await open("second");
     assert.match(html,/3 Dependabot alerts, up to <strong>critical<\/strong> severity, on qs and other/);
@@ -1712,17 +1868,32 @@ test("the conversation shows before the files and ticket, which load on their ow
 
 test("the Linear tab says loading from the cached detail on, and a refresh keeps the ticket", async () => {
   let resolveTicket;
+  let snapshot;
   const pending = { pr: { id: "linked", title: "T" }, preferences: { firstDetailTab: "ticket" }, linear: null, ticketPending: true };
   const open = detailScreen("desktop", "ticket", false, async (action) => {
     if (action === "cachedDetail" || action === "detail") return structuredClone(pending);
     if (action === "detailTicket") return new Promise(resolve => { resolveTicket = resolve; });
     return null;
+  }, undefined, {
+    loadTicketView: async () => ({
+      mountTicketView: () => ({ update: value => { snapshot = value; }, unmount() {} }),
+    }),
   });
+  const slot = { isConnected: true, replaceWith() {} };
+  open.query(selector => selector === "[data-ticket-view]" ? slot : null);
   const html = await open("linked", { title: "T", ticketUrl: "https://linear.app/x/issue/A-1" });
-  assert.match(html, /Loading ticket…/);
+  assert.match(html, /data-ticket-view/);
+  assert.equal(snapshot.pending, true);
   resolveTicket({ title: "A linked issue" });
   await new Promise(resolve => setImmediate(resolve));
-  assert.match(open.html(), /A linked issue/);
+  assert.equal(snapshot.issue.title, "A linked issue");
+  await open.click("reload");
+  assert.equal(snapshot.pending, true);
+  assert.equal(snapshot.issue.title, "A linked issue");
+  resolveTicket({ title: "Updated issue" });
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(snapshot.pending, false);
+  assert.equal(snapshot.issue.title, "Updated issue");
 });
 
 test("the Mac tab row, Linear included when a ticket is likely, shows before the detail arrives", async () => {
@@ -1731,7 +1902,7 @@ test("the Mac tab row, Linear included when a ticket is likely, shows before the
   await new Promise(resolve => setImmediate(resolve));
   const html = open.html();
   assert.match(html, /role="tablist"[\s\S]*Linear[\s\S]*Conversation[\s\S]*Files \(2\)[\s\S]*Checks/);
-  assert.match(html, /Loading ticket…/);
+  assert.match(html, /data-ticket-view/);
   assert.match(html, /data-detail="approve"[\s\S]*Submit review[\s\S]*Merge/);
 });
 
