@@ -11,15 +11,25 @@ const ui = resolve(webDir, "../ui");
 const require = createRequire(import.meta.url);
 const controls = require.resolve("glass-controls");
 
-// chrome-boot.js must stay a classic script (the CSP allows only 'self'), so serve and emit it as a plain file.
-const chromeBoot = {
-  name: "chrome-boot",
-  configureServer: server => { server.middlewares.use("/chrome-boot.js", (_req, res) => {
-    res.setHeader("content-type", "text/javascript");
-    res.end(readFileSync(resolve(dirname(controls), "chrome-boot.js")));
-  }); },
+// Classic scripts and their notices, served and emitted as plain files at these paths (the CSP allows only 'self').
+// Mermaid is the npm "tiny" build, as in Moomux: no mindmap, architecture diagrams or KaTeX.
+const mermaid = resolve(webDir, "node_modules/@mermaid-js/tiny");
+const plainFiles = {
+  "chrome-boot.js": resolve(dirname(controls), "chrome-boot.js"),
+  "vendor/mermaid.min.js": resolve(mermaid, "dist/mermaid.tiny.js"),
+  "vendor/mermaid-LICENSE.txt": resolve(mermaid, "LICENSE"),
+  "vendor/mermaid-THIRD_PARTY_NOTICES.txt": resolve(mermaid, "THIRD_PARTY_NOTICES"),
+};
+const plain = {
+  name: "plain-files",
+  configureServer: server => {
+    for (const [path, source] of Object.entries(plainFiles)) server.middlewares.use(`/${path}`, (_req, res) => {
+      res.setHeader("content-type", path.endsWith(".js") ? "text/javascript" : "text/plain");
+      res.end(readFileSync(source));
+    });
+  },
   generateBundle() {
-    this.emitFile({ type: "asset", fileName: "chrome-boot.js", source: readFileSync(resolve(dirname(controls), "chrome-boot.js")) });
+    for (const [fileName, source] of Object.entries(plainFiles)) this.emitFile({ type: "asset", fileName, source: readFileSync(source) });
   },
 };
 
@@ -48,7 +58,7 @@ export default defineConfig({
   optimizeDeps: { include: ["reka-ui"] },
   // The contracts serve the linked package from outside ui/.
   server: { fs: { allow: [resolve(webDir, "..")] } },
-  plugins: [vue(), chromeBoot, keepAlive],
+  plugins: [vue(), plain, keepAlive],
   build: {
     outDir: resolve(webDir, "dist"),
     emptyOutDir: true,
