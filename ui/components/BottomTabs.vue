@@ -1,5 +1,5 @@
 <script setup>
-import { computed } from "vue";
+import { computed, watchEffect } from "vue";
 import { icon } from "../icons.js";
 import { store } from "../store.js";
 import { tabs } from "./phone-tabs.js";
@@ -11,6 +11,20 @@ function badge(id) {
   if (id === "needsMyReview") return store.snapshot.tray.attentionCount;
   return 0;
 }
+
+// `--native-tabs` (iOS): the host draws a system tab bar. It adds a message handler, and each post
+// from here updates it. Selection comes back as a click on the button below, which app.css hides.
+function postToNative() {
+  const handler = window.webkit?.messageHandlers?.mergeright_tabs;
+  if (!handler || !store.snapshot) return;
+  document.documentElement.dataset.nativeTabs = "";
+  handler.postMessage({
+    selected: active.value,
+    items: tabs.map(([id, title, symbol]) => ({ id, title, symbol, badge: badge(id) })),
+  });
+}
+watchEffect(postToNative);
+addEventListener("nativetabs", postToNative);
 </script>
 
 <template>

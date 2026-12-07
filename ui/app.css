@@ -870,6 +870,8 @@ button.saved-filter-choice:hover { background: var(--hover); }
   border-radius: 11px; background: #ff453a; color: #fff; font-size: 12px; line-height: 18px; font-weight: 650;
 }
 .mobile .toast { bottom: calc(var(--tab-footprint) + 8px); }
+/* The native tab bar (--native-tabs) replaces this one and sets --tab-footprint itself. */
+html[data-native-tabs] .bottom-tabs { display: none; }
 /* Toast: one capsule of thin material, 360pt of content plus 14pt sides, footnote type. */
 .mobile .toast { gap: 10px; justify-content: center; width: 388px; max-width: calc(100vw - 14px); box-sizing: border-box; padding: 10px 14px; border: 0; border-radius: 999px; background: light-dark(color-mix(in srgb, #f2f2f2 var(--chrome-mix, 90%), transparent), color-mix(in srgb, #262627 var(--chrome-mix, 94%), transparent)); backdrop-filter: var(--chrome-nofilter, blur(20px)); -webkit-backdrop-filter: var(--chrome-nofilter, blur(20px)); box-shadow: 0 2px 8px #0004; font-size: 13px; line-height: 16px; font-weight: 500; }
 .mobile .toast .toast-text { display: flex; align-items: center; gap: 6px; }
