@@ -4,7 +4,7 @@
 
 | Repo | Branch / tag | State |
 |---|---|---|
-| glass-controls | `afitzgerald/glass-controls` (private), tag `v0.3.0` | Shared Vue controls (row menus, inline menus, confirmations, Refresh button) and `tokens.css`. 56 contracts (Chromium + WebKit) and `catalog.html` |
+| glass-controls | `afitzgerald/glass-controls` (private), tag `v0.4.0` | Shared Vue controls (row menus, inline menus, confirmations, Refresh button) and `tokens.css`. 72 contracts (Chromium + WebKit) and `catalog.html` |
 | MergeRight | `research-liquid-glass-ui` | Vue owns every region, including the detail pane. 3 behind and 37 ahead of `main` |
 | Moomux | `glass-controls` | Vue owns every region. 296 behind and 26 ahead of `main` |
 | Hunkwork | `afitzgerald/hunkwork`, release `v0.2.0` | Diff stream items may supply `mount(node)` (optionally returning a cleanup) instead of `render()`. Both apps use 0.2.0 |
@@ -16,7 +16,7 @@ Both apps depend on `glass-controls@github:afitzgerald/glass-controls#vX.Y.Z`. T
 - Vue 3 SFCs on Reka UI directly; plain `<button>`/`<dialog>`/popover where native suffices. No Nuxt UI, no Tailwind: plain CSS with shared tokens.
 - Vue owns the page root: `App.vue` holds the markup, `main.js` mounts it, then imports `app.js` for the remaining imperative code. Regions read a `shallowReactive` store (`ui/store.js`) and call back through it.
 - MergeRight's detail pane keeps its own state (`detail-state.js`, `detail-store.js`, `shared.*`). Diff items with notes mount Vue through Hunkwork's `mount()` (`ui/diff-mount.js`); plain patch rows stay strings for speed. Moomux renders whole patches with `renderPatch` and teleports `DiffContext` into them.
-- `tokens.css` roles: popover, control-group, sheet. State tokens: `--chrome-focus-width`, `--chrome-focus-offset`, `--chrome-disabled-opacity`. Motion tokens: `--chrome-duration-fast`, `--chrome-duration`, `--chrome-spin-duration`, `--chrome-ease`, `--chrome-ease-spring`, zeroed under reduced motion or `data-motion="reduce"`.
+- `tokens.css` roles: popover, control-group, sheet. State tokens: `--chrome-focus-width`, `--chrome-focus-offset`, `--chrome-disabled-opacity`. Motion tokens: `--chrome-duration-fast`, `--chrome-duration`, `--chrome-spin-duration`, `--chrome-ease`, `--chrome-ease-spring`, zeroed under reduced motion or `data-motion="reduce"`. v0.4 adds `--chrome-pressed`, `--chrome-hairline`, `--chrome-toolbar-height` (36px), `--chrome-hit-target` (44px), chrome type (`--chrome-font-caption`/`-label`/`-nav`: 11/13/17px) and a `.chrome-scroll-edge` role for a scroller's one sticky header (Moomux sheets use it; MergeRight's inbox has per-group sticky headings, so it does not).
 - Solid fallback under reduced transparency, more contrast, forced colors or `:root[data-chrome="solid"]`. `chromePreference(key)` and the classic `chrome-boot.js` set the attribute before first paint. Work surfaces (diffs, terminal, forms content) never read chrome tokens.
 - No raw `backdrop-filter` values remain in either app; all read role tokens.
 - Shared behavior is tested once in glass-controls; each app tests its own commands and native integration.
@@ -25,7 +25,7 @@ Both apps depend on `glass-controls@github:afitzgerald/glass-controls#vX.Y.Z`. T
 
 | Check | Result |
 |---|---|
-| glass-controls contracts | 56/56 |
+| glass-controls contracts | 72/72 |
 | MergeRight `node --test 'tests/*.test.mjs'` / `npm --prefix web test` / desktop smoke | 222/222 / 64/64 / 6/6 |
 | Moomux `npm run test:ui` | 366/366 (runs reduced motion; `tests/ui-motion.test.mjs` covers the animated path) |
 | Vendor JS after dropping Nuxt UI | MergeRight 143,393 → 78,143 gzip; Moomux 135,537 → 70,238 gzip |
@@ -38,7 +38,7 @@ Both apps depend on `glass-controls@github:afitzgerald/glass-controls#vX.Y.Z`. T
 ## Open items
 
 - Make glass-controls public, then switch both apps' CI to install it.
-- glass-controls v0.4 (in progress): roles both apps duplicate (scroll edge, pressed fill, radii, separators, chrome type scale).
+- Still per app on purpose: row radii (5–16px, no common value), selected-row tint (grey vs `Highlight`), focus colour (MergeRight accent vs system accent).
 - Native glass pilots: Tauri `windowEffects` on macOS and a native iPhone tab bar.
 - Bring Moomux `glass-controls` up to Moomux `main` before a PR (296 commits behind).
 - Android keyboard/Back behavior is native host work, unrelated to Vue.
