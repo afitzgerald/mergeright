@@ -39,7 +39,8 @@ Both apps depend on `glass-controls@github:afitzgerald/glass-controls#vX.Y.Z`. T
 
 - Make glass-controls public, then switch both apps' CI to install it.
 - Still per app on purpose: row radii (5–16px, no common value), selected-row tint (grey vs `Highlight`), focus colour (MergeRight accent vs system accent).
-- Native glass pilots: Tauri `windowEffects` on macOS and a native iPhone tab bar.
+- Native Mac sidebar material: piloted in MergeRight behind the opt-in `native-glass` feature (`cargo tauri build --features native-glass --config src-tauri/tauri.native-glass.conf.json`). It needs `macOSPrivateApi`, which the sandboxed Mac App Store/TestFlight build cannot use, so shipping it means a separate Developer ID/Homebrew build. Not yet verified by eye: screen capture is blocked in the agent sandbox. A shared `--sidebar-fill` token could replace the local `--glass` variable once Moomux tries it.
+- Native iPhone tab bar: not built. Tauri has no `UITabBar` API; a pilot would add one through `objc2-ui-kit` (already used in `platform.rs`), send selection to JS and badges to native, hand off the bottom safe area, and hide it in the detail push.
 - Bring Moomux `glass-controls` up to Moomux `main` before a PR (296 commits behind).
 - Android keyboard/Back behavior is native host work, unrelated to Vue.
 
