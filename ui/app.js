@@ -12,9 +12,10 @@ import { savedFilterIcon } from "./saved-filters.js";
 import { mountSavedFilters } from "./screens/saved-filters-entry.js";
 import { createInboxSearch } from "./inbox-search.js";
 import { loadControls } from "./controls.js";
+import { store } from "./store.js";
+import { desktop, mac } from "./platform.js";
+import { avatar, hostname, numberBadge, relativeTime, tierTone } from "./inbox-format.js";
 
-const mac = /Macintosh/.test(navigator.userAgent) && navigator.maxTouchPoints < 2;
-const desktop = mac || !/iPhone|iPad|iPod|Macintosh|Android/.test(navigator.userAgent);
 document.body.classList.toggle("mobile", !desktop);
 document.body.classList.toggle("desktop", desktop);
 document.body.classList.toggle("mac", mac);
@@ -36,7 +37,6 @@ const detail = $("detail");
 const rows = $("rows");
 const sidebar = document.querySelector(".sidebar-content");
 const syncPaneBounds = desktop ? installPaneResizing(document.body) : () => {};
-const syncAge = new Intl.RelativeTimeFormat("en", { style: "narrow", numeric: "always" });
 
 const icons = {
   needsMyReview: "eye",
@@ -53,9 +53,6 @@ const tabs = [
   ["watching", "Watching", "binoculars.fill"],
   ["settings", "Settings", "gearshape.fill"],
 ];
-let bucket = "needsMyReview";
-let ownerScope = "all";
-let current;
 let lastTray;
 let currentDeepLink = 0;
 let previousAccountCount;
@@ -65,7 +62,6 @@ let queued = false;
 let reading = false;
 let manualRefreshes = 0;
 let selectInFlight = false;
-let focusMode = false;
 let shelfTimer;
 let restoreScroll;
 let reportedError;
@@ -88,7 +84,7 @@ const detailView = createDetail({
   rowFor: (id) => findRow(id),
   getDesktopMenu: () => rowMenuReady,
   onClose: async () => {
-    focusMode = false;
+    store.focusMode = false;
     document.body.classList.remove("focus-mode");
     await selectPR(undefined);
   },
@@ -118,7 +114,7 @@ const savedFilters = mountSavedFilters($("saved-filters-host"), {
 const inboxSearch = createInboxSearch({
   search, editor: savedFilters.queryInput, dialog: $("search-syntax-dialog"),
   reference: $("search-syntax-fields"), lists: [$("search-suggestions"), savedFilters.suggestions],
-  getValues: () => current?.searchValues ?? {},
+  getValues: () => store.snapshot?.searchValues ?? {},
 });
 let desktopRowMenu;
 let mountPhoneRowMenu;
@@ -182,7 +178,7 @@ function setHTML(id, html) {
 }
 
 function scopeChoice(value, title) {
-  const selected = value === ownerScope;
+  const selected = value === store.ownerScope;
   const label = desktop ? escape(title) : `${selected ? icon("check", "org-check") : ""}<span>${escape(title)}</span>`;
   return `<button type="button" data-scope="${escape(value)}" aria-pressed="${selected}">${label}</button>`;
 }
@@ -195,9 +191,9 @@ function closeScopeMenu(restoreFocus = false) {
 
 function report(error) {
   reportedError = String(error);
-  reportedAt = current?.syncedAt;
+  reportedAt = store.snapshot?.syncedAt;
   dismissedSyncError = undefined;
-  if (current) { renderStatus(); renderBanners(); }
+  if (store.snapshot) { renderStatus(); renderBanners(); }
   else setHTML("rows", `<div class="placeholder">
     <h2>Could not load the inbox</h2><p>${escape(reportedError)}</p>
     <button class="primary" data-action="refresh">Retry</button>
@@ -214,9 +210,9 @@ async function refreshView() {
     do {
       queued = false;
       const query = search.value;
-      const requestedScope = ownerScope;
+      const requestedScope = store.ownerScope;
       const snapshot = await engine("snapshot", { query, scope: requestedScope, phone: !desktop });
-      if (query !== search.value || requestedScope !== ownerScope) {
+      if (query !== search.value || requestedScope !== store.ownerScope) {
         queued = true;
         continue;
       }
@@ -226,22 +222,22 @@ async function refreshView() {
         continue;
       }
       if (linked || approvedSelection !== snapshot.selected) approvedSelection = undefined;
-      current = snapshot;
+      store.snapshot = snapshot;
       // A sync that finished after the report, with no error, clears the old message.
       if (reportedError && !snapshot.syncError && snapshot.syncedAt !== reportedAt) reportedError = undefined;
       if (linked) {
         pendingPhoneRoute = undefined;
         currentDeepLink = snapshot.openSerial;
         const linkedBucket = desktop ? snapshot.selectedBucket : snapshot.selectedRow?.phoneTab;
-        if (linkedBucket && linkedBucket !== bucket) changeInboxBucket(linkedBucket);
-        if (snapshot.openPRScopeMismatch) ownerScope = "all";
+        if (linkedBucket && linkedBucket !== store.bucket) changeInboxBucket(linkedBucket);
+        if (snapshot.openPRScopeMismatch) store.ownerScope = "all";
         await engine("ackLink", { serial: snapshot.openSerial });
         queued = true;
       } else if (snapshot.selected && snapshot.selectedBucket && desktop && !selectInFlight && !approvedSelection) {
-        if (bucket !== snapshot.selectedBucket) changeInboxBucket(snapshot.selectedBucket);
+        if (store.bucket !== snapshot.selectedBucket) changeInboxBucket(snapshot.selectedBucket);
       }
       if (!desktop) {
-        const tab = bucket;
+        const tab = store.bucket;
         if (linked || phonePush?.id !== snapshot.selected || phonePush?.tab !== tab) {
           const resumedNotice = !linked && pendingPhoneRoute?.id === snapshot.selected && pendingPhoneRoute?.moveAnnounced;
           phonePush = snapshot.selected ? { id: snapshot.selected, tab, announced: Boolean(resumedNotice) } : undefined;
@@ -271,25 +267,25 @@ function visibleRows() {
 }
 
 function findRow(id) {
-  if (!id || !current) return undefined;
-  return Object.values(current.sections).flatMap((groups) => groups.flatMap((group) => group.rows))
+  if (!id || !store.snapshot) return undefined;
+  return Object.values(store.snapshot.sections).flatMap((groups) => groups.flatMap((group) => group.rows))
     .find((item) => item.id === id);
 }
 
-function visibleSections(snapshot = current) {
-  return snapshot?.sections[bucket] ?? [];
+function visibleSections(snapshot = store.snapshot) {
+  return snapshot?.sections[store.bucket] ?? [];
 }
 
 async function reconcileInboxSelection(snapshot) {
-  if (selectInFlight || !desktop && phonePush?.tab !== bucket) return false;
-  const id = desktop ? current?.selected : phonePush?.id;
+  if (selectInFlight || !desktop && phonePush?.tab !== store.bucket) return false;
+  const id = desktop ? store.snapshot?.selected : phonePush?.id;
   if (!id || snapshot.selected && snapshot.selected !== id) return false;
   // A held approval drops the row while Undo shows; move forward like any other own write.
   const held = snapshot.heldApprovals?.includes(id);
   const recentWrite = held || snapshot.recentWrites?.includes(id);
   if (desktop && !recentWrite) return false;
   const drawn = value => visibleSections(value).flatMap(section => section.rows.map(row => row.id));
-  const before = drawn(current);
+  const before = drawn(store.snapshot);
   if (desktop && !before.includes(id)) return false;
   const change = pushedPRChange(id, before, drawn(snapshot), {
     ranked: snapshot.selected === id,
@@ -300,7 +296,7 @@ async function reconcileInboxSelection(snapshot) {
   if (change?.action === "advance") {
     if (desktop && !snapshot.selected && !change.next) return false;
     phonePush = undefined;
-    await engine("select", { id: change.next, bucket, openSerial: snapshot.openSerial });
+    await engine("select", { id: change.next, bucket: store.bucket, openSerial: snapshot.openSerial });
     return true;
   }
   if (desktop) return false;
@@ -314,28 +310,16 @@ async function reconcileInboxSelection(snapshot) {
   return false;
 }
 
-function relativeTime(seconds) {
-  if (!Number.isFinite(seconds)) return "";
-  const elapsed = Math.max(0, Math.floor(Date.now() / 1000 - seconds));
-  const [range, unit] = elapsed < 60 ? [1, "second"] : elapsed < 3600 ? [60, "minute"] :
-    elapsed < 86400 ? [3600, "hour"] : elapsed < 604800 ? [86400, "day"] : elapsed < 2629800 ? [604800, "week"] :
-    elapsed < 31557600 ? [2629800, "month"] : [31557600, "year"];
-  return syncAge.format(-Math.floor(elapsed / range), unit).replace(" ago", "").replace(/^in /, "");
-}
 
-function numberBadge(group) {
-  if (group.shown === group.total) return group.total ? String(group.total) : "";
-  return `${group.shown}/${group.total}`;
-}
 
 function renderPhoneTabs() {
-  if (!current) return;
-  const activeTab = settingsView.tabIsVisible() ? "settings" : bucket;
+  if (!store.snapshot) return;
+  const activeTab = settingsView.tabIsVisible() ? "settings" : store.bucket;
   const tabsElement = $("bottom-tabs");
   const focused = document.activeElement;
   const focusedIndex = [...tabsElement.children].indexOf(focused);
   setHTML("bottom-tabs", tabs.map(([id, title, symbol]) => {
-    const count = id === "mine" ? current.readyCount : id === "needsMyReview" ? current.tray.attentionCount : 0;
+    const count = id === "mine" ? store.snapshot.readyCount : id === "needsMyReview" ? store.snapshot.tray.attentionCount : 0;
     const target = id === "settings" ? 'data-action="settings"' : `data-bucket="${id}"`;
     return `<button ${target} aria-current="${id === activeTab ? "page" : "false"}">
       <span class="glyph">${icon(icons[id], "", symbol)}</span><span>${title}</span>
@@ -349,35 +333,35 @@ function renderPhoneTabs() {
 
 function render(openTicket = false) {
   inboxSearch.refresh();
-  const group = current.buckets.find((item) => item.id === bucket);
+  const group = store.snapshot.buckets.find((item) => item.id === store.bucket);
   $("title").textContent = group?.title ?? "Pull requests";
-  const compact = desktop && current.compactSidebar;
+  const compact = desktop && store.snapshot.compactSidebar;
   document.body.classList.toggle("compact", compact);
-  if (focusMode && !current.selected) {
-    focusMode = false;
+  if (store.focusMode && !store.snapshot.selected) {
+    store.focusMode = false;
     document.body.classList.remove("focus-mode");
   }
-  if (!compact || current.sidebarShelf === false || focusMode) {
+  if (!compact || store.snapshot.sidebarShelf === false || store.focusMode) {
     clearTimeout(shelfTimer);
     document.body.classList.remove("shelf-open");
   }
   syncPaneBounds();
-  setHTML("buckets", current.buckets.map((item) => `<button class="nav-button ${item.id === "needsMyReview" ? "review-count" : ""}"
-    title="${escape(item.title)}" data-bucket="${item.id}" aria-current="${item.id === bucket ? "page" : "false"}">
+  setHTML("buckets", store.snapshot.buckets.map((item) => `<button class="nav-button ${item.id === "needsMyReview" ? "review-count" : ""}"
+    title="${escape(item.title)}" data-bucket="${item.id}" aria-current="${item.id === store.bucket ? "page" : "false"}">
     <span class="glyph">${icon(icons[item.id])}</span>
     <span class="nav-label">${escape(item.title)}</span>
     <span class="count" title="${item.shown} of ${item.total}">${numberBadge(item)}</span>
     <span class="count compact-count" title="${item.shown} of ${item.total}" aria-hidden="true">${item.shown || ""}</span>
   </button>`).join(""));
-  setHTML("filters", current.filters.filter(filter => !filter.hidden).map(filter => `<button type="button" class="nav-button" title="${escape(filter.name)}"
+  setHTML("filters", store.snapshot.filters.filter(filter => !filter.hidden).map(filter => `<button type="button" class="nav-button" title="${escape(filter.name)}"
     data-filter="${escape(filter.id)}" aria-pressed="${filter.active}">
     <span class="glyph">${savedFilterIcon(filter)}</span>
     <span class="nav-label">${escape(filter.name)}</span>
   </button>`).join(""));
   $("manage-filters").disabled = $("phone-saved-filters").disabled = false;
-  savedFilters.setFilters(current.filters);
+  savedFilters.setFilters(store.snapshot.filters);
   renderPhoneTabs();
-  const accountRows = current.accountRows ?? [];
+  const accountRows = store.snapshot.accountRows ?? [];
   $("accounts-group").hidden = !accountRows.length;
   setHTML("account-rows", accountRows.map((account) => {
     const host = hostname(account.host);
@@ -394,14 +378,14 @@ function render(openTicket = false) {
   }).join(""));
   const personal = (owner) => accountRows.some((account) => account.login.toLowerCase() === owner.toLowerCase());
   const organization = (owner) => personal(owner) ? `Personal (${owner})` : owner;
-  setHTML("scope", scopeChoice("all", "All organizations") + current.owners.map(owner => scopeChoice(`only:${owner}`, organization(owner))).join(""));
-  setHTML("scope-hidden-owners", current.owners.map(owner => scopeChoice(`hide:${owner}`, organization(owner))).join(""));
-  scopeControl.hidden = !current.owners.length;
-  const owner = ownerScope.split(":").slice(1).join(":");
-  $("scope-title").textContent = ownerScope === "all" ? "All orgs" : ownerScope.startsWith("hide:") ?
+  setHTML("scope", scopeChoice("all", "All organizations") + store.snapshot.owners.map(owner => scopeChoice(`only:${owner}`, organization(owner))).join(""));
+  setHTML("scope-hidden-owners", store.snapshot.owners.map(owner => scopeChoice(`hide:${owner}`, organization(owner))).join(""));
+  scopeControl.hidden = !store.snapshot.owners.length;
+  const owner = store.ownerScope.split(":").slice(1).join(":");
+  $("scope-title").textContent = store.ownerScope === "all" ? "All orgs" : store.ownerScope.startsWith("hide:") ?
     `Not ${personal(owner) ? "personal" : owner}` : personal(owner) ? "Personal" : owner;
-  if (!desktop) setHTML("scope-icon", icon("scope", "", ownerScope === "all" ? undefined : "line.3.horizontal.decrease.circle.fill"));
-  scopeControl.classList.toggle("scoped", ownerScope !== "all");
+  if (!desktop) setHTML("scope-icon", icon("scope", "", store.ownerScope === "all" ? undefined : "line.3.horizontal.decrease.circle.fill"));
+  scopeControl.classList.toggle("scoped", store.ownerScope !== "all");
   renderBanners();
   const query = search.value.trim();
   if (searchClear) searchClear.hidden = !search.value;
@@ -409,41 +393,22 @@ function render(openTicket = false) {
   $("filter-notice").hidden = !query;
   setHTML("filter-notice", query ? `<span>Filtered by “${escape(query)}”</span><span>${visibleRows().length} of ${total}</span>
     <button data-action="clearSearch">Clear</button>` : "");
-  $("toggle-focus").disabled = !current.selected && !focusMode;
-  setHTML("toggle-focus", icon(focusMode ? "contract" : "expand"));
-  $("toggle-focus").setAttribute("aria-label", focusMode ? "Show pull request list" : "Focus on pull request");
+  $("toggle-focus").disabled = !store.snapshot.selected && !store.focusMode;
+  setHTML("toggle-focus", icon(store.focusMode ? "contract" : "expand"));
+  $("toggle-focus").setAttribute("aria-label", store.focusMode ? "Show pull request list" : "Focus on pull request");
   $("toggle-focus").title = $("toggle-focus").getAttribute("aria-label");
   setHTML("diff-layout", ["unified", "split"].map((layout) => `<button class="tool-button" data-layout="${layout}"
-    aria-pressed="${(current.diffLayout ?? "unified") === layout}" aria-label="${layout === "unified" ? "Unified diff" : "Split diff"}"
+    aria-pressed="${(store.snapshot.diffLayout ?? "unified") === layout}" aria-label="${layout === "unified" ? "Unified diff" : "Split diff"}"
     title="${layout === "unified" ? "Unified diff" : "Split diff"}">${icon(layout)}</button>`).join(""));
   renderRows();
   renderStatus();
   renderSurface(openTicket);
   renderToast();
-  if (mac && !current.storageError) updateTray();
+  if (mac && !store.snapshot.storageError) updateTray();
 }
 
-function hostname(value) {
-  try { return new URL(value).hostname || value; }
-  catch { return value; }
-}
 
-function avatar(url, name, login = name) {
-  let photo;
-  try { if (new URL(url).protocol === "https:") photo = url; } catch { /* No avatar URL. */ }
-  const initials = name.trim().split(desktop ? /[\s_-]+/ : /\s+/).slice(0, 2).map((part) => [...part][0]).join("").toUpperCase();
-  return `<span class="inbox-avatar" title="${escape(login)}"><span aria-hidden="true">${escape(initials)}</span>
-    ${photo ? `<img src="${escape(photo)}" alt="" decoding="sync">` : ""}</span>`;
-}
 
-function tierTone(row) {
-  if (row.draft && row.tier === 9) return "neutral";
-  if (row.inTransit?.kind === "checks") return "orange";
-  if (row.tier === 0) return "good";
-  if ([1, 2, 4, 5].includes(row.tier)) return "danger";
-  if ([3, 6, 8].includes(row.tier) && row.bucket === "needsMyReview") return "blue";
-  return "neutral";
-}
 
 // Last scroll offset of a drawn list. A re-render, or a placeholder flash while
 // a sync runs, would otherwise leave the list back at the top.
@@ -453,7 +418,7 @@ rows.addEventListener("scroll", () => {
 }, { passive: true });
 
 function renderRows() {
-  if (!desktop) rows.dataset.inboxTab = bucket;
+  if (!desktop) rows.dataset.inboxTab = store.bucket;
   const sections = visibleSections();
   const limit = inboxLimitNotice();
   const notices = desktop ? "" : inboxNoticeMarkup(limit);
@@ -483,30 +448,30 @@ function renderRows() {
     watching: ["Nothing on the watch list.", "Add repositories to the watch list in Settings to follow them here."],
     following: ["Nothing new in the repositories you follow.", "Add a repository or owner/* under Following in Settings."],
   };
-  const [title, description] = limit ? ["No results loaded.", ""] : emptyTitles[bucket] ?? emptyTitles.needsMyReview;
+  const [title, description] = limit ? ["No results loaded.", ""] : emptyTitles[store.bucket] ?? emptyTitles.needsMyReview;
   const searchHelp = '<button type="button" class="secondary search-help-link" data-action="searchSyntax" aria-haspopup="dialog">Search syntax</button>';
   let empty;
   let searchEmpty = false;
-  if (current.storageError) {
-    empty = `${icon("warning")}<h2>Inbox unavailable</h2><p>${escape(current.storageError)}</p>`;
-  } else if (!current.accounts) {
+  if (store.snapshot.storageError) {
+    empty = `${icon("warning")}<h2>Inbox unavailable</h2><p>${escape(store.snapshot.storageError)}</p>`;
+  } else if (!store.snapshot.accounts) {
     empty = `${icon("personPlus", "", "person.crop.circle.badge.plus")}<h2>No account yet</h2><p>MergeRight needs a GitHub account before it can show you anything.</p><button class="primary" data-action="onboarding">Add Account…</button>`;
-  } else if (!current.enabledAccounts) {
+  } else if (!store.snapshot.enabledAccounts) {
     empty = '<h2>No enabled accounts</h2><p>Enable an account in Settings to load your inbox.</p><button class="primary" data-action="settings">Open Settings</button>';
-  } else if (current.syncing && !current.syncedAt) {
+  } else if (store.snapshot.syncing && !store.snapshot.syncedAt) {
     empty = '<h2>Loading</h2>';
   } else if (!desktop && search.value) {
     searchEmpty = true;
     empty = `${icon("search")}<h2>No Results for “${escape(search.value)}”</h2><p>Check the spelling or try a new search.</p>${searchHelp}`;
-  } else if (!desktop && ownerScope !== "all") {
+  } else if (!desktop && store.ownerScope !== "all") {
     empty = `${icon("scope")}<h2>Nothing in this organization scope</h2><p>Choose All organizations to see everything.</p>`;
-  } else if (search.value || ownerScope !== "all") {
+  } else if (search.value || store.ownerScope !== "all") {
     // The bucket's own empty state, with the subtitle naming the filter.
     const reason = search.value.trim() ? `No pull request in this bucket matches “${escape(search.value)}”.`
       : "Nothing here in the selected organization scope.";
-    empty = `${icon(icons[bucket])}<h2>${title}</h2><p>${reason}</p>${search.value.trim() ? searchHelp : ""}`;
+    empty = `${icon(icons[store.bucket])}<h2>${title}</h2><p>${reason}</p>${search.value.trim() ? searchHelp : ""}`;
   } else {
-    empty = `${icon(icons[bucket])}<h2>${title}</h2>${description ? `<p>${description}</p>` : ""}`;
+    empty = `${icon(icons[store.bucket])}<h2>${title}</h2>${description ? `<p>${description}</p>` : ""}`;
   }
   setHTML("rows", `${banner}<div class="placeholder${searchEmpty ? " inbox-search-empty" : ""}">${empty}</div>`);
   rowActions.close();
@@ -559,7 +524,7 @@ function renderRow(row) {
   const age = row.bucket !== "mine" && (row.bucket !== "needsMyReview" || row.tier === 9) && activity
     ? `<time datetime="${new Date(activity * 1000).toISOString()}">${escape(relativeTime(activity))}</time>` : "";
   const stack = stackBadge(row.stackPosition, row.stack);
-  const person = row.mine && current.accounts === 1 ? "" : avatar(row.authorAvatarUrl, row.authorDisplayName || row.author, row.author);
+  const person = row.mine && store.snapshot.accounts === 1 ? "" : avatar(row.authorAvatarUrl, row.authorDisplayName || row.author, row.author);
   const corner = rowCorner(row);
   let lines;
   if (desktop) {
@@ -578,42 +543,42 @@ function renderRow(row) {
         ${person && subtitle ? "·" : ""}${subtitle ? `<span class="row-subtitle">${escape(subtitle)}</span>` : ""}<span class="grow"></span>${corner}</span>` : ""}`;
   }
   return rowActions.wrap(row, `<button class="row tone-${tierTone(row)} ${row.draft ? "draft" : ""}" data-pr="${escape(row.id)}"
-    title="${escape(row.reason)}" aria-current="${desktop && row.id === current.selected}"><span class="row-body">${lines}</span>
+    title="${escape(row.reason)}" aria-current="${desktop && row.id === store.snapshot.selected}"><span class="row-body">${lines}</span>
     ${desktop ? "" : icon("chevron", "row-chevron")}</button>`);
 }
 
 function inboxLimitNotice() {
-  const review = bucket === "needsMyReview";
-  const omitted = review ? current.reviewOmitted : bucket === "mine" ? current.authoredOmitted : 0;
+  const review = store.bucket === "needsMyReview";
+  const omitted = review ? store.snapshot.reviewOmitted : store.bucket === "mine" ? store.snapshot.authoredOmitted : 0;
   const count = omitted
     ? `About ${omitted} more search result${omitted === 1 ? "" : "s"} on GitHub.`
     : "";
-  const team = review && current.teamSearchLimited ? "Some team review requests may be missing." : "";
+  const team = review && store.snapshot.teamSearchLimited ? "Some team review requests may be missing." : "";
   return count || team ? ["Inbox results limited.", count, team].filter(Boolean).join(" ") : "";
 }
 
 function inboxNoticeMarkup(notice = inboxLimitNotice()) {
   const limit = notice ? `<p class="banner banner-info">${icon("scope")} ${escape(notice)}</p>` : "";
-  const pending = [...new Set(current.banner)].map(notice =>
+  const pending = [...new Set(store.snapshot.banner)].map(notice =>
     `<p class="banner">${icon("warning")} ${escape(notice)}</p>`);
   let offline = "";
-  if (current.offline) {
-    const time = Number.isFinite(current.syncedAt)
-      ? new Date(current.syncedAt * 1000).toLocaleTimeString(undefined, {hour:"numeric", minute:"2-digit"})
+  if (store.snapshot.offline) {
+    const time = Number.isFinite(store.snapshot.syncedAt)
+      ? new Date(store.snapshot.syncedAt * 1000).toLocaleTimeString(undefined, {hour:"numeric", minute:"2-digit"})
       : "";
     const notice = time
       ? `Offline — showing data from ${time}. Sync is paused.`
       : "Offline — sync is paused and no data has been fetched yet.";
     offline = `<p class="banner">${icon("warning")} <span>${escape(notice)}</span>
-      ${desktop ? `<button class="secondary" data-action="refresh"${current.syncing ? " disabled" : ""}>Try Again</button>` : ""}</p>`;
+      ${desktop ? `<button class="secondary" data-action="refresh"${store.snapshot.syncing ? " disabled" : ""}>Try Again</button>` : ""}</p>`;
   }
   return [offline, limit, ...pending].join("");
 }
 
 function visibleSyncError() {
-  const error = reportedError || (!current?.storageError && current?.syncError);
+  const error = reportedError || (!store.snapshot?.storageError && store.snapshot?.syncError);
   const dismissed = dismissedSyncError?.message === error
-    && (current?.syncing || dismissedSyncError?.epoch === current?.syncEpoch);
+    && (store.snapshot?.syncing || dismissedSyncError?.epoch === store.snapshot?.syncEpoch);
   return dismissed ? undefined : error;
 }
 
@@ -622,27 +587,27 @@ function renderBanners() {
   const error = visibleSyncError();
   const failure = error ? `<div class="banner banner-error">
     ${icon("warning")}<span>${escape(error)}</span>
-    <button type="button" data-action="refresh"${current.syncing ? " disabled" : ""}>Retry</button>
+    <button type="button" data-action="refresh"${store.snapshot.syncing ? " disabled" : ""}>Retry</button>
     <button type="button" aria-label="Dismiss" data-action="dismissSyncError">${icon("close")}</button>
   </div>` : "";
   setHTML("banners", failure + inboxNoticeMarkup());
 }
 
 function isSyncing() {
-  return Boolean(current?.syncing) || manualRefreshes > 0;
+  return Boolean(store.snapshot?.syncing) || manualRefreshes > 0;
 }
 
 function renderRefreshButton() {
   if (!refreshButton) return;
   const syncing = isSyncing();
-  refreshButton.disabled = syncing || Boolean(current?.storageError);
+  refreshButton.disabled = syncing || Boolean(store.snapshot?.storageError);
   refreshButton.classList.toggle("spinning", syncing);
   if (syncing) refreshButton.setAttribute("aria-busy", "true");
   else refreshButton.removeAttribute("aria-busy");
   if (phoneRefreshContent) {
     const failed = !syncing && Boolean(visibleSyncError());
     const markup = syncing ? '<span class="sync-spinner" aria-hidden="true"></span>'
-      : current?.syncedAt ? escape(relativeTime(current.syncedAt)) : "Never";
+      : store.snapshot?.syncedAt ? escape(relativeTime(store.snapshot.syncedAt)) : "Never";
     if (phoneRefreshContent.innerHTML !== markup) phoneRefreshContent.innerHTML = markup;
     refreshButton.hidden = failed;
     $("status").hidden = !failed;
@@ -653,12 +618,12 @@ function renderRefreshButton() {
 function renderStatus() {
   const syncing = isSyncing();
   const error = visibleSyncError();
-  const time = current.syncedAt ? escape(relativeTime(current.syncedAt)) : "Never";
+  const time = store.snapshot.syncedAt ? escape(relativeTime(store.snapshot.syncedAt)) : "Never";
   const markup = desktop ? `${syncing ? "" : icon("history")}<span>${syncing ? "Updating…" : time}</span>`
     : !syncing && error ? `<button type="button" class="sync-error" aria-label="Sync failed" data-action="showSyncError">${icon("warning")}</button>`
       : "";
   setHTML("status", markup);
-  $("status").title = error || (current.syncedAt ? new Date(current.syncedAt * 1000).toLocaleString() : "No sync has completed yet");
+  $("status").title = error || (store.snapshot.syncedAt ? new Date(store.snapshot.syncedAt * 1000).toLocaleString() : "No sync has completed yet");
   renderRefreshButton();
 }
 
@@ -673,7 +638,7 @@ function announcePhoneMove(text, previous) {
 }
 
 function renderToast() {
-  let toast = current.toast;
+  let toast = store.snapshot.toast;
   if (phoneMoveToast) {
     if (toast && toast.id !== phoneMoveToast.previous) phoneMoveToast = undefined;
     else toast = phoneMoveToast.expired ? undefined : phoneMoveToast;
@@ -689,19 +654,19 @@ function renderToast() {
 }
 
 function renderSurface(openTicket) {
-  const id = current?.selected;
-  const row = current?.selectedRow ?? findRow(id);
-  detailView.setDiffPreferences(current?.diffPreferences);
-  detailView.setViewerLogins((current.accountRows ?? []).map(account => account.login).filter(Boolean));
+  const id = store.snapshot?.selected;
+  const row = store.snapshot?.selectedRow ?? findRow(id);
+  detailView.setDiffPreferences(store.snapshot?.diffPreferences);
+  detailView.setViewerLogins((store.snapshot.accountRows ?? []).map(account => account.login).filter(Boolean));
   const route = pendingPhoneRoute?.id === id ? pendingPhoneRoute : undefined;
   if (route) pendingPhoneRoute = undefined;
   const opened = detailView.open(id, row, openTicket ? { ticket: true } : route);
-  detailView.applyChecks(current?.selectedChecks, row);
+  detailView.applyChecks(store.snapshot?.selectedChecks, row);
   opened.then(() => {
-    if (current?.selected) return;
+    if (store.snapshot?.selected) return;
     const empty = detail.querySelector(".empty-detail");
     if (!empty) return;
-    const noAccount = !current?.accounts;
+    const noAccount = !store.snapshot?.accounts;
     const title = noAccount ? "No account yet" : "No pull request selected";
     if (empty.querySelector(".empty-icon") && empty.querySelector("h2")?.textContent === title) return;
     const hint = noAccount ? "Add a GitHub account to start pulling in pull requests." :
@@ -716,7 +681,7 @@ function readLocalMarks() {
 }
 
 async function selectAdjacentPR(id, step) {
-  if (selectInFlight || current?.selected !== id) return;
+  if (selectInFlight || store.snapshot?.selected !== id) return;
   const visible = visibleRows();
   const index = visible.findIndex(row => row.id === id);
   const neighbor = index < 0 ? undefined : visible[index + step];
@@ -724,7 +689,7 @@ async function selectAdjacentPR(id, step) {
 }
 
 async function advanceAfterApproval(id) {
-  if (current?.selected !== id) return;
+  if (store.snapshot?.selected !== id) return;
   approvedSelection = id;
   const ids = visibleRows().map(row => row.id);
   const index = ids.indexOf(id);
@@ -734,7 +699,7 @@ async function advanceAfterApproval(id) {
 
 async function returnToApproval(id) {
   if (approvedSelection === id) approvedSelection = undefined;
-  if (current?.selected !== id) await selectPR(id, true);
+  if (store.snapshot?.selected !== id) await selectPR(id, true);
 }
 
 async function runRowAction(action, row) {
@@ -750,7 +715,7 @@ async function runRowAction(action, row) {
       return;
     case "approve": {
       const result = await engine("write", { id: row.id, kind: "review", event: "APPROVE", head: row.updatedSha });
-      if (result?.approval && current?.selected === row.id) {
+      if (result?.approval && store.snapshot?.selected === row.id) {
         await advanceAfterApproval(row.id);
         void engine("awaitApproval", { approval: result.approval }).then(outcome => {
           if (outcome === "cancelled") return returnToApproval(row.id);
@@ -768,8 +733,8 @@ async function runRowAction(action, row) {
 }
 
 function updateTray() {
-  const hasSelection = Boolean(current.selected);
-  const tray = current.tray;
+  const hasSelection = Boolean(store.snapshot.selected);
+  const tray = store.snapshot.tray;
   const stamp = JSON.stringify({ tray, hasSelection });
   if (stamp === lastTray) return;
   lastTray = stamp;
@@ -784,7 +749,7 @@ async function selectPR(id, reveal = false, route) {
   selectInFlight = true;
   pendingPhoneRoute = route;
   try {
-    const accepted = await engine("select", { id, bucket, openSerial: current?.openSerial });
+    const accepted = await engine("select", { id, bucket: store.bucket, openSerial: store.snapshot?.openSerial });
     if (!accepted && pendingPhoneRoute === route) pendingPhoneRoute = undefined;
     await refreshView();
     if (reveal && id) rows.querySelector(`[data-pr="${CSS.escape(id)}"]`)?.scrollIntoView({ block: "nearest" });
@@ -797,32 +762,32 @@ async function selectPR(id, reveal = false, route) {
 }
 
 async function changeLayout(layout) {
-  if (!["unified", "split"].includes(layout) || current?.diffLayout === layout) return;
+  if (!["unified", "split"].includes(layout) || store.snapshot?.diffLayout === layout) return;
   await engine("saveSettings", { preferences: { diffLayout: layout } });
   await refreshView();
 }
 
 async function selectBucket(id) {
-  if (!current || !desktop && selectInFlight) return;
-  if (bucket === id && (desktop || !current.selected)) {
-    if (focusMode) await dispatch("focusMode");
+  if (!store.snapshot || !desktop && selectInFlight) return;
+  if (store.bucket === id && (desktop || !store.snapshot.selected)) {
+    if (store.focusMode) await dispatch("focusMode");
     return;
   }
   let resumed;
-  if (!desktop && bucket !== id) {
+  if (!desktop && store.bucket !== id) {
     resumed = phoneRoutes.get(id);
     phoneRoutes.delete(id);
   }
   changeInboxBucket(id);
   window.document.body.classList.remove("focus-mode");
-  focusMode = false;
+  store.focusMode = false;
   await selectPR(resumed?.id, false, resumed);
 }
 
 function changeInboxBucket(id) {
-  const previous = bucket;
+  const previous = store.bucket;
   if (previous === id) return;
-  bucket = id;
+  store.bucket = id;
   if (!desktop) {
     const route = detailView.phoneRoute();
     if (route) phoneRoutes.set(previous, {
@@ -831,7 +796,7 @@ function changeInboxBucket(id) {
     else phoneRoutes.delete(previous);
   }
   rowActions.close();
-  focusMode = false;
+  store.focusMode = false;
   document.body.classList.remove("focus-mode");
   inboxScroll.set(previous, rows.scrollTop);
   restoreScroll = id;
@@ -871,15 +836,15 @@ async function dispatch(action) {
     case "stack":
       return detailView.shortcut(action);
     case "openBrowser":
-      if (current?.selected) return engine("openBrowser", { id: current.selected });
+      if (store.snapshot?.selected) return engine("openBrowser", { id: store.snapshot.selected });
       return;
     case "diffLayout":
       if (!desktop) return;
-      return changeLayout(current?.diffLayout === "split" ? "unified" : "split");
+      return changeLayout(store.snapshot?.diffLayout === "split" ? "unified" : "split");
     case "whatsNew": return settingsView.open(false, "whatsNew");
     case "search":
       if (detailView.search?.()) return;
-      if (focusMode) await dispatch("focusMode");
+      if (store.focusMode) await dispatch("focusMode");
       search.focus();
       search.select();
       return;
@@ -893,9 +858,9 @@ async function dispatch(action) {
     case "findNext": return detailView.stepDiffFind(1);
     case "findPrevious": return detailView.stepDiffFind(-1);
     case "focusMode":
-      if (!current?.selected && !focusMode) return;
-      focusMode = !focusMode;
-      document.body.classList.toggle("focus-mode", focusMode);
+      if (!store.snapshot?.selected && !store.focusMode) return;
+      store.focusMode = !store.focusMode;
+      document.body.classList.toggle("focus-mode", store.focusMode);
       document.body.classList.remove("shelf-open");
       render();
       await detailView.shortcut("focusMode");
@@ -903,13 +868,13 @@ async function dispatch(action) {
     case "next":
     case "previous": {
       const visible = visibleRows();
-      const index = visible.findIndex((row) => row.id === current?.selected);
+      const index = visible.findIndex((row) => row.id === store.snapshot?.selected);
       const next = index < 0 ? 0 : Math.max(0, Math.min(visible.length - 1, index + (action === "next" ? 1 : -1)));
       if (visible[next]) await selectPR(visible[next].id, true);
       return;
     }
     case "clearFilters":
-      ownerScope = "all";
+      store.ownerScope = "all";
       // The scope and text share one snapshot so the lists update together.
     case "clearSearch":
       clearTimeout(searchTimer);
@@ -919,7 +884,7 @@ async function dispatch(action) {
       await refreshView();
       return;
     case "savedFilters":
-      if (current) savedFilters.open();
+      if (store.snapshot) savedFilters.open();
       return;
     case "showSyncError": {
       const error = visibleSyncError();
@@ -929,7 +894,7 @@ async function dispatch(action) {
       return;
     }
     case "dismissSyncError":
-      dismissedSyncError = { message: current.syncError, epoch: current.syncEpoch };
+      dismissedSyncError = { message: store.snapshot.syncError, epoch: store.snapshot.syncEpoch };
       reportedError = undefined;
       renderBanners();
       renderStatus();
@@ -937,23 +902,23 @@ async function dispatch(action) {
     case "refresh": {
       reportedError = dismissedSyncError = undefined;
       manualRefreshes++;
-      if (current) renderStatus();
+      if (store.snapshot) renderStatus();
       else renderRefreshButton();
       try {
         await engine("refresh");
         await refreshView();
       } catch (error) {
         await refreshView();
-        if (!current?.offline && current?.syncError !== String(error)) throw error;
+        if (!store.snapshot?.offline && store.snapshot?.syncError !== String(error)) throw error;
       } finally {
         manualRefreshes--;
-        if (current) renderStatus();
+        if (store.snapshot) renderStatus();
         else renderRefreshButton();
       }
       return;
     }
     case "toastAction":
-      await engine(action, { toast: current?.toast?.id });
+      await engine(action, { toast: store.snapshot?.toast?.id });
       await refreshView();
       return;
     default:
@@ -990,7 +955,7 @@ document.addEventListener("click", (event) => {
   if (!button) return;
   const { bucket: target, filter, action, pr, layout, scope } = button.dataset;
   if (scope) {
-    ownerScope = scope;
+    store.ownerScope = scope;
     closeScopeMenu(true);
     rows.scrollTop = 0;
     refreshView();
@@ -1068,8 +1033,8 @@ if (!mac) {
 if (desktop) {
   function scheduleShelf(open) {
     clearTimeout(shelfTimer);
-    if (!current?.compactSidebar || current.sidebarShelf === false || focusMode) return;
-    shelfTimer = setTimeout(() => document.body.classList.toggle("shelf-open", open), current.shelfDelayMs ?? 150);
+    if (!store.snapshot?.compactSidebar || store.snapshot.sidebarShelf === false || store.focusMode) return;
+    shelfTimer = setTimeout(() => document.body.classList.toggle("shelf-open", open), store.snapshot.shelfDelayMs ?? 150);
   }
   sidebar.addEventListener("pointerenter", (event) => { if (event.pointerType === "mouse") scheduleShelf(true); });
   sidebar.addEventListener("pointerleave", () => scheduleShelf(false));
@@ -1078,7 +1043,7 @@ if (desktop) {
     if (event.altKey || event.metaKey || event.ctrlKey || !["ArrowUp", "ArrowDown", "Home", "End"].includes(event.key)) return;
     const visible = visibleRows();
     if (!visible.length) return;
-    const selected = visible.findIndex((row) => row.id === current?.selected);
+    const selected = visible.findIndex((row) => row.id === store.snapshot?.selected);
     const index = event.key === "Home" ? 0 : event.key === "End" ? visible.length - 1 : selected < 0 ? 0 :
       Math.max(0, Math.min(visible.length - 1, selected + (event.key === "ArrowDown" ? 1 : -1)));
     event.preventDefault();
@@ -1103,7 +1068,7 @@ if (desktop) {
   rows.addEventListener("touchend", (event) => {
     const end = event.changedTouches[0];
     if (pullStart && end && end.clientY - pullStart.clientY > 75 && Math.abs(end.clientX - pullStart.clientX) < 60 &&
-        !isSyncing() && !current?.storageError) {
+        !isSyncing() && !store.snapshot?.storageError) {
       dispatch("refresh").catch(report);
     }
     pullStart = undefined;
