@@ -2,6 +2,8 @@
 
 ## Build and test
 
+[docs/ui.md](docs/ui.md) describes how the interface is built and its design system.
+
 ```sh
 cargo test --manifest-path src-tauri/Cargo.toml   # Rust engine
 node --test 'tests/*.test.mjs'                    # shared UI logic

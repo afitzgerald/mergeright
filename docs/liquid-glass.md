@@ -1,5 +1,7 @@
 # Float the controls, anchor the work
 
+*The design rationale behind the glass-controls design system, written before the Vue rebuild. Code links point at the commits it reviewed. [ui.md](ui.md) describes the interface as built.*
+
 **Give MergeRight and Moomux one rule: use glass to tell people where they can go and what they can do; keep what they are reading or editing on its own background.** On Mac, start with related actions in the window toolbar. On iPhone, start with MergeRight’s inbox tabs and Moomux’s computer chooser, preserving their different jobs. Both apps render most controls as HTML in Tauri, so improving their shared web paths reaches more people than building a native toolbar first. Moomux already offers a useful native comparison: its opt-in Ghostty keyboard accessory uses UIKit Liquid Glass, while the default terminal uses a web key bar. Unify the roles, states and interaction tests across the products; let each renderer draw them appropriately ([Apple’s materials guidance](https://developer.apple.com/design/human-interface-guidelines/materials), [MergeRight app shell][mr-shell], [Moomux renderers][mx-arch], [native accessory material][mx-glass]).
 
 ## Eight visual examples explain where glass earns its place
