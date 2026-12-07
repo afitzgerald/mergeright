@@ -120,6 +120,17 @@ test("the Vue files list renders the tree, scope menu, filter, commit picker and
 
 });
 
+test("the files summary stays above the filter at a large reading zoom in a narrow pane", async ({ page }) => {
+  await open(page);
+  const list = page.locator("#mac-files-pane");
+  await list.evaluate(pane => { pane.style.width = "150px"; pane.closest(".detail").style.zoom = "1.4"; });
+  const summary = await list.locator(".file-tools").boundingBox();
+  const filter = await list.locator(".file-filter").boundingBox();
+  expect(summary.y + summary.height).toBeLessThanOrEqual(filter.y + 0.5);
+  const text = await list.locator(".file-tools small").boundingBox();
+  expect(text.y + text.height).toBeLessThanOrEqual(filter.y + 0.5);
+});
+
 test("the Vue phone list shows the bookmarked files, the commit picker and the stepper", async ({ page }) => {
   await open(page, "mobile");
   await page.locator(".phone-files-link").click();

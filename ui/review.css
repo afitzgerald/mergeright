@@ -1211,7 +1211,9 @@ body:not(.mobile) .detail .file-list { border-inline-end: 1px solid var(--review
 .desktop .detail .file-scope > summary { padding-inline-end: 5px; }
 body.desktop .detail .file-list { padding: 0 0 8px; }
 .desktop .detail .mac-file-list { gap: 0; }
-.desktop .detail .file-tools { height: 16px; min-height: 0; margin: 8px 10px 6px; font-size: 12px; }
+/* One line that grows with reading zoom; a long summary truncates instead of running into the filter. */
+.desktop .detail .file-tools { flex-wrap: nowrap; min-height: 16px; margin: 8px 10px 6px; font-size: 12px; }
+.desktop .detail .file-tools > small { min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 /* File list header: caption text in a 6pt-padded field on secondary 12%. */
 .desktop .detail .file-filter {
   min-height: 0; gap: 6px; margin: 0 10px 8px; padding: 4px 6px; border: 0; border-radius: 6px;
