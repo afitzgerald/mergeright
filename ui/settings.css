@@ -92,7 +92,7 @@
   height: min(480px, calc(100dvh - 32px));
   background: var(--settings-toolbar);
 }
-#settings-dialog.settings-mac:not(.settings-standalone)::backdrop { background: #0004; }
+#settings-dialog.settings-mac:not(.settings-standalone)::backdrop { background: var(--sheet-scrim); }
 #settings-dialog .settings-header {
   position: relative;
   z-index: 1;
@@ -186,7 +186,7 @@
 .settings-switch:checked::before {
   transform: translateX(calc(var(--settings-switch-width) - var(--settings-switch-thumb-width) - 2 * var(--settings-switch-inset)));
 }
-.settings-switch:disabled { cursor: default; opacity: .6; }
+.settings-switch:disabled { cursor: default; opacity: var(--chrome-disabled-opacity); }
 @media (prefers-reduced-motion: reduce) {
   .settings-switch::before { transition: none; }
 }
@@ -312,7 +312,7 @@
   background: var(--surface); color: var(--text);
 }
 .release-notes-sheet[open] { display: flex; flex-direction: column; gap: 14px; }
-.release-notes-sheet::backdrop { background: #0006; }
+.release-notes-sheet::backdrop { background: var(--sheet-scrim); }
 .release-notes-sheet h2 { margin: 0; }
 .release-notes-sheet .settings-document { min-height: 0; height: auto; padding: 0; }
 .release-notes-sheet form { display: flex; justify-content: flex-end; }
@@ -359,7 +359,7 @@
 .settings-mac .settings-account-form h2 { margin: 0; font-size: 20px; }
 .settings-signin-choices, .settings-signin-token { display: grid; gap: 10px; }
 .settings-signin-choices > .settings-button { width: 100%; min-height: 42px; }
-#settings-dialog .settings-signin-choices > .settings-button:focus-visible { outline: 2px solid var(--settings-active); outline-offset: 2px; }
+#settings-dialog .settings-signin-choices > .settings-button:focus-visible { outline: var(--chrome-focus-width) solid var(--settings-active); outline-offset: var(--chrome-focus-offset); }
 .settings-signin-choices > .settings-button:disabled { background: var(--settings-select); color: var(--settings-secondary); }
 .settings-signin-choices .settings-small { margin: 0; overflow-wrap: anywhere; }
 .settings-ios .settings-signin-intro :is(.settings-signin-choices, .settings-signin-token) { margin-block-start: 16px; }
@@ -375,7 +375,7 @@
   width: min(520px, calc(100vw - 32px)); padding: 0; color: var(--settings-text);
   border: 0; border-radius: 16px; background: var(--settings-card);
 }
-.settings-account-sheet::backdrop { background: #0003; }
+.settings-account-sheet::backdrop { background: var(--sheet-scrim); }
 .settings-mac:has(.settings-account-sheet[open]) .settings-sidebar button[aria-current="page"] {
   background: var(--settings-select); color: var(--settings-text);
 }
@@ -600,13 +600,13 @@
 .settings-mac .settings-group-bare .settings-row { min-height: 45px; }
 
 /* Sheet over Settings/onboarding: content behind is dimmed and inactive-looking; 13pt form type. */
-.settings-account-sheet::backdrop, .settings-mac.settings-onboarding::backdrop { background: #0004; }
+.settings-account-sheet::backdrop, .settings-mac.settings-onboarding::backdrop { background: var(--sheet-scrim); }
 .settings-mac .settings-account-form { font-size: 13px; }
 .settings-mac .settings-account-form .settings-field { font-size: 13px; border-radius: 6px; }
 .settings-mac .settings-account-form .settings-field:focus { outline: none; box-shadow: none; }
 .settings-mac .settings-account-form .settings-button:not(.settings-primary) { border: 0; background: color-mix(in srgb, var(--settings-text) 16%, transparent); }
 .settings-mac:has(.settings-account-sheet[open]) :is(.settings-sidebar, .settings-content, .settings-header) { filter: grayscale(1) brightness(.5); }
-.settings-account-sheet::backdrop { background: #0002; }
+.settings-account-sheet::backdrop { background: var(--sheet-scrim); }
 .settings-mac .settings-account-sheet { background: color-mix(in srgb, var(--settings-card) 100%, white 2%); }
 #settings-dialog.settings-mac.settings-onboarding { background: var(--settings-card); }
 .settings-mac .settings-welcome h2 { font-size: 26px; }
