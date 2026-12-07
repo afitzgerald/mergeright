@@ -13,7 +13,7 @@ App.vue
      ├─ .review-content
      │    └─ Reading (zoomable column: conversation and ticket only)
      │         ├─ phone overview: DetailHeader, DetailBanners, DetailPhoneOverview
-     │         ├─ DetailTicket        (KeepAlive; lazy TicketView)
+     │         ├─ DetailTicket        (KeepAlive; lazy TicketView; its editing state lives in state.ticketStates per pull request)
      │         ├─ DetailFiles + DetailFileList + DetailDiff   (files)
      │         ├─ DetailChecks · DetailReviewers · DetailStack · DetailConversation
      │         └─ DetailLoadStatus    (loading and errors)
@@ -70,4 +70,4 @@ Kept as they were: the `contextRenderPending` guard (a repaint waits while a dif
 | Detail modules | `detail.js` only | + `detail-commands` 777, `detail-events` 252, `detail-gestures` 152, `detail-menu` 129, `detail-thread-markup` 78, `detail-model-layout` 47 |
 | Vue | none | 36 detail SFCs (`Detail*`, `Check*`, `Conversation*`, `ReviewButton`, ...), `DetailPane` is 107 lines |
 | Removed | | `detail-islands.js`, `render()`, `paintDetail`, `syncIslands`, `data-island` placeholders, the imperative ticket mount |
-| Tests | 222 Node, 52 browser at the start of this step | 222 Node, 54 browser (27 contracts, Chromium and WebKit) |
+| Tests | 222 Node, 52 browser at the start of this step | 222 Node, 56 browser (28 contracts, Chromium and WebKit) |

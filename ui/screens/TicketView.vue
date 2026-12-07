@@ -18,6 +18,8 @@ const props = defineProps({
   reload: { type: Function, required: true },
   loadPilot: { type: Function, required: true },
   mac: Boolean, mobile: Boolean,
+  // Editing state kept per pull request (a Map the host owns), so drafts survive the view unmounting.
+  memory: { type: Map, default: undefined },
 });
 
 const panel = ref(null);
@@ -31,7 +33,18 @@ const newState = () => reactive({
 });
 // Each in-flight operation owns the state it began with. Reopening the same
 // issue can still refresh it without clearing the new view's draft or errors.
-const state = ref(newState());
+const remember = () => {
+  const next = newState();
+  const key = props.getPullRequest();
+  const memory = props.memory;
+  if (memory && key !== undefined) {
+    memory.delete(key);
+    memory.set(key, next);
+    if (memory.size > 16) memory.delete(memory.keys().next().value);
+  }
+  return next;
+};
+const state = ref(props.memory?.get(props.getPullRequest()) ?? remember());
 const fields = computed(() => issue.value ? ticketFields(issue.value, state.value.fields) : {});
 const completed = computed(() => ["completed", "canceled"].includes(issue.value?.state?.type));
 const completionTarget = computed(() => fields.value.states?.find(({ type }) => type === (completed.value ? "unstarted" : "completed")));
@@ -94,13 +107,13 @@ function commentUUID() {
 let picker, closePicker;
 watch(() => issue.value?.id, () => {
   clearTimeout(state.value.dateTimer);
-  state.value = newState();
+  state.value = remember();
 }, { flush: "sync" });
 watch([issue, () => props.model.visible], () => closePicker?.(true), { flush: "sync" });
 onBeforeUnmount(() => {
   closePicker?.();
-  clearTimeout(state.value.dateTimer);
-  state.value = newState();
+  // The state stays in the host's memory for this pull request; an unkept view just drops it.
+  if (!props.memory) state.value = newState();
 });
 
 async function retry() {

@@ -171,7 +171,7 @@ export function createDetail({ element, state: shared = createDetailState(), flu
 
 
   shared.ticket = {
-    mac, mobile, loadPilot,
+    mac, mobile, loadPilot, memory: shared.ticketStates,
     getIssue: () => model.currentTicket(shared),
     getPullRequest: () => shared.selected,
     write: (kind, payload) => engine("write", { ...payload, kind }),

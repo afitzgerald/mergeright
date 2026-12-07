@@ -109,6 +109,8 @@ export function createDetailState() {
     // The Linear ticket tab's services (detail.js owns the engine): { mac, mobile, loadPilot,
     // getIssue, getPullRequest, write, reload }.
     ticket: undefined,
+    // The ticket view's editing state per pull request id, so drafts survive tab and pull request switches.
+    ticketStates: new Map(),
     // Empty state copy shown while nothing is selected: { noAccount }.
     empty: { noAccount: false },
   };

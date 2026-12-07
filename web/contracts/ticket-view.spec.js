@@ -223,3 +223,23 @@ test("a late successful edit refreshes a reopened issue without replacing its ne
   await expect(draft).toHaveValue("New draft");
   await expect(draft).toBeFocused();
 });
+
+test("a ticket draft survives tab switches and a pull request round trip, without leaking across pull requests", async ({ page }) => {
+  const ticket = await open(page);
+  const draft = () => page.locator(".ticket-panel").getByRole("textbox", { name: "Leave a comment…" });
+  await draft().fill("A half-typed comment");
+  for (const tab of ["files", "checks", "conversation"]) {
+    await page.locator(`.desktop-tabs [data-detail="tab"][data-value="${tab}"]`).click();
+    await expect(page.locator(".ticket-panel")).toHaveCount(0);
+    await page.locator('.desktop-tabs [data-detail="tab"][data-value="ticket"]').click();
+    await expect(draft()).toHaveValue("A half-typed comment");
+  }
+  await page.evaluate(() => window.showPR("other"));
+  await expect(draft()).toHaveValue("");
+  await draft().fill("Another pull request's draft");
+  await page.evaluate(() => window.showPR("pr"));
+  await expect(draft()).toHaveValue("A half-typed comment");
+  await page.evaluate(() => window.showPR("other"));
+  await expect(draft()).toHaveValue("Another pull request's draft");
+  await expect(ticket).toBeVisible();
+});
