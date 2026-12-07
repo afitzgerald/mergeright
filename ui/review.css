@@ -240,10 +240,9 @@
 .pr-label-status { display: flex; align-items: center; gap: 7px; margin: 2px 0; color: var(--muted); }
 .pr-label-progress {
   width: 12px; height: 12px; flex: none; border: 2px solid color-mix(in srgb, currentColor, transparent 70%);
-  border-top-color: currentColor; border-radius: 50%; animation: pr-label-spin .75s linear infinite;
+  border-top-color: currentColor; border-radius: 50%; animation: pr-label-spin calc(var(--chrome-spin-duration) * .75) linear infinite;
 }
 @keyframes pr-label-spin { to { transform: rotate(1turn); } }
-@media (prefers-reduced-motion: reduce) { .pr-label-progress { animation: none; } }
 .pr-label-picker.label-sheet {
   inset: auto 8px 8px; margin: 0; width: auto; max-width: none; height: calc(50dvh + 14px);
   max-height: calc(100dvh - max(16px, env(safe-area-inset-top)) - 8px);
@@ -532,9 +531,8 @@ button.reviewer-chip:hover { color: var(--accent); }
 .detail .phone-check-status .ui-icon { width: 21px; height: 21px; }
 .phone-check-status.pending { color: light-dark(#ff8d28, #ff9230); }
 .phone-check-status.negative { color: light-dark(#ff383c, #ff4245); }
-.phone-check-status.pending .ui-icon { animation: check-clock-spin 1.5s linear infinite; }
+.phone-check-status.pending .ui-icon { animation: check-clock-spin calc(var(--chrome-spin-duration) * 1.5) linear infinite; }
 @keyframes check-clock-spin { to { transform: rotate(1turn); } }
-@media (prefers-reduced-motion: reduce) { .phone-check-status.pending .ui-icon { animation: none; } }
 .phone-check-text { flex: 1; min-width: 0; display: grid; gap: 2px; }
 .phone-check-text > span {
   display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical;
@@ -1729,7 +1727,7 @@ body:not(.mobile) .detail .diff-row:has(.diff-comment) .diff-number { cursor: po
 }
 .desktop .detail .outdated-strip > summary { display: flex; align-items: center; gap: 6px; min-height: 22px; list-style: none; }
 .desktop .detail .outdated-strip > summary::-webkit-details-marker { display: none; }
-.desktop .detail .outdated-strip > summary > .ui-icon { width: 10px; height: 10px; transition: transform .15s; }
+.desktop .detail .outdated-strip > summary > .ui-icon { width: 10px; height: 10px; transition: transform var(--chrome-duration-fast); }
 .desktop .detail .outdated-strip[open] > summary > .ui-icon { transform: rotate(90deg); }
 .desktop .detail .file-heading [data-detail="toggleMarkdownPreview"] { flex: none; margin-inline-start: auto; color: var(--muted); }
 .desktop .detail .file-heading [data-detail="toggleMarkdownPreview"] + .file-bookmark { margin-inline-start: 0; }
@@ -1835,7 +1833,7 @@ body:not(.mobile) .detail .diff-row:has(.diff-comment) .diff-number { cursor: po
 .mac-review-composer .composer-ref { color: var(--muted); font-size: 12px; flex: 1; }
 .mac-review-composer .composer-preview { display: flex; align-items: center; flex-direction: row; gap: 6px; font-size: 12px; }
 .mac-review-composer .composer-preview input { appearance: none; width: 26px; height: 15px; border-radius: 8px; background: color-mix(in srgb, var(--muted) 35%, transparent); position: relative; margin: 0; }
-.mac-review-composer .composer-preview input::after { content: ""; position: absolute; inset: 1px auto 1px 1px; width: 13px; border-radius: 50%; background: #fff; transition: transform .1s; }
+.mac-review-composer .composer-preview input::after { content: ""; position: absolute; inset: 1px auto 1px 1px; width: 13px; border-radius: 50%; background: #fff; transition: transform var(--chrome-duration-fast); }
 .mac-review-composer .composer-preview input:checked { background: var(--accent); }
 .mac-review-composer .composer-preview input:checked::after { transform: translateX(11px); }
 .mac-review-composer form { flex: 1; display: flex; flex-direction: column; min-height: 0; }
@@ -1914,7 +1912,7 @@ body:not(.mobile) .detail .diff-row:has(.diff-comment) .diff-number { cursor: po
 .desktop .detail .thread-card { padding: 8px min(8px, 5%); border-radius: 6px; background: color-mix(in srgb, var(--muted) 7%, transparent); }
 .desktop .detail .thread-card > summary { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; min-width: 0; list-style: none; cursor: default; font-size: 10px; overflow-wrap: anywhere; }
 .desktop .detail .thread-card > summary::-webkit-details-marker { display: none; }
-.desktop .detail .thread-card > summary > .ui-icon:first-child { width: 9px; height: 9px; color: var(--muted); transition: transform .12s; }
+.desktop .detail .thread-card > summary > .ui-icon:first-child { width: 9px; height: 9px; color: var(--muted); transition: transform var(--chrome-duration-fast); }
 .desktop .detail .thread-card[open] > summary > .ui-icon:first-child { transform: rotate(90deg); }
 .desktop .detail .thread-card-line { font-weight: 500; }
 .desktop .detail .thread-card-status { display: inline-flex; align-items: center; gap: 4px; color: var(--pink); font-weight: 600; }

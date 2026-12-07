@@ -180,16 +180,13 @@
   border-radius: inherit;
   background: #fff;
   box-shadow: 0 1px 2px #0003;
-  transition: transform .15s ease;
+  transition: transform var(--chrome-duration-fast) var(--chrome-ease);
 }
 .settings-switch:checked { background: var(--settings-switch-on); }
 .settings-switch:checked::before {
   transform: translateX(calc(var(--settings-switch-width) - var(--settings-switch-thumb-width) - 2 * var(--settings-switch-inset)));
 }
 .settings-switch:disabled { cursor: default; opacity: var(--chrome-disabled-opacity); }
-@media (prefers-reduced-motion: reduce) {
-  .settings-switch::before { transition: none; }
-}
 .settings-picker { display: inline-flex; align-items: center; position: relative; flex: 0 1 auto; }
 .settings-picker-glyph {
   display: grid;
@@ -534,7 +531,7 @@
 .settings-ios [data-settings-swipe]:last-child { border-radius: 0 0 var(--settings-radius) var(--settings-radius); }
 .settings-ios .settings-swipe-content {
   display: flex; align-items: center; width: 100%; min-height: inherit; padding-inline: var(--settings-card-inset);
-  transition: transform .16s ease-out;
+  transition: transform var(--chrome-duration) var(--chrome-ease);
 }
 .settings-ios .settings-swiped { background: var(--settings-bg); }
 .settings-ios .settings-swiped + .settings-row { border-top-color: transparent; }
