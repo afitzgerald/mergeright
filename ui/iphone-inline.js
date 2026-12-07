@@ -1,37 +1,7 @@
-import { icon } from "./icons.js";
-import { escape } from "./markup.js";
 import { bindSheetHandle } from "./sheet-handle.js";
 
+// The iPhone line comment sheet is DiffPhoneSheet.vue; this file drives it once it is on the page.
 const sheetState = new WeakMap();
-
-export function iphoneInlineComposer({
-  path, side, line, body = "", code, kind, threadsMarkup = "", queuedMarkup = "", error,
-}) {
-  const title = `${side === "LEFT" ? "Deleted line" : "Line"} ${line}`;
-  const key = escape(JSON.stringify([path, side, line]));
-  const tone = kind === "removed" || kind === "added" ? kind : "";
-  const disabled = body.trim() ? "" : " disabled";
-  return `<dialog class="iphone-inline-sheet" aria-label="${escape(title)}" data-inline-key="${key}" tabindex="-1" autofocus${threadsMarkup || queuedMarkup ? ' data-has-context' : ""}>
-    <button class="iphone-inline-handle" type="button" aria-label="Expand comment sheet" aria-expanded="false"><span></span></button>
-    <header class="iphone-inline-header">
-      <h3>${escape(title)}</h3>
-      <button type="button" data-detail="inlineForm">Done</button>
-    </header>
-    <div class="iphone-inline-scroll">
-      ${code == null ? "" : `<pre class="iphone-inline-code ${tone}"><code>${escape(code)}</code></pre>`}
-      ${threadsMarkup}
-      ${queuedMarkup ? `<section class="iphone-inline-queued"><h4>Queued for your review</h4>${queuedMarkup}</section>` : ""}
-      <form data-write="line">
-        <textarea name="body" aria-label="Comment on this line" placeholder="Comment on this line" rows="2" required>${escape(body)}</textarea>
-        <p class="iphone-inline-error negative" role="alert"${error ? "" : " hidden"}>${escape(error)}</p>
-        <div class="iphone-inline-actions">
-          <button class="secondary" type="submit" name="mode" value="send"${disabled}>${icon("paperPlane")}Comment now</button>
-          <button class="primary" type="submit" name="mode" value="queue"${disabled}>${icon("addBubble")}Add to review</button>
-        </div>
-      </form>
-    </div>
-  </dialog>`;
-}
 
 function selectionOf(field) {
   return [field.selectionStart, field.selectionEnd, field.selectionDirection];

@@ -1,7 +1,7 @@
 // What the Conversation tab shows, as plain data the Vue sections render. Takes the detail state
 // (ui/detail-state.js), so Node tests can read it without Vue.
-import { activityDate, checkState, failingCheck, hasFailingChecks, hasTicket, outstandingChangeRequests, source } from "./detail-model.js";
-import { login } from "./markup.js";
+import { activityDate, checkState, failingCheck, hasFailingChecks, hasTicket, outstandingChangeRequests, relativeAge, source } from "./detail-model.js";
+import { escape, externalLink, login } from "./markup.js";
 
 const graphemes = new Intl.Segmenter();
 
@@ -162,4 +162,24 @@ export function conversationView(state) {
     author, displayAuthor: mobile ? author : pr.authorDisplayName || author.charAt(0).toUpperCase() + author.slice(1),
     authorAvatarUrl: pr.authorAvatarUrl ?? data?.authorAvatar, created: pr.created,
   };
+}
+
+// The author shown on a thread comment: the display name inside Mac diffs, the login elsewhere.
+export function commentAuthor(item, displayNames) {
+  return (displayNames && (item.authorName || item.author?.displayName || item.author?.name)) || login(item.author);
+}
+
+export function authorMonogram(name) {
+  return name.split(/[ _-]+/).filter(Boolean).slice(0, 2)
+    .map(word => graphemes.segment(word).containing(0).segment).join("").toUpperCase() || "?";
+}
+
+// The time link on a comment inside a diff: a <time> holding the age as a link to the comment.
+export function inlineCommentTime({ createdAt, url }, mobile) {
+  if (!createdAt && createdAt !== 0) return "";
+  const date = new Date(typeof createdAt === "number" ? createdAt * 1000 : createdAt);
+  if (!Number.isFinite(date.valueOf())) return "";
+  const age = relativeAge(date.getTime() / 1000, true, mobile);
+  const full = date.toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" });
+  return `<time datetime="${date.toISOString()}" title="${escape(full)}">${externalLink(age, url)}</time>`;
 }

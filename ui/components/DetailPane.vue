@@ -1,5 +1,5 @@
 <script setup>
-import { h, onMounted, onUpdated, ref } from "vue";
+import { getCurrentInstance, h, onMounted, onUpdated, ref } from "vue";
 import { computed } from "./detail-computed.js";
 import { Raw } from "./Raw.js";
 import DetailActionBar from "./DetailActionBar.vue";
@@ -29,6 +29,7 @@ import ReviewButton from "./ReviewButton.vue";
 import { icon } from "../icons.js";
 import { detailStore } from "../detail-store.js";
 import { paneLayout } from "../detail-model-layout.js";
+import { mountGap, mountSlots } from "../diff-mount.js";
 
 // Owns #detail and draws the open pull request's sections from the detail state: paneLayout()
 // says which, in what wrappers. detail.js loads the data and runs the commands; clicks stay
@@ -38,6 +39,13 @@ const state = detailStore;
 const empty = computed(() => state.empty);
 const L = computed(() => paneLayout(state));
 const diff = ref();
+// The diff stream's interactive items (notes under rows, context gaps) mount Vue into their nodes
+// with this pane's app context.
+const { appContext } = getCurrentInstance();
+state.mountDiff = {
+  slots: (node, slots) => mountSlots(node, slots, state, appContext),
+  gap: (node, gap) => mountGap(node, gap, appContext),
+};
 
 // The reading column wraps only the conversation and the ticket (zoomable); other tabs sit bare.
 const Reading = (props, { slots }) => props.on ? h("div", { class: "reading-content" }, slots.default?.()) : slots.default?.();

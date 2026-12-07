@@ -4,7 +4,7 @@ export { isImagePath, observePreviewImages, renderComparison } from "./compariso
 export { changeGroups, walkChange } from "./diff-change-walk.js";
 export { contextSections, createDiffContext, diffContextPlan, edgeStep, expandDiffContext, revealLabel } from "./diff-context.js";
 export { createDiffSearch, fileOrder, findMatches, patchLines, patchRange, sourceLines } from "./diff-search.js";
-export { createDiffStream, headerKey, itemAt, offsetsFor, rowsPerChunk, visibleItems } from "./diff-stream.js";
+export { createDiffStream, fillItem, headerKey, itemAt, offsetsFor, rowsPerChunk, visibleItems } from "./diff-stream.js";
 export { filesConflictingWithBase, fileTreeRows } from "./file-tree.js";
 export { stepFile } from "./file-step.js";
 export { escape } from "./html.js";

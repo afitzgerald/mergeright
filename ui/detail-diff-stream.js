@@ -1,7 +1,10 @@
-// The strings hunkwork draws into the diff stream: file headings, intros, the patch rows and the
-// context gaps, plus the stream's item list. hunkwork sets `innerHTML` from these, so they stay
-// strings; the chrome around the stream (search bar, change walk, options) is Vue (DetailDiff).
-import { escape, label } from "./markup.js";
+// The diff stream's item list and the markup of its items. Patch rows, file headings and static
+// notices are strings hunkwork sets with `innerHTML` (the hot path). An item with interactive
+// content (threads, the comment composer, queued comments, context gaps) gives hunkwork a
+// `mount(node)` instead: its markup carries a placeholder per Vue component (`slots`), and
+// state.mountDiff renders them. The chrome around the stream (search bar, change walk, options) is
+// Vue too (DetailDiff).
+import { escape } from "./markup.js";
 import { icon } from "./icons.js";
 import { filePreviewKind, renderFilePreview } from "./file-preview.js";
 import { diffStats, source as sourceOf } from "./detail-model.js";
@@ -11,8 +14,6 @@ import {
   commentAnchor, contextSections, edgeStep, headerKey, highlightFile, lineAnchor, patchRows, patchState,
   renderPatch, revealLabel, rowsPerChunk,
 } from "./vendor/hunkwork/index.js";
-import { lineLabel, macInlineComposer } from "./diff-comment.js";
-import { iphoneInlineComposer } from "./iphone-inline.js";
 
 export function reviewButton(title, action, glyph, { kind = "", value = "", hiddenTitle = false, disabled = false, pressed, symbol, label = title } = {}) {
   return `<button class="review-control ${kind}" type="button" aria-label="${escape(title)}" title="${escape(title)}"
@@ -29,7 +30,11 @@ export function fileStatusBadge(status) {
   return badge ? `<span class="file-status-badge" style="--badge:var(${badge[1]})">${badge[0]}</span>` : "";
 }
 
-export function patchView(file, threads, split, wrap, highlightsSyntax, hideWhitespace, {target, queued, mobile, allowsComments, inlineError, expandedThreads, rows, context, renderThread, annotations}) {
+const slotMarkup = (slots, kind, props) => `<div class="diff-slot" data-diff-slot="${slots.push({kind, props}) - 1}"></div>`;
+
+// What hangs under patch rows: threads, annotations, queued comments, the composer. `at(locations)`
+// is the notes slot for a row's [line, side] locations (undefined when it has none).
+export function lineNotes(file, threads, queued, {target, mobile, allowsComments, expandedThreads, annotations}) {
   const byLine = new Map();
   for (const thread of threads) {
     if (thread.path !== file.path || !thread.line || thread.outdated || thread.subjectType === "FILE") continue;
@@ -40,13 +45,40 @@ export function patchView(file, threads, split, wrap, highlightsSyntax, hideWhit
   }
   const pendingByLine = new Map();
   queued.forEach((comment, index) => {
-    if (comment.subjectType === "FILE") return;
-    if (comment.path !== file.path) return;
+    if (comment.subjectType === "FILE" || comment.path !== file.path) return;
     const key = `${comment.side}:${comment.line}`;
     const list = pendingByLine.get(key) ?? [];
     list.push({comment, index});
     pendingByLine.set(key, list);
   });
+  const any = allowsComments && (byLine.size > 0 || pendingByLine.size > 0 || annotations?.size > 0 || Boolean(target));
+  function at(locations) {
+    if (!any) return undefined;
+    const slot = {existing: [], notes: [], pending: []};
+    let composingLine;
+    for (const [line, side] of locations) {
+      const number = lineAnchor(line, side)?.line;
+      if (!number) continue;
+      const key = `${side}:${number}`;
+      (byLine.get(key) ?? []).forEach((thread, index) => slot.existing.push({
+        thread, expanded: expandedThreads.has(thread.id), anchor: index === 0 ? key : undefined,
+      }));
+      if (side === "RIGHT") slot.notes.push(...annotations?.get(number) ?? []);
+      slot.pending.push(...pendingByLine.get(key) ?? []);
+      if (target?.line === number && target.side === side) composingLine = line;
+    }
+    if (composingLine) {
+      // Threads, queued comments and the composer share one block.
+      if (!mobile) slot.composer = target;
+      else slot.sheet = {target, code: composingLine.text, kind: composingLine.type, pending: slot.pending,
+        threads: byLine.get(`${target.side}:${target.line}`) ?? []};
+    }
+    return slot.existing.length || slot.notes.length || slot.pending.length || composingLine ? slot : undefined;
+  }
+  return {any, at};
+}
+
+export function patchView(file, notes, split, wrap, highlightsSyntax, hideWhitespace, {target, mobile, allowsComments, rows, context, slots}) {
   function inline(line) {
     const anchor = commentAnchor(line);
     if (!allowsComments || !anchor?.line || line.id < 0) return "";
@@ -57,35 +89,8 @@ export function patchView(file, threads, split, wrap, highlightsSyntax, hideWhit
     return !mobile && target && target.side === anchor?.side && anchor.line >= (target.startLine ?? target.line) && anchor.line <= target.line ? " comment-selected" : "";
   }
   function attached(...locations) {
-    if (!allowsComments) return "";
-    let existing = "";
-    let pending = "";
-    let composingLine;
-    for (const [line, side] of locations) {
-      const number = lineAnchor(line, side)?.line;
-      if (!number) continue;
-      const key = `${side}:${number}`;
-      existing += (byLine.get(key) ?? []).map((thread, index) => renderThread(thread, {
-        inDiff: true, showOutdated: !mobile, expanded: expandedThreads.has(thread.id),
-        anchor: index === 0 ? key : undefined,
-      })).join("");
-      if (side === "RIGHT") existing += (annotations?.get(number) ?? []).map(item =>
-        `<aside class="check-annotation"><strong>${escape(label(item.level))} · ${escape(item.checkName)}</strong>
-          <p>${escape(item.message)}</p></aside>`).join("");
-      pending += (pendingByLine.get(key) ?? []).map(({comment, index}) =>
-        `<article class="pending-line"><strong>Pending</strong> ${comment.startLine ? `Lines ${escape(lineLabel(comment))}` : ""}
-          <p>${escape(comment.body)}</p>${button("Remove", "removeLine", index)}</article>`).join("");
-      if (target?.line === number && target.side === side) composingLine = line;
-    }
-    const inlineThreads = existing || pending ? `<div class="diff-thread-stack">${existing}${pending}</div>` : "";
-    if (!composingLine) return inlineThreads;
-    // Threads, queued comments and the composer share one block.
-    if (!mobile) return `<div class="diff-thread-stack">${existing}${pending}${macInlineComposer(target, queued.length)}</div>`;
-    const sheetThreads = (byLine.get(`${target.side}:${target.line}`) ?? [])
-      .map(thread => renderThread(thread, {inDiff:true, inSheet:true})).join("");
-    const composer = iphoneInlineComposer({...target, code: composingLine.text, kind: composingLine.type,
-      threadsMarkup: sheetThreads, queuedMarkup: pending, error: inlineError});
-    return inlineThreads + composer;
+    const slot = notes.at(locations);
+    return slot ? slotMarkup(slots, "notes", slot) : "";
   }
   return renderPatch(file, {
     split, wrap, highlightsSyntax, hideWhitespace, rows, context, maxLines: Infinity,
@@ -94,9 +99,9 @@ export function patchView(file, threads, split, wrap, highlightsSyntax, hideWhit
   });
 }
 
-// `ctx`: { state, streamFiles(files), rebuilt, filePreview, diffContext, renderThread, annotationsFor, message(), streamScope(), inlineKey(path) }.
+// `ctx`: { state, streamFiles(files), rebuilt, filePreview, diffContext, annotationsFor, streamScope(), inlineKey(path) }.
 export function createDiffStreamMarkup(ctx) {
-  const { state, rebuilt, filePreview, diffContext, renderThread, annotationsFor, streamScope, inlineKey } = ctx;
+  const { state, rebuilt, filePreview, diffContext, annotationsFor, streamScope, inlineKey } = ctx;
   const { mobile, inlineDrafts, expandedThreads } = state;
   const source = () => sourceOf(state);
   const folded = path => isFolded(state, path);
@@ -141,44 +146,38 @@ export function createDiffStreamMarkup(ctx) {
     }
   }
 
-  function gapMarkup({index, hidden, live, blank, above, below}) {
-    if (blank) return '<div class="diff-context-gap" aria-hidden="true"></div>';
-    const control = (title, edge, glyph, hiddenTitle = false, symbol) =>
-      reviewButton(title, "revealContext", glyph, {value:`${index}:${edge}`, hiddenTitle, disabled: !live, symbol});
-    return `<div class="diff-context-gap">${hidden > edgeStep && below ? control(`Show ${edgeStep} more lines below`, "top", "down", true, "arrow.down") : ""}
-      ${hidden > edgeStep && above ? control(`Show ${edgeStep} more lines above`, "bottom", "up", true, "arrow.up") : ""}
-      ${control(revealLabel(hidden), "", "selector", false, "arrow.up.and.down")}</div>`;
-  }
-
-  function outdatedCards(threads, inSheet = false) {
-    return threads.map(thread => {
-      const hunk = thread.comments?.[0]?.diffHunk;
-      return (hunk ? `<pre class="outdated-hunk">${escape(hunk)}</pre>` : "") +
-        renderThread(thread, {inDiff: true, inSheet, showOutdated: false, expanded: expandedThreads.has(thread.id)});
-    }).join("");
-  }
-
   // The Mac strip drawn in a file's intro; the phone bar and sheet are Vue (DetailOutdated).
-  function outdatedStrip(filePath) {
+  function outdatedStrip(filePath, slots) {
     const summary = outdatedSummary(state, filePath);
     if (!summary || mobile) return "";
-    const heading = escape(summary.title) + (summary.unresolved ? ` <span class="thread-unresolved">· ${summary.unresolved} unresolved</span>` : "");
     if (!state.outdatedExpanded.has(filePath)) state.outdatedExpanded.set(filePath, summary.unresolved > 0);
-    return `<details class="outdated-strip" data-outdated-path="${escape(filePath)}" ${state.outdatedExpanded.get(filePath) ? "open" : ""}>
-      <summary>${icon("chevron", "", "chevron.right")}${heading}</summary>${outdatedCards(summary.threads)}</details>`;
+    return slotMarkup(slots, "outdated", {path: filePath, summary, open: state.outdatedExpanded.get(filePath)});
   }
 
-  function fileConversation(filePath, draft) {
+  function fileConversation(filePath, draft, slots) {
     if (state.commit) return "";
     const threads = (state.data.threads ?? []).filter(thread => thread.path === filePath && thread.subjectType === "FILE");
-    const pending = state.queued.map((comment, index) => comment.path === filePath && comment.subjectType === "FILE"
-      ? `<article class="pending-line"><strong>Pending file comment</strong><p>${escape(comment.body)}</p>${button("Remove", "removeLine", index)}</article>` : "");
-    const cards = threads.map(thread => renderThread(thread, {inDiff: true, expanded: expandedThreads.has(thread.id)}));
-    const controls = draft?.subjectType === "FILE" ? macInlineComposer(draft, state.queued.length) : "";
-    return [...cards, ...pending, controls].join("");
+    const pending = [];
+    state.queued.forEach((comment, index) => {
+      if (comment.path === filePath && comment.subjectType === "FILE") pending.push({comment, index});
+    });
+    const composer = draft?.subjectType === "FILE" ? draft : undefined;
+    return threads.length || pending.length || composer ? slotMarkup(slots, "fileNotes", {threads, pending, composer}) : "";
   }
 
-  function filePanel(file, bookmarks, part = "all", rows, context) {
+  // The [line, side] pairs renderPatch hangs notes from for one row.
+  const locationsOf = pair => state.split ? [[pair[0], "LEFT"], [pair[1], "RIGHT"]] : [[pair[0], "LEFT"], [pair[0], "RIGHT"]];
+
+  const draftFor = file => file.path === state.path ? state.inlineTarget : !mobile ? inlineDrafts.get(inlineKey(file.path)) : undefined;
+
+  function notesFor(file, draft) {
+    return lineNotes(file, state.data.threads ?? [], state.queued, {
+      target: draft?.subjectType === "FILE" ? undefined : draft, mobile, allowsComments: !state.commit,
+      expandedThreads, annotations: annotationsFor(file),
+    });
+  }
+
+  function filePanel(file, bookmarks, part = "all", rows, context, slots = []) {
     const highlightsSyntax = state.settings.syntaxHighlightingEnabled !== false;
     const isFoldedFile = folded(file.path);
     const contents = file.path === state.path ? state.fileContents : undefined;
@@ -215,17 +214,30 @@ export function createDiffStreamMarkup(ctx) {
         ${previewTool ? reviewButton(previewTool.title, previewTool.action, previewTool.glyph, previewTool) : ""}
         ${reviewButton(marked ? "Remove bookmark" : "Bookmark", "bookmark", "bookmark", {kind:"file-bookmark",value:file.path,hiddenTitle:true,pressed:marked,symbol:marked ? "bookmark.fill" : "bookmark"})}</header>`;
     if (part === "header") return header;
-    const draft = file.path === state.path ? state.inlineTarget : !mobile ? inlineDrafts.get(inlineKey(file.path)) : undefined;
-    const intro = `${file.previousPath ? `<p class="muted">Renamed from ${escape(file.previousPath)}</p>` : ""}${fileConversation(file.path, draft)}
-      ${!mobile && !isFoldedFile && contents === undefined && !showingPreview ? outdatedStrip(file.path) : ""}`;
+    const draft = draftFor(file);
+    const intro = `${file.previousPath ? `<p class="muted">Renamed from ${escape(file.previousPath)}</p>` : ""}${fileConversation(file.path, draft, slots)}
+      ${!mobile && !isFoldedFile && contents === undefined && !showingPreview ? outdatedStrip(file.path, slots) : ""}`;
     if (part === "intro") return `<section class="file-panel">${intro}</section>`;
     const size = Number(file.additions ?? 0) + Number(file.deletions ?? 0);
     const body = isFoldedFile ? startsFolded(file) ? `<div class="folded-note"><span>${file.status === "removed" ? "Deleted file" : mobile ?
         `Large diff · ${size} lines` : `Large diff — ${size.toLocaleString("en-US")} changed lines`}</span>${button("Show diff", "foldFile")}</div>` : ""
-      : contents === undefined ? preview ?? unavailable ?? patchView(shown, state.data.threads ?? [], state.split, state.wrap, highlightsSyntax, state.hideWhitespace, {
-        target: draft?.subjectType === "FILE" ? undefined : draft, queued: state.queued, mobile, allowsComments: !state.commit, inlineError: ctx.message(), expandedThreads, rows, context, renderThread, annotations: annotationsFor(shown),
+      : contents === undefined ? preview ?? unavailable ?? patchView(shown, notesFor(shown, draft), state.split, state.wrap, highlightsSyntax, state.hideWhitespace, {
+        target: draft?.subjectType === "FILE" ? undefined : draft, mobile, allowsComments: !state.commit, rows, context, slots,
       }) : `<pre class="patch full-file"><code>${highlightsSyntax ? highlightFile(contents, file.path) : escape(contents)}</code></pre>`;
     return `<section class="file-panel">${part === "all" ? header : ""}${part === "all" || part === "body" ? intro : ""}${body}</section>`;
+  }
+
+  // A stream item for `build(slots)`, the panel's markup. With Vue content (`live`) the item mounts:
+  // hunkwork gives it the node, the markup goes in with a placeholder per slot, and the stream runs the
+  // returned cleanup (unmounting the slots' Vue trees) before it refills or drops the node. Plain
+  // panels stay `render()` strings.
+  function panelItem(base, live, build) {
+    if (!live) return {...base, render: () => build([])};
+    return {...base, mount(node) {
+      const slots = [];
+      node.innerHTML = build(slots);
+      return state.mountDiff?.slots(node, slots);
+    }};
   }
 
   function buildStreamItems(files, bookmarks) {
@@ -246,21 +258,27 @@ export function createDiffStreamMarkup(ctx) {
         filePath === state.path && state.inlineTarget?.subjectType === "FILE");
       if (isFoldedFile || full || preview || file.binary || !recovered.patch || onlyWhitespace(recovered)) {
         const previewHeight = kind === "image" ? (mobile ? 360 : 420) : (mobile ? 480 : 560);
-        if (!isFoldedFile || startsFolded(file) || fileNotes) items.push({key:JSON.stringify([filePath,"body"]), path:filePath,
+        if (!isFoldedFile || startsFolded(file) || fileNotes) items.push(panelItem({key:JSON.stringify([filePath,"body"]), path:filePath,
           height:isFoldedFile ? 34 : preview ? previewHeight : 75,
           image:!isFoldedFile && !full && kind === "image" ? file : undefined,
-          render:() => filePanel(file, bookmarks, "body")});
+        }, fileNotes, slots => filePanel(file, bookmarks, "body", undefined, undefined, slots)));
         continue;
       }
-      if (file.previousPath || fileNotes || (!mobile && !state.commit && outdatedThreads(state, filePath).length)) {
-        items.push({key:JSON.stringify([filePath,"intro"]), path:filePath, height:36, render:() => filePanel(file, bookmarks, "intro")});
+      const outdated = !mobile && !state.commit && outdatedThreads(state, filePath).length > 0;
+      if (file.previousPath || fileNotes || outdated) {
+        items.push(panelItem({key:JSON.stringify([filePath,"intro"]), path:filePath, height:36},
+          fileNotes || outdated, slots => filePanel(file, bookmarks, "intro", undefined, undefined, slots)));
       }
+      const notes = notesFor(recovered, draftFor(file));
       const context = diffContext.state(scope, recovered, state.hideWhitespace);
       const rows = patchRows(recovered, state.split, state.hideWhitespace);
       const gapKey = index => JSON.stringify([filePath, "gap", index]);
       for (const section of contextSections(recovered, rows, context, state.hideWhitespace)) {
         if (section.gap) {
-          items.push({key:gapKey(section.gap.index), path:filePath, height:mobile ? 22 : fontSize + 10, render:() => gapMarkup(section.gap)});
+          const {gap} = section;
+          const base = {key:gapKey(gap.index), path:filePath, height:mobile ? 22 : fontSize + 10};
+          items.push(gap.blank ? {...base, render:() => '<div class="diff-context-gap" aria-hidden="true"></div>'}
+            : {...base, mount: node => state.mountDiff?.gap(node, gap)});
           continue;
         }
         for (let start = 0; start < section.rows.length; start += rowsPerChunk) {
@@ -268,13 +286,15 @@ export function createDiffStreamMarkup(ctx) {
           const ids = new Set(chunk.flatMap(pair => pair.filter(Boolean).map(line => line.id)));
           const key = start === 0 && section.anchor != null ? gapKey(section.anchor) :
             JSON.stringify([filePath, "rows", chunk[0].find(Boolean).id]);
-          items.push({key, path:filePath, rows:ids,
-            height:chunk.length * estimate, render:() => filePanel(file, bookmarks, "rows", chunk, context?.expansion?.lines)});
+          // Only chunks with threads, queued comments or the composer mount Vue; the rest are strings.
+          const live = notes.any && chunk.some(pair => notes.at(locationsOf(pair)) !== undefined);
+          items.push(panelItem({key, path:filePath, rows:ids, height:chunk.length * estimate}, live,
+            slots => filePanel(file, bookmarks, "rows", chunk, context?.expansion?.lines, slots)));
         }
       }
     }
     return items;
   }
 
-  return { filePanel, buildStreamItems, prepareStreamFile, effectiveFile, searchableFiles, outdatedCards, onlyWhitespace };
+  return { filePanel, buildStreamItems, prepareStreamFile, effectiveFile, searchableFiles, onlyWhitespace };
 }

@@ -2,7 +2,8 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
 import { createDetail } from "../ui/detail.js";
-import { conversationView } from "../ui/detail-model-conversation.js";
+import { authorMonogram, commentAuthor, conversationView, inlineCommentTime } from "../ui/detail-model-conversation.js";
+import { composerHeading } from "../ui/diff-comment.js";
 import { checksView, rankBadge, rankLines, relativeAge, source, tabEntries, ticketSnapshot } from "../ui/detail-model.js";
 import { emptyFileList, fileListView, fileStepperView, filesNotice, reviewingChanges, scopeBanner, scopedFiles } from "../ui/detail-model-files.js";
 import { changeWalkView, diffTools, outdatedSummary, outdatedThreads } from "../ui/detail-model-diff.js";
@@ -38,10 +39,12 @@ const filesNoticeFor = ({ state }) => {
   const files = scopedFiles(state);
   return filesNotice(state, files.length, files.some(file => file.path === state.path));
 };
-// The diff's search bar, change walk, options and outdated bar and sheet are Vue sections too.
+// The diff's search bar, change walk, options and outdated bar and sheet are Vue sections too. So are the notes
+// under its rows (threads, queued comments, the composer): open.slots(kind) reads what the diff would mount.
 const fileCount = open => changeWalkView(open.state).count;
 const outdatedSheet = open => open.state.outdatedSheetPath
-  ? open.state.outdatedCards(outdatedThreads(open.state, open.state.outdatedSheetPath), true) : "";
+  ? outdatedThreads(open.state, open.state.outdatedSheetPath) : [];
+const noteThreads = open => open.slots("notes").flatMap(slot => slot.props.existing.map(entry => entry.thread.id));
 const toolFor = (open, path, action) => diffTools(open.state, scopedFiles(open.state).find(file => file.path === path)).find(tool => tool.action === action);
 const conversation = open => conversationView(open.state);
 const overview = open => overviewView(open.state, source(open.state));
@@ -100,6 +103,8 @@ function detailScreen(platform, firstDetailTab, focused = false, engineOverride,
     return paint();
   };
   open.html = paint;
+  // The Vue components the diff would mount: [{ kind, props }], read from the Node path's placeholders.
+  open.slots = kind => view.diffSlots().filter(slot => !kind || slot.kind === kind);
   open.sections = () => sectionsOf(view.state);
   open.layout = () => paneLayout(view.state);
   open.query = (query) => { element.querySelector = query; };
@@ -352,19 +357,22 @@ test("an outdated anchored thread stays in changed-code comments on Mac and iPho
       comments:[{author:"reviewer", body:"On earlier code", createdAt, url}]}],
   } : null;
   const mac = detailScreen("desktop", "files", false, fixture);
-  const macDiff = await mac("p");
-  assert.match(macDiff, /outdated-strip[\s\S]*On earlier code/);
+  await mac("p");
+  const [strip] = mac.slots("outdated");
+  assert.equal(strip.props.summary.threads[0].comments[0].body, "On earlier code");
   const phone = detailScreen("mobile", "files", false, fixture);
   await phone("p");
   await phone.click("tab", "files");
   const diff = await phone.click("file", file.path);
   assert.equal(outdatedSummary(phone.state, file.path).title, "1 comment on changed code");
-  const sheet = await phone.click("inlineForm", "RIGHT:1");
-  assert.doesNotMatch(sheet, /iphone-inline-sheet[\s\S]*On earlier code/);
+  await phone.click("inlineForm", "RIGHT:1");
+  assert.deepEqual(phone.slots("notes")[0].props.sheet.threads, []);
   await phone.click("outdated");
   assert.equal(phone.state.outdatedSheetPath, file.path);
-  const changed = outdatedSheet(phone);
-  for (const markup of [macDiff, changed]) {
+  const [changed] = outdatedSheet(phone);
+  assert.equal(changed.id, "aged");
+  for (const comment of [strip.props.summary.threads[0].comments[0], changed.comments[0]]) {
+    const markup = inlineCommentTime(comment, false);
     assert.ok(markup.includes(`<time datetime="${createdAt}" title="`));
     assert.match(markup, /<a href="https:\/\/example\.test\/comment"[^>]*>1m<\/a><\/time>/);
   }
@@ -389,15 +397,14 @@ test("Mac diff bylines and collapsed summaries use display names and fall back t
       {author:"missing_name", authorName:"", body:"Second comment"},
     ]}],
   } : null;
-  const mac = await detailScreen("desktop", "files", false, fixture)("p");
-  assert.match(mac, /Resolved — A\u0301da-Lovelace: First comment/);
-  assert.match(mac, /title="A\u0301da-Lovelace" aria-hidden="true">A\u0301L<\/span><strong>A\u0301da-Lovelace<\/strong>/);
-  assert.match(mac, /title="missing_name" aria-hidden="true">MN<\/span><strong>missing_name<\/strong>/);
-
-  const phone = detailScreen("mobile", "files", false, fixture);
-  await phone("p");
-  await phone.click("tab", "files");
-  assert.match(await phone.click("file", path), /Resolved — ada-login: First comment/);
+  const mac = detailScreen("desktop", "files", false, fixture);
+  await mac("p");
+  const [first, second] = mac.slots("notes")[0].props.existing[0].thread.comments;
+  assert.equal(commentAuthor(first, true), "A\u0301da-Lovelace");
+  assert.equal(authorMonogram(commentAuthor(first, true)), "A\u0301L");
+  assert.equal(commentAuthor(second, true), "missing_name");
+  assert.equal(authorMonogram(commentAuthor(second, true)), "MN");
+  assert.equal(commentAuthor(first, false), "ada-login");
 });
 
 test("Mac opens Stack and walks it bottom-up without replacing the target's usual tab", async () => {
@@ -630,8 +637,9 @@ test("Mac keeps an unsent thread reply through tab changes and refuses to collap
     preferences: {firstDetailTab:"files"},
   } : null);
   await open("p");
-  const diff = await open.click("file", path);
-  assert.match(diff, /class="diff-thread-reply"[\s\S]*?placeholder="Reply…"[\s\S]*?disabled>Reply/);
+  await open.click("file", path);
+  assert.deepEqual(noteThreads(open), ["t"]);
+  assert.equal(open.state.replyDraft("t"), undefined);
   const submit = {disabled:true};
   await open.dispatch("input", {target: {
     matches: selector => selector === "[data-write=reply] textarea",
@@ -644,7 +652,9 @@ test("Mac keeps an unsent thread reply through tab changes and refuses to collap
   assert.equal(submit.disabled, false);
   assert.match(await open.click("foldFile"), /class="diff-row added/);
   await open.click("tab", "conversation");
-  assert.match(await open.click("tab", "files"), /required>Pending explanation<\/textarea>/);
+  await open.click("tab", "files");
+  assert.deepEqual(noteThreads(open), ["t"]);
+  assert.equal(open.state.replyDraft("t").body, "Pending explanation");
 });
 
 for (const platform of ["desktop", "mobile"]) {
@@ -1436,11 +1446,11 @@ test("Mac gutter ranges reach both review actions through the detail panel", asy
     await gutter("RIGHT", 6);
     await type("  Queued  ");
     const selected = await gutter("RIGHT", 4, true);
-    assert.match(selected, /Comment on lines 4–6/);
+    assert.equal(composerHeading(open.slots("notes")[0].props.composer), "Comment on lines 4–6");
     assert.equal((selected.match(/class="diff-row [^"]* comment-selected"/g) || []).length, 3);
     assert.equal(await gutter("LEFT", 5, true), selected);
     const queued = await submit("line", {body:"  Queued  ", mode:"queue"});
-    assert.match(queued, /Pending<\/strong> Lines 4–6/);
+    assert.deepEqual(open.slots("notes").map(slot => slot.props.pending.map(({comment}) => [comment.startLine, comment.line, comment.body])), [[[4, 6, "Queued"]]]);
     assert.equal(writes.length, 0);
     await gutter("LEFT", 5);
     await submit("line", {body:" Deleted ", mode:"send"});
@@ -1691,22 +1701,15 @@ for (const platform of ["desktop", "mobile"]) {
       assert.deepEqual([outdatedSummary(open.state, "a.rs").title, outdatedSummary(open.state, "a.rs").unresolved],
         ["2 comments on changed code", 1]);
       assert.doesNotMatch(view, /Changed since commented|Check the old line/);
+      assert.deepEqual(open.slots("outdated"), []);
       await open.click("outdated");
-      view = outdatedSheet(open);
-      assert.match(view, /<article[^>]*class="thread diff-thread resolved"/);
-      assert.match(view, /data-detail="unresolveThread" data-value="two">Unresolve/);
-      assert.doesNotMatch(view, /data-resolved-thread="two"/);
+      assert.deepEqual(outdatedSheet(open).map(thread => [thread.id, thread.resolved]), [["one", false], ["two", true]]);
     } else {
-      assert.match(view, /data-outdated-path="a.rs" open/);
-      assert.match(view, /2 comments on code that has since changed/);
-      assert.match(view, /Resolved — a: Check the old line/);
-      assert.match(view, /1 unresolved/);
+      // The strip's cards (DiffOutdatedStrip) are Vue; this is what it is given.
+      const [{props}] = open.slots("outdated");
+      assert.deepEqual([props.open, props.summary.title, props.summary.unresolved], [true, "2 comments on code that has since changed", 1]);
+      assert.deepEqual(props.summary.threads.map(thread => [thread.id, thread.comments[0].diffHunk]), [["one", "-<old>"], ["two", "-<old>"]]);
     }
-    assert.match(view, /class="thread-status">Unresolved<\/span>/);
-    assert.match(view, /class="thread-status">Resolved<\/span>/);
-    assert.doesNotMatch(view, /class="muted">Outdated<\/span>/);
-    assert.match(view, /-\&lt;old\&gt;/);
-    assert.doesNotMatch(view, /data-reply="other"/);
   });
 }
 
@@ -1720,11 +1723,15 @@ test("the Mac comment badge opens the outdated strip only when no intact unresol
     pr:{id:"p"}, preferences:{firstDetailTab:"files"},
     files:[{path, patch:"@@ -1 +1,2 @@\n-old\n+new\n+current"}], threads,
   } : null);
-  assert.match(await open("p"), /data-outdated-path="a.js" open/);
+  const stripOpen = () => open.slots("outdated")[0].props.open;
+  await open("p");
+  assert.equal(stripOpen(), true);
   await open.dispatch("toggle", {target:{isConnected:true, dataset:{outdatedPath:path}, open:false}});
-  assert.doesNotMatch(await open.click("fileComments", path), /data-outdated-path="a.js" open/);
+  await open.click("fileComments", path);
+  assert.equal(stripOpen(), false);
   threads[1].resolved = true;
-  assert.match(await open.click("fileComments", path), /data-outdated-path="a.js" open/);
+  await open.click("fileComments", path);
+  assert.equal(stripOpen(), true);
 });
 
 for (const platform of ["desktop", "mobile"]) {
@@ -1806,7 +1813,7 @@ test("iPhone tapping code in an adjacent diff file opens the comment on that fil
     return null;
   }}});
   assert.equal(open.phoneRoute().path, second);
-  assert.match(html, /iphone-inline-code added"><code>\/\/ second\.js<\/code>/);
+  assert.deepEqual([open.slots("notes")[0].props.sheet.code, open.slots("notes")[0].props.sheet.kind], ["// second.js", "added"]);
 });
 
 test("iPhone shows resolved comment content inside the sheet and keeps its diff card folded", async () => {
@@ -1819,10 +1826,11 @@ test("iPhone shows resolved comment content inside the sheet and keeps its diff 
   await open("review");
   await open.click("tab", "files");
   await open.click("file", path);
-  const html = await open.click("inlineForm", "RIGHT:1");
-  const [diff, sheet] = html.split('<dialog class="iphone-inline-sheet"');
-  assert.match(diff, /<details[^>]*data-resolved-thread="resolved"\s*>/);
-  assert.match(sheet, /<article[^>]*diff-thread resolved[\s\S]*Fixed in the next commit\.[\s\S]*Unresolve/);
+  await open.click("inlineForm", "RIGHT:1");
+  // The diff's card stays folded (expanded: false); the sheet lists the thread, which DiffPhoneSheet draws open.
+  const [{props}] = open.slots("notes");
+  assert.deepEqual(props.existing.map(entry => [entry.thread.id, entry.expanded]), [["resolved", false]]);
+  assert.deepEqual(props.sheet.threads.map(thread => thread.comments[0].body), ["Fixed in the next commit."]);
 });
 
 test("iPhone shows a refused thread write inside the changed-code sheet", async () => {
@@ -1856,9 +1864,9 @@ test("iPhone Next comment cycles distinct sides in reading order and skips queue
   } : null);
   await open("p");
   await open.click("tab", "files");
-  const html = await open.click("file", path);
+  await open.click("file", path);
   assert.ok(navigation(open).controls.some(control => control.action === "nextComment"));
-  const anchors = Array.from(html.matchAll(/data-thread-anchor="([^"]+)"/g), match => match[1]);
+  const anchors = open.slots("notes").flatMap(slot => slot.props.existing.map(entry => entry.anchor)).filter(Boolean);
   assert.deepEqual(anchors, ["LEFT:4","RIGHT:4"]);
   const visited = [];
   open.queryAll(() => anchors.map(anchor => ({dataset:{threadAnchor:anchor},scrollIntoView(){visited.push(anchor);}})));
@@ -2252,7 +2260,7 @@ test("editing a cached diff cancels the automatic comparison without losing the 
     live.resolve(detail);
     comparison.resolve([]);
     const html = await opening;
-    assert.match(html, /Keep this draft<\/textarea>/);
+    assert.equal(open.slots("notes")[0].props.composer.body, "Keep this draft");
     assert.doesNotMatch(html, /data-detail="fullDiff"/);
     assert.equal(comparisons, editingBeforeDetail ? 0 : 1);
   }
