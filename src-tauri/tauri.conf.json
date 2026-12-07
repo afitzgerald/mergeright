@@ -5,8 +5,8 @@
   "identifier": "com.fitzgeraldweb.mergeright",
   "build": {
     "frontendDist": "../web/dist",
-    "beforeBuildCommand": "npm ci --no-audit --no-fund && npm run build",
-    "beforeDevCommand": "npm run build"
+    "beforeBuildCommand": "npm run build",
+    "beforeDevCommand": { "script": "npm run build", "wait": true }
   },
   "app": {
     "withGlobalTauri": true,

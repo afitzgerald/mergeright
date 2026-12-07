@@ -123,6 +123,7 @@ if [[ $follows_mac = true ]]; then
     mkdir -p "$output_root"
     dir=$(mktemp -d "$output_root/MergeRight-$version.XXXXXX")
     cd "$source_dir"
+    [[ -d web/node_modules ]] || npm --prefix web ci
     if [ "$platform" = android ]; then
         build_android_apk "$version" "$dir"
         echo "Android $version APK: $dir"
@@ -139,6 +140,8 @@ if [[ $follows_mac = true ]]; then
     exit 0
 fi
 dir=${RUNNER_TEMP:-$(mktemp -d)}
+# cargo tauri build runs `npm run build` and needs the web dependencies.
+[[ -d web/node_modules ]] || npm --prefix web ci
 # Every build type ships one version. Only desktop, which publishes every platform, takes the
 # next one: the newest mac-v tag's, one patch up, or tauri.conf.json's version when that is newer
 # (how a minor or major release is cut). An Apple-only release (both, ios, macos, zip)
@@ -159,8 +162,8 @@ if os.environ["MAC_VERSION"]:
     version = tuple(map(int, os.environ["MAC_VERSION"].split(".")))
 elif os.environ["PLATFORM"] != "desktop" and tagged:
     version = max(tagged)
-elif tagged and configured > max(tagged):
-    # A minor or major bump: set the version in tauri.conf.json and it ships as written.
+elif configured > max(tagged, default=(0, 0, 0)):
+    # A minor or major bump, or a first release: the version in tauri.conf.json ships as written.
     version = configured
 else:
     major, minor, patch = max(versions + tagged)
