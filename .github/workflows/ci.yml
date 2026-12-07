@@ -22,8 +22,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      # Tauri embeds web/dist/ at compile time, so cargo needs it first. The glass-controls package is
-      # still private; this step works once it is public (see web/package.json).
+      # Tauri embeds web/dist/ at compile time, so cargo needs it first.
       - name: Build the web UI
         run: npm --prefix web ci && npm --prefix web run build
 

@@ -4,12 +4,12 @@
 
 | Repo | Branch / tag | State |
 |---|---|---|
-| glass-controls | `afitzgerald/glass-controls` (private), tag `v0.4.0` | Shared Vue controls (row menus, inline menus, confirmations, Refresh button) and `tokens.css`. 72 contracts (Chromium + WebKit) and `catalog.html` |
+| glass-controls | `afitzgerald/glass-controls` (public), tag `v0.4.0` | Shared Vue controls (row menus, inline menus, confirmations, Refresh button) and `tokens.css`. 72 contracts (Chromium + WebKit) and `catalog.html` |
 | MergeRight | `research-liquid-glass-ui` | Vue owns every region, including the detail pane. 3 behind and 37 ahead of `main` |
 | Moomux | `glass-controls` | Vue owns every region. 296 behind and 26 ahead of `main` |
 | Hunkwork | `afitzgerald/hunkwork`, release `v0.2.0` | Diff stream items may supply `mount(node)` (optionally returning a cleanup) instead of `render()`. Both apps use 0.2.0 |
 
-Both apps depend on `glass-controls@github:afitzgerald/glass-controls#vX.Y.Z`. That installs with a local git login only. **Make the repo public before either app ships with it**, then let CI install it.
+Both apps depend on `glass-controls@github:afitzgerald/glass-controls#vX.Y.Z`. The repo is public, so CI installs it with `npm ci` and no credentials (npm fetches public GitHub packages over https even though the lockfile records `git+ssh`).
 
 ## Approach
 
@@ -37,7 +37,6 @@ Both apps depend on `glass-controls@github:afitzgerald/glass-controls#vX.Y.Z`. T
 
 ## Open items
 
-- Make glass-controls public, then switch both apps' CI to install it.
 - Still per app on purpose: row radii (5–16px, no common value), selected-row tint (grey vs `Highlight`), focus colour (MergeRight accent vs system accent).
 - Native Mac sidebar material: piloted in MergeRight behind the opt-in `native-glass` feature (`cargo tauri build --features native-glass --config src-tauri/tauri.native-glass.conf.json`). It needs `macOSPrivateApi`, which the sandboxed Mac App Store/TestFlight build cannot use, so shipping it means a separate Developer ID/Homebrew build. Not yet verified by eye: screen capture is blocked in the agent sandbox. A shared `--sidebar-fill` token could replace the local `--glass` variable once Moomux tries it.
 - Native iPhone tab bar: not built. Tauri has no `UITabBar` API; a pilot would add one through `objc2-ui-kit` (already used in `platform.rs`), send selection to JS and badges to native, hand off the bottom safe area, and hide it in the detail push.
