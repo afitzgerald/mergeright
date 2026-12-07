@@ -5,6 +5,8 @@ const baseReuse = 60_000;
 const failureRetry = 30_000;
 const logSettle = 120_000;
 const cacheLimit = 48;
+// Shared, so state() returns the same arrays until a load lands and callers can compare them.
+const none = Object.freeze([]);
 
 export function createFileIndicators({engine, onChange, now = Date.now}) {
   const cache = new Map();
@@ -51,7 +53,7 @@ export function createFileIndicators({engine, onChange, now = Date.now}) {
   }
 
   function state() {
-    return {failures: cache.get(failures)?.value ?? [], basePaths: cache.get(base)?.value ?? []};
+    return {failures: cache.get(failures)?.value ?? none, basePaths: cache.get(base)?.value ?? none};
   }
 
   function failureState() {

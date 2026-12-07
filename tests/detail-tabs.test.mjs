@@ -3,11 +3,18 @@ import { readFileSync } from "node:fs";
 import test from "node:test";
 import { createDetail } from "../ui/detail.js";
 import { checksView, rankBadge, rankLines, relativeAge, source, tabEntries } from "../ui/detail-model.js";
+import { emptyFileList, fileListView, fileStepperView, filesNotice, reviewingChanges, scopeBanner, scopedFiles } from "../ui/detail-model-files.js";
 import { reviewerRoster, reviewerStatuses } from "../ui/reviewer-picker.js";
 
 // The header, desktop tab strip and checks list are Vue sections (ui/components), which Node cannot
 // load. These read what they render from the shared detail state through ui/detail-model.js.
 const selectedTab = open => tabEntries(open.state).find(tab => tab.selected)?.id;
+// The Files list, its banner and notices are Vue sections too; these read the same model.
+const listed = open => fileListView(open.state).listed.map(file => file.path);
+const filesNoticeFor = ({ state }) => {
+  const files = scopedFiles(state);
+  return filesNotice(state, files.length, files.some(file => file.path === state.path));
+};
 const checkRows = open => checksView(open.state).groups.flatMap(([, rows]) => rows);
 
 function detailScreen(platform, firstDetailTab, focused = false, engineOverride, onSelect, gestures) {
@@ -264,7 +271,8 @@ test("Mac file stepping preserves focus and the selected range in the scoped fil
   } : null);
   document.activeElement = {matches, selectionStart:1, selectionEnd:3, selectionDirection:"backward"};
   await open.shortcut("nextFile");
-  assert.match(open.html(), /data-value="keep-c.js" title="keep-c.js" aria-current="true"/);
+  assert.equal(open.state.path, "keep-c.js");
+  assert.deepEqual(listed(open), ["keep-a.js", "keep-c.js"]);
   assert.deepEqual(calls, [{preventScroll:true}, [1,3,"backward"]]);
 });
 
@@ -311,7 +319,7 @@ test("Mac respects a saved Conversation preference and opens Files in focus mode
   const saved = detailScreen("desktop", "conversation");
   await saved("linked");
   assert.equal(selectedTab(saved), "conversation");
-  assert.match(await detailScreen("desktop", "conversation", true)("linked"), /aria-label="Filter path"/);
+  assert.match(await detailScreen("desktop", "conversation", true)("linked"), /data-island="fileList"/);
 });
 
 test("Mac diff bylines and collapsed summaries use display names and fall back to the login", async () => {
@@ -931,7 +939,7 @@ test("a pushed iPhone diff follows a new revision and falls back to Files if its
   head = "renamed";
   path = "renamed.js";
   const result = await open("review", row());
-  assert.match(result, /aria-label="Changed files"/);
+  assert.match(result, /data-island="fileList"/);
   assert.equal(open.phoneRoute().tab, "files");
   assert.equal(open.phoneRoute().path, undefined);
 });
@@ -1471,14 +1479,8 @@ for (const platform of ["desktop", "mobile"]) {
       pr:{id:"p",author:"a"}, preferences:{firstDetailTab:"files"}, files, threads,
     } : null);
     await open("p");
-    const view = await open.click("tab", "files");
-    if (platform === "desktop") {
-      assert.equal((view.match(/class="file-comment-count"/g) ?? []).length, 1);
-      assert.match(view, /Show 2 unresolved review threads in mixed\.js/);
-    } else {
-      assert.equal((view.match(/class="thread-unresolved"/g) ?? []).length, 1);
-      assert.match(view, /class="file-name">mixed\.js<\/span>[\s\S]*?class="thread-unresolved">[^\n]+ 2<\/span>/);
-    }
+    await open.click("tab", "files");
+    assert.deepEqual([...fileListView(open.state).info.unresolved], [["mixed.js", 2]]);
   });
 
   test(platform + " distinguishes the file limit from a failed or pending list", async () => {
@@ -1500,18 +1502,18 @@ for (const platform of ["desktop", "mobile"]) {
     });
     const showFiles = async (id) => {
       await open(id);
-      return open.click("tab", "files");
+      await open.click("tab", "files");
+      return open;
     };
-    assert.match(await showFiles("capped"), /Showing 300 of 352 changed files/);
-    assert.match(await showFiles("partial"), /Showing 4 of 352 changed files/);
-    assert.doesNotMatch(await showFiles("exact"), /diff-file-cap/);
-    const cached = await showFiles("cached");
-    assert.match(cached, /Couldn’t refresh the file list\. Showing 300 previously loaded files\./);
-    assert.match(cached, /The file request timed out\.[\s\S]*?Retry/);
-    assert.doesNotMatch(cached, /Showing 300 of 352 changed files/);
-    assert.match(await showFiles("failed"), /Couldn’t load the file list\.[\s\S]*?Retry/);
-    assert.match(await showFiles("pending"), /GitHub hasn’t produced this diff yet\.[\s\S]*?Retry/);
-    assert.match(await showFiles("empty"), /No file changes\./);
+    assert.equal(filesNoticeFor(await showFiles("capped")).text, "Showing 300 of 352 changed files.");
+    assert.equal(filesNoticeFor(await showFiles("partial")).text, "Showing 4 of 352 changed files.");
+    assert.equal(filesNoticeFor(await showFiles("exact")), undefined);
+    assert.deepEqual(filesNoticeFor(await showFiles("cached")),
+      {error: "The file request timed out.", text: "Showing 300 previously loaded files."});
+    assert.deepEqual(emptyFileList((await showFiles("failed")).state),
+      {error: true, text: "Couldn’t load the file list. The file request timed out.", retry: true});
+    assert.deepEqual(emptyFileList((await showFiles("pending")).state), {text: "GitHub hasn’t produced this diff yet.", retry: true});
+    assert.equal(emptyFileList((await showFiles("empty")).state).text, "No file changes.");
   });
 
   test(platform + " offers browser access for a binary file without a text diff", async () => {
@@ -1886,13 +1888,13 @@ test("the conversation shows before the files and ticket, which load on their ow
     };
     return new Promise(resolve => { later[action] = resolve; });
   });
-  assert.match(await open("split", { title: "Split", updatedSha: "abc", baseRef: "main" }), /Loading files…/);
+  await open("split", { title: "Split", updatedSha: "abc", baseRef: "main" });
+  assert.equal(emptyFileList(open.state).text, "Loading files…");
   assert.deepEqual(calls.filter(action => action !== "cachedDetail"), ["detailFiles", "detailTicket", "detail"],
     "files and the ticket start with the conversation, not after it");
   later.detailFiles([{ path: "src/one.rs", additions: 1, deletions: 0 }]);
   await new Promise(resolve => setImmediate(resolve));
-  assert.doesNotMatch(open.html(), /Loading files…/);
-  assert.match(open.html(), /one\.rs/);
+  assert.deepEqual(listed(open), ["src/one.rs"]);
 });
 
 test("the Linear tab says loading from the cached detail on, and a refresh keeps the ticket", async () => {
@@ -1993,15 +1995,13 @@ for (const platform of ["desktop", "mobile"]) {
         files, preferences:{firstDetailTab:"conversation"},
       };
     });
-    const comparison = await open("p");
+    await open("p");
     assert.deepEqual(requests, [{id:"p", kind:"reviewChanges", reviewed:"old", head:"new"}]);
-    assert.match(comparison, /data-detail="fullDiff"/);
-    assert.match(comparison, /part-18\.js/);
-    assert.match(comparison, /part-19\.js/);
-    assert.doesNotMatch(comparison, /part-0\.js/);
-    const full = await open.click("fullDiff");
-    assert.match(full, /part-0\.js/);
-    assert.doesNotMatch(full, /data-detail="fullDiff"/);
+    assert.equal(scopeBanner(open.state).review, true);
+    assert.deepEqual(listed(open), ["part-18.js", "part-19.js"]);
+    await open.click("fullDiff");
+    assert.equal(listed(open).length, 20);
+    assert.equal(scopeBanner(open.state), undefined);
     assert.equal(requests.length, 1);
   });
 }
@@ -2011,11 +2011,11 @@ test("iPhone file-list Done opens bookmarks and then returns to the pull request
     pr:{id:"p"}, files:[{path:"marked.js"}, {path:"unmarked.js"}], bookmarks:["marked.js"],
   } : null);
   await open("p");
-  const files = await open.click("tab", "files");
-  assert.match(files, /<div class="file-stepper"><button[^>]*data-detail="finishFiles"\s+title="Opens bookmarked files">Done/);
+  await open.click("tab", "files");
+  assert.deepEqual(fileStepperView(open.state), {done: {title: "Opens bookmarked files"}});
   const bookmarked = await open.click("finishFiles");
   assert.match(bookmarked, /1 bookmarked/);
-  assert.doesNotMatch(bookmarked, /unmarked\.js/);
+  assert.deepEqual(listed(open), ["marked.js"]);
   const overview = await open.click("finishFiles");
   assert.match(overview, /class="phone-files-link"/);
   assert.doesNotMatch(overview, /data-detail="finishFiles"/);
@@ -2032,14 +2032,13 @@ test("iPhone re-review Done only considers bookmarks in the comparison", async (
         files:[outside, inside], bookmarks,
       };
     });
-    const comparison = await open("p");
-    assert.match(comparison, /Changes since my last review/);
-    assert.match(comparison, /data-detail="finishFiles"/);
+    await open("p");
+    assert.equal(reviewingChanges(open.state), true);
+    assert.ok(fileStepperView(open.state).done);
     const finished = await open.click("finishFiles");
     if (bookmarks.includes(inside.path)) {
       assert.match(finished, /1 bookmarked/);
-      assert.match(finished, /inside\.js/);
-      assert.doesNotMatch(finished, /outside\.js/);
+      assert.deepEqual(listed(open), ["inside.js"]);
       assert.match(await open.click("finishFiles"), /class="phone-files-link"/);
     } else {
       assert.match(finished, /class="phone-files-link"/);
@@ -2055,10 +2054,10 @@ test("an unavailable comparison opens the full diff and explains the fallback", 
       files:[{path:"full.js"}], preferences:{firstDetailTab:"conversation"},
     };
   });
-  const html = await open("p");
-  assert.match(html, /Showing the full diff/);
-  assert.match(html, /full\.js/);
-  assert.doesNotMatch(html, /data-detail="fullDiff"/);
+  await open("p");
+  assert.match(open.state.scopeNotice, /Showing the full diff/);
+  assert.deepEqual(listed(open), ["full.js"]);
+  assert.equal(scopeBanner(open.state).review, undefined);
 });
 
 test("a late review comparison cannot replace a different PR", async () => {
@@ -2138,7 +2137,8 @@ test("iPhone follows new heads in the active review comparison and respects Show
   await open("p", row());
   await open.click("file", "edited.js");
   head = "two";
-  assert.match(await open("p", row()), /data-detail="fullDiff"/);
+  await open("p", row());
+  assert.equal(reviewingChanges(open.state), true);
   assert.equal(open.phoneRoute().path, "edited.js");
   assert.equal(open.phoneRoute().commit, "reviewed...two");
   await open.click("fullDiff");
@@ -2149,7 +2149,8 @@ test("iPhone follows new heads in the active review comparison and respects Show
   await open.click("backFiles");
   await open.dispatch("change", {target:{dataset:{detailInput:"commit"}, value:"reviewed...three"}});
   head = "rewritten";
-  assert.match(await open("p", row()), /Showing the full diff/);
+  await open("p", row());
+  assert.match(open.state.scopeNotice, /Showing the full diff/);
   assert.equal(open.phoneRoute().commit, undefined);
   assert.deepEqual(requests, ["one","two","three","rewritten"]);
 });
@@ -2181,8 +2182,7 @@ test("a second iPhone push keeps the original comparison while the first push lo
   pending.resolve([file("two.js")]);
   await firstPush;
   assert.equal(open.phoneRoute().commit, "old...three");
-  assert.match(open.html(), /three\.js/);
-  assert.doesNotMatch(open.html(), /two\.js|full\.js/);
+  assert.deepEqual(listed(open), ["three.js"]);
 });
 
 test("stepping changes into the next file scrolls the Mac file list to that file", async () => {
@@ -2199,7 +2199,7 @@ test("stepping changes into the next file scrolls the Mac file list to that file
   open.queryAll(selector => selector.includes(".mac-file-row") ? paths.map(row) : []);
   await open.shortcut("nextChange");
   await open.shortcut("nextChange");
-  assert.match(open.html(), /data-value="b.js" title="b.js" aria-current="true"/);
+  assert.equal(open.state.path, "b.js");
   assert.equal(rows.scrollTop, 460);
 });
 
@@ -2267,14 +2267,16 @@ test("a moved pull request loads its new revision without a sync, and retries a 
   await race("selected", row);
   await settle();
   assert.deepEqual(race.calls(), ["detailFiles", "detail", "detailFiles", "detail"]);
-  assert.match(await race.click("tab", "files"), /old\.js/);
+  await race.click("tab", "files");
+  assert.deepEqual(listed(race), ["old.js"]);
 
   // Still failing after that: show the error, and Retry tries once more.
   const stuck = screen({ failures: Infinity });
   await stuck("selected", row);
   await settle();
   assert.deepEqual(stuck.calls(), ["detailFiles", "detail", "detailFiles", "detail"]);
-  assert.match(await stuck.click("tab", "files"), /Couldn’t load the file list\. The pull request revision changed/);
+  await stuck.click("tab", "files");
+  assert.match(emptyFileList(stuck.state).text, /Couldn’t load the file list\. The pull request revision changed/);
   stuck.reset();
   await stuck.click("reload");
   await settle();
