@@ -41,6 +41,7 @@ First-party contracts: [OAuth App expiry, device flow, and refresh](https://docs
 
 ## Renew or reconnect
 
+- **Missing private PRs after browser sign-in:** On GitHub’s authorization screen, grant MergeRight access to each organization you want in your inbox. Choose **Request** if an organization owner needs to approve access. After sign-in, use [GitHub → Authorized OAuth Apps](https://github.com/settings/applications), select **MergeRight**, and check **Organization access**. If the organization uses SAML SSO, start an SSO session before authorizing the app. Refresh the MergeRight inbox after access is granted.
 - **PAT:** Create a replacement with the permissions you need, then enter it in Settings for the same GitHub.com account. MergeRight never sends a PAT to the refresh endpoint.
 - **Optional device sign-in:** After access expires, the next authenticated action refreshes the pair if the stored refresh token is still usable and the configured client ID matches. The system credential store holds both tokens and their deadlines in one entry. Older device sign-ins that saved only an access token cannot recover a discarded refresh token; reconnect only if GitHub rejects that token.
 - **Refresh denied or expired:** Sign in again in Settings with the appropriate client ID, or enter a PAT. If GitHub consumed the old pair but the app exited before saving the replacement, sign-in is also required.

@@ -175,6 +175,14 @@ function accountRow(account, state, desktop) {
     `data-settings-swipe="account" data-settings-account="${escape(account.id)}"`);
 }
 
+function organizationAccessHelp(state) {
+  return state.oauthAvailable && state.accounts.length
+    ? row(`<p class="settings-small">Missing organization PRs after signing in with GitHub?
+      ${externalLink("Manage MergeRight’s organization access", "https://github.com/settings/applications")}
+      and refresh your inbox.</p>`)
+    : "";
+}
+
 const linearKeyURL = "https://linear.app/settings/account/security";
 
 function linear(state, replace, desktop) {
@@ -228,7 +236,8 @@ function desktopPane(pane, state, replaceLinear, mac) {
     case "accounts":
       return group("Signed in", state.accounts.map((account) => accountRow(account, state, true)).join("") ||
         row('<span class="settings-value">No accounts yet.</span>')) +
-        group("", row(action("Add Account…", "addAccount"))) + linear(state, replaceLinear, true);
+        group("", row(action("Add Account…", "addAccount")) + organizationAccessHelp(state)) +
+        linear(state, replaceLinear, true);
     case "sync": {
       const options = (items) => items.map((value) => [value, value < 60 ? `${value} seconds` : `${Math.trunc(value / 60)} minutes`]);
       return group("Polling", picker("While active", "pollIntervalSeconds", options([30, 60, 90, 180, 300]), prefs) +
@@ -287,7 +296,7 @@ function desktopPane(pane, state, replaceLinear, mac) {
 function mobileSettings(state, replaceLinear) {
   const prefs = state.preferences;
   return group("Accounts", state.accounts.map((account) => accountRow(account, state, false)).join("") +
-    row(action("Add or replace an account", "addAccount", "", "settings-text"))) +
+    row(action("Add or replace an account", "addAccount", "", "settings-text")) + organizationAccessHelp(state)) +
     linear(state, replaceLinear, false) +
     group("Filters", toggle("Hide pull requests opened by bots", "hideBotAuthors", prefs) +
       toggle("Hide drafts", "hideDrafts", prefs) +
@@ -646,7 +655,7 @@ export function createSettings({ dialog, engine, desktop, mac = desktop, onUpdat
         article.innerHTML = `<div class="settings-welcome settings-hero">
           <span class="settings-badge" aria-hidden="true">${icon("check")}</span>
           <h2 id="settings-title">You're in, ${escape(justSignedIn)}</h2>
-          <p class="settings-welcome-subtitle">The first sync pulls every open pull request you author, review or watch. Add more accounts any time in Settings → Accounts.</p>
+          <p class="settings-welcome-subtitle">The first sync loads open pull requests you author, review or watch from repositories MergeRight can access. Add more accounts any time in Settings → Accounts.</p>
           <ul class="settings-keys">
             <li><kbd>${refresh}</kbd>Refresh</li>
             <li><kbd>${buckets}</kbd>Switch bucket</li>
@@ -701,7 +710,8 @@ export function createSettings({ dialog, engine, desktop, mac = desktop, onUpdat
     return `<div class="settings-signin-choices" role="group" aria-label="GitHub sign-in choices">
       ${action("Sign in with GitHub", "deviceCode", "", "settings-primary", !state.oauthAvailable)}
       ${action("Use a personal access token", "chooseToken", "", "settings-primary")}
-      ${state.oauthAvailable ? "" : `<p class="settings-small">Sign in with GitHub is unavailable in this build.
+      ${state.oauthAvailable ? `<p class="settings-small">On GitHub, grant MergeRight access to each organization whose private pull requests you want to see.</p>`
+        : `<p class="settings-small">Sign in with GitHub is unavailable in this build.
         The build needs a GitHub OAuth app with device flow enabled and its public client ID configured as
         <code>MERGERIGHT_GITHUB_CLIENT_ID</code>.</p>`}
     </div>`;
@@ -721,6 +731,9 @@ export function createSettings({ dialog, engine, desktop, mac = desktop, onUpdat
     return `<div class="settings-device"><div>Enter this code on ${escape(hostname(attempt.verificationUri))}:</div>
       <div class="settings-device-code"><code>${escape(attempt.userCode)}</code>${action("Copy", "copyCode")}</div>
       ${externalLink(mac ? "Open GitHub" : "Open github.com/login/device", attempt.verificationUri)}
+      <div class="settings-small">On GitHub’s authorization screen, look for <strong>Organization access</strong>.
+        Choose <strong>Grant</strong> for each organization you want in MergeRight,
+        or <strong>Request</strong> if an organization owner needs to approve access.</div>
       <div class="settings-small">Waiting for you to authorize… ${action("Cancel", "cancelDevice", "", "settings-text")}</div>
     </div>`;
   }

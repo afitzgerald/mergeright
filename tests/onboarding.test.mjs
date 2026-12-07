@@ -38,9 +38,11 @@ test("device authorization waits before polling GitHub.com and honors slow down"
   click("continue");
   assert.doesNotMatch(article.innerHTML, /name="host"/);
   assert.match(article.innerHTML, /data-settings="deviceCode"[^>]*>Sign in with GitHub<\/button>\s*<button[^>]*data-settings="chooseToken"[^>]*>Use a personal access token<\/button>/);
+  assert.match(article.innerHTML, /grant MergeRight access to each organization/);
   click("deviceCode");
   await new Promise(resolve => setImmediate(resolve));
   assert.match(article.innerHTML, /ABCD-1234/);
+  assert.match(article.innerHTML, /Organization access[\s\S]*<strong>Grant<\/strong>[\s\S]*<strong>Request<\/strong>/);
   assert.equal(scheduled[0].delay, 1_000);
   assert.equal(calls.length, 1);
   await scheduled[0].poll();
