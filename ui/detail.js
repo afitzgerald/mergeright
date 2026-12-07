@@ -27,16 +27,13 @@ import { createReadingZoom, zoomKeyStep } from "./reading-zoom.js";
 import { fileListDivider, installFileListResizing } from "./pane-resize.js";
 import { mountSplitScroll, splitScrollbars } from "./split-scroll.js";
 
-import {lineTarget, lineLabel, macInlineComposer} from "./diff-comment.js";
-import {captureIphoneInlineSheet, iphoneInlineComposer, openIphoneInlineSheet} from "./iphone-inline.js";
+import {lineTarget, lineLabel} from "./diff-comment.js";
+import * as diffModel from "./detail-model-diff.js";
+import { button, createDiffStreamMarkup, reviewButton } from "./detail-diff-stream.js";
+import {captureIphoneInlineSheet, openIphoneInlineSheet} from "./iphone-inline.js";
 
 // Matches github::REVISION_CHANGED: the pull request moved while it was loading.
 const revisionChanged = "The pull request revision changed. Sync the inbox and try again.";
-
-function reviewButton(title, action, glyph, { kind = "", value = "", hiddenTitle = false, disabled = false, pressed, symbol, label = title } = {}) {
-  return `<button class="review-control ${kind}" type="button" aria-label="${escape(title)}" title="${escape(title)}"
-    data-detail="${action}" data-value="${escape(value)}"${pressed === undefined ? "" : ` aria-pressed="${pressed}"`} ${disabled ? "disabled" : ""}>${glyph ? icon(glyph, "", symbol) : ""}<span ${hiddenTitle ? 'class="sr-only"' : ""}>${escape(label)}</span></button>`;
-}
 
 
 function commentAuthor(item, displayNames) {
@@ -46,10 +43,6 @@ function commentAuthor(item, displayNames) {
 function authorMonogram(name) {
   return name.split(/[ _-]+/).filter(Boolean).slice(0, 2)
     .map(word => graphemes.segment(word).containing(0).segment).join("").toUpperCase() || "?";
-}
-
-function button(title, action, value = "", kind = "secondary") {
-  return `<button class="${kind}" type="button" data-detail="${action}" data-value="${escape(value)}">${escape(title)}</button>`;
 }
 
 function form(kind, title, attributes = "", placeholder = "Write a comment…", body = "") {
@@ -125,71 +118,6 @@ function annotationLine(lines, annotation) {
   return lines[start]?.right <= annotation.endLine ? lines[start] : undefined;
 }
 
-function patchView(file, threads, split, wrap, highlightsSyntax, hideWhitespace, {target, queued, mobile, allowsComments, inlineError, expandedThreads, rows, context, renderThread, annotations}) {
-  const byLine = new Map();
-  for (const thread of threads) {
-    if (thread.path !== file.path || !thread.line || thread.outdated || thread.subjectType === "FILE") continue;
-    const key = `${thread.side ?? "RIGHT"}:${thread.line}`;
-    const list = byLine.get(key) ?? [];
-    list.push(thread);
-    byLine.set(key, list);
-  }
-  const pendingByLine = new Map();
-  queued.forEach((comment, index) => {
-    if (comment.subjectType === "FILE") return;
-    if (comment.path !== file.path) return;
-    const key = `${comment.side}:${comment.line}`;
-    const list = pendingByLine.get(key) ?? [];
-    list.push({comment, index});
-    pendingByLine.set(key, list);
-  });
-  function inline(line) {
-    const anchor = commentAnchor(line);
-    if (!allowsComments || !anchor?.line || line.id < 0) return "";
-    return `<button type="button" data-detail="inlineForm" data-value="${anchor.side}:${anchor.line}" class="diff-comment" aria-label="Comment on ${anchor.side === "LEFT" ? "deleted " : ""}line ${anchor.line}">+</button>`;
-  }
-  function selection(line) {
-    const anchor = commentAnchor(line);
-    return !mobile && target && target.side === anchor?.side && anchor.line >= (target.startLine ?? target.line) && anchor.line <= target.line ? " comment-selected" : "";
-  }
-  function attached(...locations) {
-    if (!allowsComments) return "";
-    let existing = "";
-    let pending = "";
-    let composingLine;
-    for (const [line, side] of locations) {
-      const number = lineAnchor(line, side)?.line;
-      if (!number) continue;
-      const key = `${side}:${number}`;
-      existing += (byLine.get(key) ?? []).map((thread, index) => renderThread(thread, {
-        inDiff: true, showOutdated: !mobile, expanded: expandedThreads.has(thread.id),
-        anchor: index === 0 ? key : undefined,
-      })).join("");
-      if (side === "RIGHT") existing += (annotations?.get(number) ?? []).map(item =>
-        `<aside class="check-annotation"><strong>${escape(label(item.level))} · ${escape(item.checkName)}</strong>
-          <p>${escape(item.message)}</p></aside>`).join("");
-      pending += (pendingByLine.get(key) ?? []).map(({comment, index}) =>
-        `<article class="pending-line"><strong>Pending</strong> ${comment.startLine ? `Lines ${escape(lineLabel(comment))}` : ""}
-          <p>${escape(comment.body)}</p>${button("Remove", "removeLine", index)}</article>`).join("");
-      if (target?.line === number && target.side === side) composingLine = line;
-    }
-    const inlineThreads = existing || pending ? `<div class="diff-thread-stack">${existing}${pending}</div>` : "";
-    if (!composingLine) return inlineThreads;
-    // Threads, queued comments and the composer share one block.
-    if (!mobile) return `<div class="diff-thread-stack">${existing}${pending}${macInlineComposer(target, queued.length)}</div>`;
-    const sheetThreads = mobile ? (byLine.get(`${target.side}:${target.line}`) ?? [])
-      .map(thread => renderThread(thread, {inDiff:true, inSheet:true})).join("") : "";
-    const composer = mobile ? iphoneInlineComposer({...target, code: composingLine.text, kind: composingLine.type,
-      threadsMarkup: sheetThreads, queuedMarkup: pending, error: inlineError}) : macInlineComposer(target, queued.length);
-    return inlineThreads + composer;
-  }
-  return renderPatch(file, {
-    split, wrap, highlightsSyntax, hideWhitespace, rows, context, maxLines: Infinity,
-    emptyMessage: "GitHub did not provide a patch for this file.",
-    rowClass: selection, renderAccessory: inline, renderAttachment: attached,
-  });
-}
-
 export function createDetail({ element, host = element, state: shared = createDetailState(), mountIslands, engine, onClose, onUpdate, onSelect, onSwipePR, rowFor, onApprovalHeld, onApprovalUndone,
   loadPilot = loadControls, getDesktopMenu,
   loadTicketView = () => import("./screens/ticket-view-entry.js") }) {
@@ -199,12 +127,7 @@ export function createDetail({ element, host = element, state: shared = createDe
   let request = 0;
   let resynced;
   const fileListMemories = new Map();
-  let split;
-  let wrap = true;
-  let hideWhitespace = false;
   const { expandedThreads } = shared;
-  const outdatedExpanded = new Map();
-  let outdatedSheetPath;
   let lastCommentAnchor;
   let message = "";
   let mergeInfoRequest = 0;
@@ -223,13 +146,8 @@ export function createDetail({ element, host = element, state: shared = createDe
   function followsComparison(route) { return Boolean(route?.followRevision && route.commit?.includes("...")); }
   function fileRef() { return reviewingChanges() ? source().updatedSha : shared.commit ?? source().updatedSha; }
   let selectedChecks;
-  const renderedMarkdown = new Set();
-  let settings = {};
   let failureRevision;
-  let diffFind = false;
-  let diffMenuVisible = false;
   const diffSearch = createDiffSearch();
-  let changePosition;
   let changeLanding;
   const changeGroupCache = new Map();
   let diffPreferences;
@@ -241,7 +159,7 @@ export function createDetail({ element, host = element, state: shared = createDe
   const mac = document.body.classList.contains("mac");
   Object.assign(shared, { mobile, mac });
   const syncFileDivider = mobile ? undefined : installFileListResizing(element, {
-    getWidth: () => settings.fileListWidth,
+    getWidth: () => shared.settings.fileListWidth,
     saveWidth: width => saveReadingPreference("fileListWidth", width),
     reportError: cause => showMessage(String(cause)),
   });
@@ -252,6 +170,7 @@ export function createDetail({ element, host = element, state: shared = createDe
   const readingZoom = createReadingZoom(element, { mobile, save: saveReadingZoom });
   let streamTimer;
   let streamItems = [];
+  let plainDiff = "";
   let splitScroll;
   let splitScope;
   let contextRenderPending = false;
@@ -302,6 +221,18 @@ export function createDetail({ element, host = element, state: shared = createDe
     render();
     restoreScroll(position);
   } });
+  const diffMarkup = createDiffStreamMarkup({
+    state: shared, rebuilt, filePreview, diffContext, renderThread, annotationsFor, inlineKey,
+    message: () => message, streamScope: () => streamScope(),
+    streamFiles,
+  });
+  const { buildStreamItems, prepareStreamFile, effectiveFile, searchableFiles, filePanel } = diffMarkup;
+  shared.outdatedCards = diffMarkup.outdatedCards;
+  shared.diffQuery = () => diffSearch.query;
+  function streamFiles(files) { publishIndicators(); return diffModel.streamFiles(shared, files); }
+  const outdatedThreads = path => diffModel.outdatedThreads(shared, path);
+  const visiblePreviewKind = () => diffModel.visiblePreviewKind(shared);
+  const canJumpToThread = () => diffModel.canJumpToThread(shared);
   observePreviewImages(element);
   observeAttachments(element, engine, () => shared.selected);
   const labelPicker = createDetailLabelPicker({
@@ -355,7 +286,7 @@ export function createDetail({ element, host = element, state: shared = createDe
   function syncIslands() {
     // What the action bar and merge sheet read that detail.js keeps in its closure.
     shared.message = message;
-    shared.defaultMergeMethod = settings.defaultMergeMethod;
+    shared.defaultMergeMethod = shared.settings.defaultMergeMethod;
     shared.failures = fileIndicators.failureState();
     if (!mountIslands) return;
     for (const old of islandHosts) {
@@ -447,7 +378,7 @@ export function createDetail({ element, host = element, state: shared = createDe
     inlineDrafts.clear();
     rebuilt.clear();
     filePreview.clear();
-    renderedMarkdown.clear();
+    shared.renderedMarkdown.clear();
     ticketView?.unmount();
     ticketHost = ticketView = ticketMount = undefined;
     if (shared.selected !== id) resynced = undefined;
@@ -466,21 +397,21 @@ export function createDetail({ element, host = element, state: shared = createDe
       if (fileListMemories.size > 48) fileListMemories.delete(fileListMemories.keys().next().value);
     }
     shared.fileFolds.clear();
-    changePosition = undefined;
+    shared.changePosition = undefined;
     changeLanding = undefined;
     changeGroupCache.clear();
     expandedThreads.clear();
     lastCommentAnchor = undefined;
-    outdatedExpanded.clear();
-    outdatedSheetPath = undefined;
+    shared.outdatedExpanded.clear();
+    shared.outdatedSheetPath = undefined;
     selectDraft(shared, id);
     shared.mergeVisible = false;
     shared.mergeLater = shared.queueDetail = undefined;
     mergeInfoRequest++;
     diagnostics.clear();
     expandedCheckDetails.clear();
-    diffFind = false;
-    diffMenuVisible = false;
+    shared.diffFind = false;
+    shared.diffMenuVisible = false;
     diffSearch.setQuery("");
     shared.quiet = false;
     shared.descriptionExpanded = false;
@@ -500,9 +431,9 @@ export function createDetail({ element, host = element, state: shared = createDe
     element.scrollTop = 0;
     if (id) {
       // Known before the detail arrives, so the loading header is drawn at the reading zoom.
-      settings = {...diffPreferences, ...readingPreferences};
-      split = undefined;
-      wrap = undefined;
+      shared.settings = {...diffPreferences, ...readingPreferences};
+      shared.split = undefined;
+      shared.wrap = undefined;
       await load(route);
     } else {
       request++;
@@ -515,11 +446,11 @@ export function createDetail({ element, host = element, state: shared = createDe
     shared.data = next;
     mergeSelectedChecks();
     syncInboxConflict();
-    settings = {...next.preferences, ...diffPreferences, ...readingPreferences};
+    shared.settings = {...next.preferences, ...diffPreferences, ...readingPreferences};
     applyReadingPreferences();
     if (firstLoad && !route?.ticket) {
       const initial = document.body.classList.contains("focus-mode") ? "files"
-        : rememberedTabs.get(shared.selected) ?? settings.firstDetailTab;
+        : rememberedTabs.get(shared.selected) ?? shared.settings.firstDetailTab;
       if (!mobile && ["conversation", "files", "checks", "ticket", "stack"].includes(initial)) {
         shared.tab = initial === "stack" && !stackItems().length ? "conversation" : initial;
       }
@@ -826,18 +757,13 @@ export function createDetail({ element, host = element, state: shared = createDe
 
 
 
-  function canJumpToThread() {
-    return shared.tab === "files" && shared.path && !shared.commit && !isFolded(shared.path) && shared.fileContents === undefined && !visiblePreviewKind() &&
-      shared.data?.threads?.some(thread => thread.path === shared.path && thread.line);
-  }
-
   function commentTargets(file, unresolvedOnly = false) {
     if (!file?.patch) return [];
     const known = new Set((shared.data.threads ?? []).filter(thread =>
       thread.path === file.path && thread.line && (!unresolvedOnly || !thread.resolved))
       .map(thread => `${thread.side ?? "RIGHT"}:${thread.line}`));
     const anchors = new Map();
-    for (const pair of patchRows(file, split, hideWhitespace)) {
+    for (const pair of patchRows(file, shared.split, shared.hideWhitespace)) {
       for (const line of new Set(pair)) {
         if (!line) continue;
         for (const [side, number] of [["LEFT", line.left], ["RIGHT", line.right]]) {
@@ -869,7 +795,7 @@ export function createDetail({ element, host = element, state: shared = createDe
   // each paint: navigation context, merge status for the verdict, and the stack chain.
   function publishPhone(pr, onDetail) {
     shared.phone = {
-      onDetail, menu: diffMenuVisible,
+      onDetail, menu: shared.diffMenuVisible,
       files: shared.tab === "files" && !shared.path ? fileList().length : 0,
       canJump: Boolean(canJumpToThread()),
       merge: mergeBlock(pr), stackBlock: stackMergeBlock(pr), own: Boolean(authoredByViewer(pr)),
@@ -882,6 +808,7 @@ export function createDetail({ element, host = element, state: shared = createDe
       selectCheckIndicators(shared.tab === "files");
     } else fileIndicators.select();
     contextRenderPending = false;
+    plainDiff = "";
     const menu = detailMenu;
     const restoreMenuOrigin = menu?.id === shared.selected && menu?.generation === request && menu?.tab === shared.tab;
     closeDetailMenu();
@@ -925,7 +852,6 @@ export function createDetail({ element, host = element, state: shared = createDe
     const focused = !mobile && document.body.classList.contains("focus-mode");
     const visible = Boolean(shared.data);
     const phoneDiff = mobile && shared.tab === "files" && shared.path && visible;
-    const diffMenuFile = phoneDiff && diffMenuVisible && scopedFiles().find(file => file.path === shared.path);
     const showingTicket = visibleTab() === "ticket";
     const readingKey = (visible || mobile && shared.loading || showingTicket) && onDetail
       ? mobile || visibleTab() === "conversation" ? "conversationZoom" : "ticketZoom"
@@ -937,12 +863,7 @@ export function createDetail({ element, host = element, state: shared = createDe
       `}
       ${phoneDiff && shared.commit && !reviewingChanges() ? `<div class="phone-commit-banner">${icon("merge", "", "arrow.triangle.branch")}
         <span>Commit ${escape(shared.commit.slice(0, 7))} only · comment on all commits</span></div>` : ""}
-      ${phoneDiff && diffFind ? diffFindBar() : ""}
-      ${phoneDiff && !shared.commit && outdatedThreads(shared.path).length ?
-        `<div class="phone-outdated-slot">${outdatedPanel(shared.path)}</div>` : ""}
-      ${diffMenuFile ? `<div class="phone-diff-menu">
-        <button type="button" class="phone-diff-menu-scrim" data-detail="diffMenu" tabindex="-1" aria-label="Close diff options"></button>
-        <div class="diff-menu-panel" role="group" aria-label="Diff options">${fileDiffTools(diffMenuFile)}</div></div>` : ""}
+      ${phoneDiff ? '<div data-island="diffFind" data-phone></div><div data-island="outdated"></div><div data-island="diffMenu"></div>' : ""}
       <p class="review-message" role="status" ${message ? "" : "hidden"}>${escape(message)}</p>
       <div class="review-content ${mobile && !onDetail ? "phone-destination" : ""}" aria-busy="${shared.loading}">
         ${visible ? `${shared.error ? `<p class="error">${escape(shared.error)} ${button("Retry", "reload")}</p>` : ""}
@@ -953,11 +874,11 @@ export function createDetail({ element, host = element, state: shared = createDe
       ${mobile && visible && shared.tab === "files" ? '<div data-island="fileStepper"></div>' : ""}
       ${!mobile && visible && visibleTab() === "conversation" && !/merged|closed/i.test(shared.data.state ?? pr.state ?? "") ? '<div data-island="commentForm"></div>' : ""}
       ${shared.mergeVisible ? '<div data-island="mergeConfirmation"></div>' : mobile && shared.composer ? '<div data-island="reviewComposer"></div>' : ""}
-      ${mobile && shared.tab === "files" && shared.path === outdatedSheetPath && outdatedSheetPath ? outdatedSheet() : ""}
+      ${mobile && shared.tab === "files" && shared.path === shared.outdatedSheetPath && shared.outdatedSheetPath ? '<div data-island="outdatedSheet"></div>' : ""}
     `, showingTicket);
     syncFileDivider?.();
     if (focusedDivider) element.querySelector(fileListDivider)?.focus({ preventScroll: true });
-    readingZoom.mount(element.querySelector(".review-content"), readingKey, settings[readingKey]);
+    readingZoom.mount(element.querySelector(".review-content"), readingKey, shared.settings[readingKey]);
     const note = element.querySelector(".review-composer .composer-message");
     if (note) {
       note.textContent = message;
@@ -969,18 +890,18 @@ export function createDetail({ element, host = element, state: shared = createDe
     }
     const host = element.querySelector(".diff-stream-scroll");
     if (host) {
-      const fontSize = Number(settings.diffFontSize ?? 12);
+      const fontSize = Number(shared.settings.diffFontSize ?? 12);
       const scope = streamScope();
-      if (!wrap && split) {
+      if (!shared.wrap && shared.split) {
         splitScroll = mountSplitScroll(host, splitScope === scope ? splitOffsets : undefined);
         splitScope = scope;
-      } else if (!wrap) {
+      } else if (!shared.wrap) {
         const columns = searchableFiles().reduce((widest, file) =>
-          Math.max(widest, patchColumns(file, hideWhitespace), contextColumns(diffContext.state(scope, file, hideWhitespace)?.expansion)), 0);
+          Math.max(widest, patchColumns(file, shared.hideWhitespace), contextColumns(diffContext.state(scope, file, shared.hideWhitespace)?.expansion)), 0);
         const paneWidth = (columns + (mobile ? 6 : 10)) * fontSize * 0.61 + 32;
         if (columns) host.style.setProperty("--diff-page-width", `${paneWidth}px`);
       }
-      stream.attach(host, scope, streamItems, shared.path, JSON.stringify([host.clientWidth, split, wrap, hideWhitespace, settings.diffFontSize]));
+      stream.attach(host, scope, streamItems, shared.path, JSON.stringify([host.clientWidth, shared.split, shared.wrap, shared.hideWhitespace, shared.settings.diffFontSize]));
       updateStreamFile(shared.path, host.scrollLeft > 0);
       if (focusedDiff) host.focus({ preventScroll: true });
     }
@@ -1002,12 +923,6 @@ export function createDetail({ element, host = element, state: shared = createDe
       const origin = menu.value ? fileListButton(menu.value) : element.querySelector(".header-title h2");
       origin?.focus({preventScroll:true});
     }
-  }
-
-  // File status badge: nothing for a modified file.
-  function fileStatusBadge(status) {
-    const badge = {removed: ["Deleted", "--danger"], added: ["Added", "--good"], renamed: ["Renamed", "--warning"], copied: ["Copied", "--warning"]}[status];
-    return badge ? `<span class="file-status-badge" style="--badge:var(${badge[1]})">${badge[0]}</span>` : "";
   }
 
 
@@ -1091,9 +1006,9 @@ export function createDetail({ element, host = element, state: shared = createDe
 
   function annotationLines(file) {
     const cached = annotationRows.get(file);
-    if (cached && cached.hideWhitespace === hideWhitespace) return cached.lines;
-    const lines = patchRows(file, false, hideWhitespace).flat().filter(line => Number.isInteger(line?.right));
-    annotationRows.set(file, {hideWhitespace, lines});
+    if (cached && cached.hideWhitespace === shared.hideWhitespace) return cached.lines;
+    const lines = patchRows(file, false, shared.hideWhitespace).flat().filter(line => Number.isInteger(line?.right));
+    annotationRows.set(file, {hideWhitespace: shared.hideWhitespace, lines});
     return lines;
   }
 
@@ -1130,13 +1045,6 @@ export function createDetail({ element, host = element, state: shared = createDe
   }
 
   const fileList = (fileFiles, info) => { publishIndicators(); return fileModel.fileList(shared, fileFiles, info); };
-
-  // The diff stream follows the file list's filter and scope, but keeps the open file.
-  function streamFiles(files = scopedFiles()) {
-    if (mobile) return files;
-    const listed = new Set(fileList(files).map(file => file.path));
-    return files.filter(file => listed.has(file.path) || file.path === shared.path);
-  }
 
   function fileListButton(filePath) {
     return [...element.querySelectorAll(".mac-file-row [data-detail=file]")].find(row => row.dataset.value === filePath);
@@ -1259,33 +1167,29 @@ export function createDetail({ element, host = element, state: shared = createDe
   }
 
   function updateCodeSize() {
-    const size = Number(settings.diffFontSize ?? 12);
+    const size = Number(shared.settings.diffFontSize ?? 12);
     element.style.setProperty("--diff-font-size", `${size >= 8 && size <= 32 ? size : 12}px`);
   }
 
   function applyReadingPreferences() {
-    split = !mobile && settings.diffLayout === "split";
-    wrap = settings.wrapLongLines === true;
-    const previousWhitespace = hideWhitespace;
-    hideWhitespace = settings.showWhitespaceChanges === false;
-    if (hideWhitespace !== previousWhitespace && changePosition?.ids && changePosition.path === shared.path) {
-      const file = searchableFiles().find(item => item.path === shared.path);
-      const groups = changeGroups(file?.patch, hideWhitespace);
-      const chosen = new Set(changePosition.ids);
-      const index = groups.findIndex(group => group.some(id => chosen.has(id)));
-      changePosition = index < 0 ? undefined : { path: shared.path, ids: groups[index], index, count: groups.length, edge: 0 };
+    shared.split = !mobile && shared.settings.diffLayout === "split";
+    shared.wrap = shared.settings.wrapLongLines === true;
+    const previousWhitespace = shared.hideWhitespace;
+    shared.hideWhitespace = shared.settings.showWhitespaceChanges === false;
+    if (shared.hideWhitespace !== previousWhitespace && shared.changePosition?.ids) {
+      shared.changePosition = diffModel.regroupedPosition(shared, searchableFiles().find(item => item.path === shared.path));
     }
     updateCodeSize();
   }
 
   function setDiffPreferences(next) {
     if (!next) return;
-    const changed = Object.keys(next).some(key => key !== "fileListWidth" && settings[key] !== next[key]);
-    const resize = next.fileListWidth !== undefined && next.fileListWidth !== settings.fileListWidth;
+    const changed = Object.keys(next).some(key => key !== "fileListWidth" && shared.settings[key] !== next[key]);
+    const resize = next.fileListWidth !== undefined && next.fileListWidth !== shared.settings.fileListWidth;
     diffPreferences = { ...next };
     if (!changed && !resize) return;
     // A zoom pinched this session wins over the stored one until its save comes back.
-    settings = {...settings, ...next, ...readingPreferences};
+    shared.settings = {...shared.settings, ...next, ...readingPreferences};
     if (resize) syncFileDivider?.();
     if (!changed) return;
     applyReadingPreferences();
@@ -1305,9 +1209,9 @@ export function createDetail({ element, host = element, state: shared = createDe
   function saveReadingZoom(key, value) {
     const id = shared.selected;
     const save = Symbol();
-    confirmedReadingPreferences[key] ??= settings[key] ?? 1;
+    confirmedReadingPreferences[key] ??= shared.settings[key] ?? 1;
     readingSaves.set(key, save);
-    readingPreferences[key] = settings[key] = value;
+    readingPreferences[key] = shared.settings[key] = value;
     readingSaveQueue = readingSaveQueue.then(async () => {
       let failure;
       try {
@@ -1319,7 +1223,7 @@ export function createDetail({ element, host = element, state: shared = createDe
       if (readingSaves.get(key) !== save) return;
       readingSaves.delete(key);
       const confirmed = confirmedReadingPreferences[key];
-      readingPreferences[key] = settings[key] = confirmed;
+      readingPreferences[key] = shared.settings[key] = confirmed;
       if (confirmed !== value) readingZoom.restore(key, confirmed);
       if (failure && shared.selected === id) showMessage(String(failure));
     });
@@ -1343,86 +1247,16 @@ export function createDetail({ element, host = element, state: shared = createDe
     if (continuous) {
       prepareStreamFile(chosen, 400);
       streamItems = buildStreamItems(streamFiles(files), bookmarks);
+    } else if (chosen) {
+      // No browser (Node tests): draw the file as one string so its side effects still run.
+      plainDiff = diffMarkup.filePanel(chosen, bookmarks);
     }
-    const diffTools = !mobile && chosen ? `<div data-change-walk-slot>${changeWalkBar()}</div>${diffFind ? diffFindBar() : ""}` : "";
     return `<div data-island="files"></div><div class="files-layout ${chosen ? "file-selected" : ""}${continuous ? " continuous-files" : ""}">
       <div data-island="fileList"></div>
       ${!mobile && chosen ? '<div class="pane-resize file-list-divider" data-pane-resize="files" role="separator" aria-label="File list width" aria-orientation="vertical" aria-controls="mac-files-pane" tabindex="0"></div>' : ""}
-      ${continuous ? `<section class="diff-stream" aria-label="Changed file diffs">
-        ${diffTools}
-        <div class="diff-stream-body"><div class="diff-stream-sticky" hidden></div>
-          <div class="diff-stream-scroll${split ? " split-stream" : ""}" tabindex="0" aria-label="Scroll through file diffs">
-            <div class="diff-stream-canvas"></div>${split && !wrap ? splitScrollbars() : ""}
-          </div></div></section>`
-        : chosen ? `<section>${diffTools}${filePanel(chosen, bookmarks)}</section>` : files.length ? '<p class="muted file-hint">Select a file to see its diff.</p>' : ""}
+      ${continuous ? '<div data-island="diff"></div>'
+        : files.length && !chosen ? '<p class="muted file-hint">Select a file to see its diff.</p>' : ""}
     </div>`;
-  }
-
-  function outdatedPanel(filePath) {
-    if (shared.commit) return "";
-    const threads = outdatedThreads(filePath);
-    if (!threads.length) return "";
-    const unresolved = threads.filter(thread => !thread.resolved).length;
-    const count = threads.length;
-    const title = `${count} comment${count === 1 ? "" : "s"} on ${mobile ? "changed code" : "code that has since changed"}`;
-    const label = escape(title) + (unresolved ? ` <span class="thread-unresolved">· ${unresolved} unresolved</span>` : "");
-    if (mobile) {
-      return `<button type="button" class="outdated-bar" data-detail="outdated">${icon("bubble")}${label}${icon("chevron")}</button>`;
-    }
-    if (!outdatedExpanded.has(filePath)) outdatedExpanded.set(filePath, unresolved > 0);
-    return `<details class="outdated-strip" data-outdated-path="${escape(filePath)}" ${outdatedExpanded.get(filePath) ? "open" : ""}>
-      <summary>${icon("chevron", "", "chevron.right")}${label}</summary>${outdatedCards(threads)}</details>`;
-  }
-
-  function outdatedThreads(filePath) {
-    return (shared.data?.threads ?? []).filter(thread => thread.path === filePath &&
-      thread.subjectType !== "FILE" && (thread.outdated || !thread.line));
-  }
-
-  function fileConversation(filePath, draft) {
-    if (shared.commit) return "";
-    const threads = (shared.data.threads ?? []).filter(thread => thread.path === filePath && thread.subjectType === "FILE");
-    const pending = shared.queued.map((comment, index) => comment.path === filePath && comment.subjectType === "FILE"
-      ? `<article class="pending-line"><strong>Pending file comment</strong><p>${escape(comment.body)}</p>${button("Remove", "removeLine", index)}</article>` : "");
-    const cards = threads.map(thread => renderThread(thread, {inDiff: true, expanded: expandedThreads.has(thread.id)}));
-    const controls = draft?.subjectType === "FILE" ? macInlineComposer(draft, shared.queued.length) : "";
-    return [...cards, ...pending, controls].join("");
-  }
-
-  function outdatedCards(threads, inSheet = false) {
-    return threads.map(thread => {
-      const hunk = thread.comments?.[0]?.diffHunk;
-      return (hunk ? `<pre class="outdated-hunk">${escape(hunk)}</pre>` : "") +
-        renderThread(thread, {inDiff: true, inSheet, showOutdated: false, expanded: expandedThreads.has(thread.id)});
-    }).join("");
-  }
-
-  function outdatedSheet() {
-    const threads = shared.commit ? [] : outdatedThreads(outdatedSheetPath);
-    if (!threads.length) return "";
-    return `<dialog class="review-sheet outdated-sheet" aria-label="Changed since commented">
-      <button class="iphone-inline-handle" type="button" tabindex="-1" aria-hidden="true"><span></span></button>
-      <header class="iphone-inline-header"><h3>Changed since commented</h3>${button("Done", "outdatedDone")}</header>
-      <div class="iphone-inline-scroll"><p class="review-message" role="status" ${message ? "" : "hidden"}>${escape(message)}</p>${outdatedCards(threads, true)}</div></dialog>`;
-  }
-
-  const renderedPatches = new WeakMap();
-  function effectiveFile(file, result) {
-    if (result.status !== "ready") return file;
-    let cached = renderedPatches.get(result);
-    if (cached?.source !== file) {
-      cached = {source: file, shown: {...file, patch: result.patch}};
-      renderedPatches.set(result, cached);
-    }
-    return cached.shown;
-  }
-
-  function searchableFiles() {
-    return streamFiles().map(file => {
-      if (file.patch) return file;
-      const result = rebuilt.state(source(), file, {commit: shared.commit});
-      return effectiveFile(file, result);
-    });
   }
 
   function streamScope() {
@@ -1434,82 +1268,6 @@ export function createDetail({ element, host = element, state: shared = createDe
     const files = streamFiles();
     const remembered = stream.pathFor(streamScope());
     return files.some(item => item.path === remembered) ? remembered : files[0]?.path;
-  }
-
-  function prepareStreamFile(file, contextDelay) {
-    const folded = isFolded(file.path);
-    const kind = filePreviewKind(file, shared.commit);
-    const preview = kind === "image" || kind === "markdown" && renderedMarkdown.has(file.path);
-    if (!folded && shared.fileContents === undefined && preview) filePreview.select(source(), file);
-    else filePreview.select(null);
-    if (!folded && shared.fileContents === undefined && !preview) rebuilt.select(source(), file, {commit: shared.commit}, contextDelay);
-    else rebuilt.select(null);
-    if (contextDelay !== undefined) {
-      const readable = !folded && !file.binary && shared.fileContents === undefined && !preview;
-      const shown = readable ? effectiveFile(file, rebuilt.state(source(), file, {commit: shared.commit})) : undefined;
-      const pr = source();
-      const revision = {id: shared.selected, headSha: pr.updatedSha, baseRef: pr.baseRef};
-      if (shared.commit && !reviewingChanges()) revision.commit = shared.commit;
-      const canRead = revision.id && revision.headSha && revision.baseRef;
-      diffContext.select(streamScope(), shown, canRead ? revision : undefined, contextDelay, hideWhitespace);
-    }
-  }
-
-  function gapMarkup({index, hidden, live, blank, above, below}) {
-    if (blank) return '<div class="diff-context-gap" aria-hidden="true"></div>';
-    const button = (title, edge, glyph, hiddenTitle = false, symbol) =>
-      reviewButton(title, "revealContext", glyph, {value:`${index}:${edge}`, hiddenTitle, disabled: !live, symbol});
-    return `<div class="diff-context-gap">${hidden > edgeStep && below ? button(`Show ${edgeStep} more lines below`, "top", "down", true, "arrow.down") : ""}
-      ${hidden > edgeStep && above ? button(`Show ${edgeStep} more lines above`, "bottom", "up", true, "arrow.up") : ""}
-      ${button(revealLabel(hidden), "", "selector", false, "arrow.up.and.down")}</div>`;
-  }
-
-  function buildStreamItems(files, bookmarks) {
-    const items = [];
-    const scope = streamScope();
-    const fontSize = Number(settings.diffFontSize ?? 12);
-    const estimate = fontSize * (mobile ? 1.2 : 1.25) + 2;
-    for (const file of files) {
-      const {path: filePath} = file;
-      const kind = filePreviewKind(file, shared.commit);
-      const preview = kind === "image" || kind === "markdown" && renderedMarkdown.has(filePath);
-      const full = filePath === shared.path && shared.fileContents !== undefined;
-      const recovered = effectiveFile(file, rebuilt.state(source(), file, {commit: shared.commit}));
-      const folded = isFolded(filePath);
-      items.push({key:headerKey(filePath), path:filePath, height:mobile ? 40 : 31, render:() => filePanel(file, bookmarks, "header")});
-      const fileNotes = !shared.commit && (shared.data.threads?.some(thread => thread.path === filePath && thread.subjectType === "FILE") ||
-        shared.queued.some(comment => comment.path === filePath && comment.subjectType === "FILE") ||
-        filePath === shared.path && shared.inlineTarget?.subjectType === "FILE");
-      if (folded || full || preview || file.binary || !recovered.patch || onlyWhitespace(recovered)) {
-        const previewHeight = kind === "image" ? (mobile ? 360 : 420) : (mobile ? 480 : 560);
-        if (!folded || startsFolded(file) || fileNotes) items.push({key:JSON.stringify([filePath,"body"]), path:filePath,
-          height:folded ? 34 : preview ? previewHeight : 75,
-          image:!folded && !full && kind === "image" ? file : undefined,
-          render:() => filePanel(file, bookmarks, "body")});
-        continue;
-      }
-      if (file.previousPath || fileNotes || (!mobile && !shared.commit && outdatedThreads(filePath).length)) {
-        items.push({key:JSON.stringify([filePath,"intro"]), path:filePath, height:36, render:() => filePanel(file, bookmarks, "intro")});
-      }
-      const context = diffContext.state(scope, recovered, hideWhitespace);
-      const rows = patchRows(recovered, split, hideWhitespace);
-      const gapKey = index => JSON.stringify([filePath, "gap", index]);
-      for (const section of contextSections(recovered, rows, context, hideWhitespace)) {
-        if (section.gap) {
-          items.push({key:gapKey(section.gap.index), path:filePath, height:mobile ? 22 : fontSize + 10, render:() => gapMarkup(section.gap)});
-          continue;
-        }
-        for (let start = 0; start < section.rows.length; start += rowsPerChunk) {
-          const chunk = section.rows.slice(start, start + rowsPerChunk);
-          const ids = new Set(chunk.flatMap(pair => pair.filter(Boolean).map(line => line.id)));
-          const key = start === 0 && section.anchor != null ? gapKey(section.anchor) :
-            JSON.stringify([filePath, "rows", chunk[0].find(Boolean).id]);
-          items.push({key, path:filePath, rows:ids,
-            height:chunk.length * estimate, render:() => filePanel(file, bookmarks, "rows", chunk, context?.expansion?.lines)});
-        }
-      }
-    }
-    return items;
   }
 
   function revealFileRow() {
@@ -1530,11 +1288,6 @@ export function createDetail({ element, host = element, state: shared = createDe
       revealFileRow();
       const navigation = element.querySelector(".phone-navigation");
       if (navigation) publishPhone(source(), false);
-      element.querySelector(".phone-diff-menu")?.remove();
-      const outdated = element.querySelector(".phone-outdated-slot");
-      if (outdated) outdated.innerHTML = outdatedPanel(shared.path);
-      const changes = element.querySelector("[data-change-walk-slot]");
-      if (changes) changes.innerHTML = changeWalkBar();
       const scope = streamScope();
       streamTimer = setTimeout(() => {
         const file = shared.tab === "files" && shared.path === next && streamScope() === scope &&
@@ -1558,120 +1311,9 @@ export function createDetail({ element, host = element, state: shared = createDe
     }
   }
 
-  function onlyWhitespace(file) {
-    return patchState(file, hideWhitespace) === "whitespace";
-  }
-
-  function fileDiffTools(file) {
-    const folded = isFolded(file.path);
-    const contents = file.path === shared.path ? shared.fileContents : undefined;
-    const kind = filePreviewKind(file, shared.commit);
-    const showingPreview = !folded && contents === undefined && (kind === "image" || kind === "markdown" && renderedMarkdown.has(file.path));
-    const highlightsSyntax = settings.syntaxHighlightingEnabled !== false;
-    return `
-      ${mobile && !folded && kind === "markdown" ? markdownPreviewButton(showingPreview) : ""}
-      ${!mobile ? reviewButton(split ? "Unified" : "Split", "split", split ? "unified" : "split") : ""}
-      ${!mobile && kind !== "image" ? reviewButton("Find in diff", "find", "search") : ""}
-      ${reviewButton(`${wrap ? "✓ " : ""}Wrap long lines`, "wrap", "")}
-      ${reviewButton(`${hideWhitespace ? "" : "✓ "}${mobile ? "Show whitespace-only changes" : "Show whitespace changes"}`, "whitespace", "")}
-      ${!mobile ? reviewButton("Syntax highlighting", "syntaxHighlighting", highlightsSyntax ? "done" : "", {pressed:highlightsSyntax}) : ""}
-      ${reviewButton("Larger", "codeSize", "", {value:"1"})}
-      ${reviewButton("Smaller", "codeSize", "", {value:"-1"})}
-      ${!file.binary && kind !== "image" && !showingPreview ? reviewButton(contents === undefined ? "Full file" : "Show diff", "fileContents", "files", {value:file.path}) : ""}
-      ${reviewButton("Open in browser", "browse", "external")}`;
-  }
-
-  function markdownPreviewButton(rendered) {
-    const title = rendered ? "Show the diff" : mobile ? "Show rendered, before and after" : "Rendered markdown";
-    return reviewButton(title, "toggleMarkdownPreview", "files", {hiddenTitle: !mobile, symbol: rendered ? "doc.plaintext" : "doc.richtext"});
-  }
-
-  function filePanel(file, bookmarks, part = "all", rows, context) {
-    const highlightsSyntax = settings.syntaxHighlightingEnabled !== false;
-    const folded = isFolded(file.path);
-    const contents = file.path === shared.path ? shared.fileContents : undefined;
-    const kind = filePreviewKind(file, shared.commit);
-    const showingPreview = !folded && contents === undefined && (kind === "image" || kind === "markdown" && renderedMarkdown.has(file.path));
-    if (part === "all") prepareStreamFile(file);
-    const preview = showingPreview && (part === "body" || part === "all")
-      ? renderFilePreview(source(), file, kind, filePreview.state(source(), file)) : null;
-    const result = rebuilt.state(source(), file, {commit: shared.commit});
-    const shown = effectiveFile(file, result);
-    let unavailable;
-    if (file.binary) {
-      unavailable = `<div class="binary-diff">
-        <h4>${mobile ? "No diff to show" : "Binary file"}</h4>
-        <p class="muted">${mobile ? "This file is binary, or too large to diff here." : "MergeRight can’t render this file inline — the web view can."}</p>
-        ${reviewButton("Open in browser", mobile ? "browse" : "browseFiles", "external")}
-      </div>`;
-    } else if (onlyWhitespace(shown)) {
-      unavailable = '<div class="diff-placeholder"><h4>Only whitespace changed</h4><p class="muted">Every change in this file is whitespace, which is hidden.</p></div>';
-    } else if (!shown.patch) {
-      if (result.status === "loading") unavailable = '<p class="muted" role="status">Loading diff…</p>';
-      else if (result.status === "error") unavailable = `<p class="error">${escape(result.error)} ${button("Retry", "retryPatch", file.path)}</p>`;
-      else {
-        const reason = file.status === "renamed" && !(file.additions || file.deletions)
-          ? "Renamed with no content change" : file.additions || file.deletions ? "Diff unavailable" : "No diff available";
-        unavailable = `<p class="muted">${reason}</p>`;
-      }
-    }
-    const marked = bookmarks.includes(file.path);
-    const header = `<header class="file-heading"${file.status === "removed" ? ' data-removed' : ""}>${reviewButton(folded ? "Expand file" : "Collapse file","foldFile",folded ? "chevron" : "down",{hiddenTitle:true})}
-        <h3 title="${escape(file.path)}">${mobile ? `<bdi>${escape(file.path)}</bdi>` : escape(file.path)}</h3>${mobile ? "" : fileStatusBadge(file.status)}${diffStats(file, true)}
-        ${!shared.commit ? reviewButton("Comment on file", "fileComment", "bubble", {value:file.path, hiddenTitle:true}) : ""}
-        ${!mobile && !folded && kind === "markdown" ? markdownPreviewButton(showingPreview) : ""}
-        ${reviewButton(marked ? "Remove bookmark" : "Bookmark", "bookmark", "bookmark", {kind:"file-bookmark",value:file.path,hiddenTitle:true,pressed:marked,symbol:marked ? "bookmark.fill" : "bookmark"})}</header>`;
-    if (part === "header") return header;
-    const draft = file.path === shared.path ? shared.inlineTarget : !mobile ? inlineDrafts.get(inlineKey(file.path)) : undefined;
-    const intro = `${file.previousPath ? `<p class="muted">Renamed from ${escape(file.previousPath)}</p>` : ""}${fileConversation(file.path, draft)}
-      ${!mobile && !folded && contents === undefined && !showingPreview ? outdatedPanel(file.path) : ""}`;
-    if (part === "intro") return `<section class="file-panel">${intro}</section>`;
-    const size = Number(file.additions ?? 0) + Number(file.deletions ?? 0);
-    const body = folded ? startsFolded(file) ? `<div class="folded-note"><span>${file.status === "removed" ? "Deleted file" : mobile ?
-        `Large diff · ${size} lines` : `Large diff — ${size.toLocaleString("en-US")} changed lines`}</span>${button("Show diff", "foldFile")}</div>` : ""
-      : contents === undefined ? preview ?? unavailable ?? patchView(shown, shared.data.threads ?? [], split, wrap, highlightsSyntax, hideWhitespace, {
-        target: draft?.subjectType === "FILE" ? undefined : draft, queued: shared.queued, mobile, allowsComments: !shared.commit, inlineError: message, expandedThreads, rows, context, renderThread, annotations: annotationsFor(shown),
-      }) : `<pre class="patch full-file"><code>${highlightsSyntax ? highlightFile(contents, file.path) : escape(contents)}</code></pre>`;
-    return `<section class="file-panel">${part === "all" ? header : ""}${part === "all" || part === "body" ? intro : ""}${body}</section>`;
-  }
-
-  function visiblePreviewKind() {
-    const file = scopedFiles().find(item => item.path === shared.path);
-    const kind = filePreviewKind(file, shared.commit);
-    return kind === "markdown" && !renderedMarkdown.has(shared.path) ? null : kind;
-  }
-
-  function diffFindBar() {
-    const title = mobile ? "Find in changes" : "Find in diff";
-    return `<div class="diff-find" role="search" aria-label="Search changed lines">${icon("search")}
-      <input type="search" aria-label="Find in diff" data-diff-find value="${escape(diffSearch.query)}" placeholder="${title}" autocomplete="off" autocapitalize="none" spellcheck="false" enterkeyhint="search">
-      <span class="diff-find-count" role="status"></span>
-      ${reviewButton("Previous match", "diffStep", "up", { value: -1, hiddenTitle: true })}
-      ${reviewButton("Next match", "diffStep", "down", { value: 1, hiddenTitle: true })}
-      ${mobile ? reviewButton("Close find", "closeFind", "cross", { hiddenTitle: true, symbol:"xmark.circle.fill" }) : reviewButton("Done", "closeFind", "")}</div>`;
-  }
-
-  function changeWalkBar() {
-    const current = changePosition?.path === shared.path && shared.fileContents === undefined ? changePosition : undefined;
-    const where = reviewingChanges() ? "comparison" : shared.commit ? "commit" : "pull request";
-    const index = current?.ids ? `${current.index + 1} of ${current.count}` : "";
-    const edge = current?.edge ? `${current.edge > 0 ? "Last" : "First"} change in this ${where}` : "";
-    const status = current?.waiting ? "Loading changes…" : [index, edge].filter(Boolean).join(" · ");
-    const files = streamFiles();
-    const count = files.length;
-    const currentFile = files.find(file => file.path === shared.path);
-    return `<div class="diff-change-walk" aria-label="Change navigation" role="group">
-      <span class="diff-file-count">${count} ${count === 1 ? "file" : "files"}</span>
-      <span role="status" class="diff-change-status">${status ? escape(status) : ""}</span>
-      ${canJumpToThread() ? reviewButton("Next comment", "nextComment", "bubble", {hiddenTitle:true, symbol:"arrow.down.message"}) : ""}
-      ${reviewButton("Previous change", "previousChange", "up", {hiddenTitle:true, symbol:"arrow.up.to.line"})}
-      ${reviewButton("Next change", "nextChange", "down", {hiddenTitle:true, symbol:"arrow.down.to.line"})}
-      ${currentFile ? `<details class="review-more pull-diff-options"><summary aria-label="Diff options">${icon("more", "", "textformat.size")}</summary><div class="review-menu">${fileDiffTools(currentFile)}</div></details>` : ""}</div>`;
-  }
-
   function paintChangeWalk(scroll = false) {
-    if (mobile || shared.tab !== "files" || changePosition?.path !== shared.path || !changePosition?.ids) return;
-    const ids = new Set(changePosition.ids);
+    if (mobile || shared.tab !== "files" || shared.changePosition?.path !== shared.path || !shared.changePosition?.ids) return;
+    const ids = new Set(shared.changePosition.ids);
     let anchor;
     for (const node of element.querySelectorAll("[data-diff-line], [data-change-line]")) {
       if (node.closest("[data-stream-file]") && node.closest("[data-stream-file]").dataset.streamFile !== shared.path) continue;
@@ -1679,9 +1321,9 @@ export function createDetail({ element, host = element, state: shared = createDe
       if (!ids.has(id)) continue;
       const row = node.closest(".diff-row") ?? node;
       row.classList.add("current-change");
-      if (id === changePosition.ids[0]) anchor ??= row;
+      if (id === shared.changePosition.ids[0]) anchor ??= row;
     }
-    if (scroll && !stream.jump(shared.path, changePosition.ids[0])) anchor?.scrollIntoView({ block: "center", inline: "nearest" });
+    if (scroll && !stream.jump(shared.path, shared.changePosition.ids[0])) anchor?.scrollIntoView({ block: "center", inline: "nearest" });
   }
 
   function stepChange(direction, arriving = false) {
@@ -1692,20 +1334,20 @@ export function createDetail({ element, host = element, state: shared = createDe
       const file = files.get(filePath);
       if (!file || file.binary || isFolded(filePath)) return;
       const preview = filePreviewKind(file, shared.commit);
-      if (preview === "image" || (preview === "markdown" && renderedMarkdown.has(filePath))) return;
+      if (preview === "image" || (preview === "markdown" && shared.renderedMarkdown.has(filePath))) return;
       const recovered = rebuilt.state(pr, file, {commit: shared.commit});
       const patch = file.patch || recovered.patch;
       if (patch) {
         const cached = changeGroupCache.get(filePath);
-        if (cached?.patch === patch && cached.hideWhitespace === hideWhitespace) return cached;
-        const ready = { patch, hideWhitespace, groups: changeGroups(patch, hideWhitespace) };
+        if (cached?.patch === patch && cached.hideWhitespace === shared.hideWhitespace) return cached;
+        const ready = { patch, hideWhitespace: shared.hideWhitespace, groups: changeGroups(patch, shared.hideWhitespace) };
         changeGroupCache.set(filePath, ready);
         return ready;
       }
       if (recovered.status === "loading" || (recovered.status === "idle" && !shared.commit && pr.updatedSha && pr.baseRef && (file.additions > 0 || file.deletions > 0))) {
         return { waiting: true };
       }
-    }, { selected: changePosition, arriving });
+    }, { selected: shared.changePosition, arriving });
     if (!position) return false;
     const crossed = position.path !== shared.path;
     const scroll = scrollPosition();
@@ -1713,7 +1355,7 @@ export function createDetail({ element, host = element, state: shared = createDe
       switchFile(position.path);
       diffSearch.clearPosition();
     } else if (position.ids || position.waiting) shared.fileContents = undefined;
-    changePosition = position;
+    shared.changePosition = position;
     changeLanding = position.waiting ? { path: shared.path, direction, arriving: crossed || arriving } : undefined;
     render();
     restoreScroll(crossed ? scrollPages.get(scrollKey()) ?? 0 : scroll);
@@ -1723,22 +1365,21 @@ export function createDetail({ element, host = element, state: shared = createDe
   }
 
   function applyDiffFind() {
-    if (!diffFind || shared.tab !== "files" || !shared.path) return;
-    diffSearch.update(searchableFiles(), hideWhitespace);
+    if (!shared.diffFind || shared.tab !== "files" || !shared.path) return;
+    diffSearch.update(searchableFiles(), shared.hideWhitespace);
     if (element.querySelector(".diff-stream-scroll")) {
       for (const node of element.querySelectorAll(".diff-stream-item")) diffSearch.paint(node, node.dataset.streamFile);
     } else diffSearch.paint(element, shared.path);
-    const count = element.querySelector(".diff-find-count");
-    if (count) count.textContent = diffSearch.summary();
+    shared.diffFindCount = diffSearch.summary();
   }
 
   function stepDiffFind(direction) {
-    if (!diffFind || shared.tab !== "files" || !shared.path) return false;
+    if (!shared.diffFind || shared.tab !== "files" || !shared.path) return false;
     if (!diffSearch.query) return true;
-    diffSearch.update(searchableFiles(), hideWhitespace);
+    diffSearch.update(searchableFiles(), shared.hideWhitespace);
     const match = diffSearch.step(shared.path, direction);
     if (!match) return true;
-    const previewed = !shared.commit && renderedMarkdown.delete(match.path);
+    const previewed = !shared.commit && shared.renderedMarkdown.delete(match.path);
     if (match.path !== shared.path || isFolded(shared.path) || shared.fileContents !== undefined || previewed) {
       switchFile(match.path);
       shared.fileFolds.set(match.path, false);
@@ -1751,7 +1392,7 @@ export function createDetail({ element, host = element, state: shared = createDe
   }
 
   function closeDiffFind() {
-    if (!diffFind || shared.tab !== "files" || !shared.path) return false;
+    if (!shared.diffFind || shared.tab !== "files" || !shared.path) return false;
     command("closeFind");
     return true;
   }
@@ -1916,14 +1557,14 @@ export function createDetail({ element, host = element, state: shared = createDe
       else inlineDrafts.delete(inlineKey(shared.path));
     }
     shared.path = next;
-    changePosition = undefined;
+    shared.changePosition = undefined;
     changeLanding = undefined;
     lastCommentAnchor = undefined;
-    outdatedSheetPath = undefined;
+    shared.outdatedSheetPath = undefined;
     if (shared.path) scopePaths.set(shared.commit ?? "", shared.path);
     shared.inlineTarget = next ? inlineDrafts.get(inlineKey(next)) : undefined;
     shared.fileContents = undefined;
-    diffMenuVisible = false;
+    shared.diffMenuVisible = false;
   }
 
   function changeTab(next) {
@@ -2049,7 +1690,7 @@ export function createDetail({ element, host = element, state: shared = createDe
         switchFile(undefined);
         if (!reviewBookmarks) shared.tab = previousPage;
         shared.bookmarkFilter = reviewBookmarks;
-        diffFind = false;
+        shared.diffFind = false;
         diffSearch.setQuery("");
         moved = true;
         break;
@@ -2062,31 +1703,31 @@ export function createDetail({ element, host = element, state: shared = createDe
         const next = (chain.indexOf(id) + 1) % chain.length;
         return onSelect(chain[next]);
       }
-      case "split": return mobile ? undefined : saveReadingPreference("diffLayout", split ? "unified" : "split");
-      case "wrap": return saveReadingPreference("wrapLongLines", !wrap);
-      case "whitespace": return saveReadingPreference("showWhitespaceChanges", hideWhitespace);
-      case "syntaxHighlighting": return saveReadingPreference("syntaxHighlightingEnabled", settings.syntaxHighlightingEnabled === false);
+      case "split": return mobile ? undefined : saveReadingPreference("diffLayout", shared.split ? "unified" : "split");
+      case "wrap": return saveReadingPreference("wrapLongLines", !shared.wrap);
+      case "whitespace": return saveReadingPreference("showWhitespaceChanges", shared.hideWhitespace);
+      case "syntaxHighlighting": return saveReadingPreference("syntaxHighlightingEnabled", shared.settings.syntaxHighlightingEnabled === false);
       case "codeSize": {
         const step = Number(value);
-        const size = step ? Number(settings.diffFontSize ?? 12) + step : 12;
+        const size = step ? Number(shared.settings.diffFontSize ?? 12) + step : 12;
         return saveReadingPreference("diffFontSize", Math.max(mobile ? 8 : 9, Math.min(mobile ? 18 : 20, size)));
       }
       case "foldFile":
         if (!isFolded(shared.path) && (shared.inlineTarget?.path === shared.path || shared.data.threads?.some(thread =>
           thread.path === shared.path && drafts.get(id)?.replies.get(thread.id)?.body.trim()))) return;
         shared.fileFolds.set(shared.path, !isFolded(shared.path));
-        changePosition = undefined;
+        shared.changePosition = undefined;
         changeLanding = undefined;
         break;
-      case "diffMenu": diffMenuVisible = !diffMenuVisible; break;
+      case "diffMenu": shared.diffMenuVisible = !shared.diffMenuVisible; break;
       case "toggleMarkdownPreview": {
         const file = scopedFiles().find(item => item.path === shared.path);
         if (isFolded(shared.path) || filePreviewKind(file, shared.commit) !== "markdown") return;
-        if (renderedMarkdown.has(shared.path) && shared.fileContents === undefined) renderedMarkdown.delete(shared.path);
-        else renderedMarkdown.add(shared.path);
+        if (shared.renderedMarkdown.has(shared.path) && shared.fileContents === undefined) shared.renderedMarkdown.delete(shared.path);
+        else shared.renderedMarkdown.add(shared.path);
         shared.fileContents = undefined;
-        diffMenuVisible = false;
-        diffFind = false;
+        shared.diffMenuVisible = false;
+        shared.diffFind = false;
         diffSearch.clearPosition();
         break;
       }
@@ -2104,12 +1745,12 @@ export function createDetail({ element, host = element, state: shared = createDe
         break;
       }
       case "find":
-        if (!shared.commit && !mobile) renderedMarkdown.clear();
-        diffFind = true;
-        diffMenuVisible = false;
+        if (!shared.commit && !mobile) shared.renderedMarkdown.clear();
+        shared.diffFind = true;
+        shared.diffMenuVisible = false;
         break;
       case "closeFind":
-        diffFind = false;
+        shared.diffFind = false;
         diffSearch.clearPosition();
         break;
       case "diffStep": return stepDiffFind(Number(value));
@@ -2142,10 +1783,10 @@ export function createDetail({ element, host = element, state: shared = createDe
         if (mobile || !scopedFiles().some(file => file.path === value)) return;
         switchFile(value);
         shared.fileFolds.set(shared.path, false);
-        renderedMarkdown.delete(shared.path);
+        shared.renderedMarkdown.delete(shared.path);
         diffSearch.clearPosition();
         const target = !shared.commit && commentTargets(searchableFiles().find(file => file.path === shared.path), true)[0];
-        if (!shared.commit && !target && outdatedThreads(shared.path).some(thread => !thread.resolved)) outdatedExpanded.set(shared.path, true);
+        if (!shared.commit && !target && outdatedThreads(shared.path).some(thread => !thread.resolved)) shared.outdatedExpanded.set(shared.path, true);
         if (target) lastCommentAnchor = target.key;
         render();
         stream.jump(shared.path, target?.row, target?.side);
@@ -2168,8 +1809,8 @@ export function createDetail({ element, host = element, state: shared = createDe
         next.scrollIntoView({block:"center", inline:"nearest"});
         return;
       }
-      case "outdated": outdatedSheetPath = shared.path; break;
-      case "outdatedDone": outdatedSheetPath = undefined; break;
+      case "outdated": shared.outdatedSheetPath = shared.path; break;
+      case "outdatedDone": shared.outdatedSheetPath = undefined; break;
       case "conversationPage": await loadConversationPage(value); break;
       case "threadComments": await loadConversationPage("threadComments", value); break;
       case "fileComment":
@@ -2206,7 +1847,7 @@ export function createDetail({ element, host = element, state: shared = createDe
         shared.bookmarkFilter = false;
         switchFile(item.path);
         shared.fileFolds.set(shared.path, false);
-        renderedMarkdown.delete(shared.path);
+        shared.renderedMarkdown.delete(shared.path);
         render();
         stream.jump(shared.path, line.id, "RIGHT");
         return;
@@ -2353,7 +1994,7 @@ export function createDetail({ element, host = element, state: shared = createDe
       case "revealContext": {
         const file = searchableFiles().find(item => item.path === shared.path);
         const [index, edge] = value.split(":");
-        if (!diffContext.reveal(streamScope(), file, Number(index), edge, hideWhitespace)) return;
+        if (!diffContext.reveal(streamScope(), file, Number(index), edge, shared.hideWhitespace)) return;
         break;
       }
       case "fileContents": {
@@ -2407,10 +2048,10 @@ export function createDetail({ element, host = element, state: shared = createDe
       render();
       restoreScroll(moved ? scrollPages.get(scrollKey()) ?? 0 : position);
       if (jumpFile) stream.jump(jumpFile);
-      if (action === "find" && diffFind) element.querySelector("[data-diff-find]")?.focus();
+      if (action === "find" && shared.diffFind) element.querySelector("[data-diff-find]")?.focus();
       if (action === "closeFind") element.querySelector('[data-detail="find"]')?.focus({ preventScroll: true });
       if (action === "diffMenu") {
-        element.querySelector(diffMenuVisible ? ".diff-menu-panel button" : ".phone-diff-navigation [data-detail=diffMenu]")
+        element.querySelector(shared.diffMenuVisible ? ".diff-menu-panel button" : ".phone-diff-navigation [data-detail=diffMenu]")
           ?.focus({preventScroll:true});
       }
       if (action === "clearFileFilter") element.querySelector("[data-file-filter]")?.focus();
@@ -2525,7 +2166,7 @@ export function createDetail({ element, host = element, state: shared = createDe
     if (mobile && !disclosure.open && disclosure.matches(".pr-action-menu")) {
       disclosure.querySelector(".merge-methods[open]")?.removeAttribute("open");
     }
-    if (disclosure.dataset.outdatedPath) outdatedExpanded.set(disclosure.dataset.outdatedPath, disclosure.open);
+    if (disclosure.dataset.outdatedPath) shared.outdatedExpanded.set(disclosure.dataset.outdatedPath, disclosure.open);
     if (disclosure.dataset.resolvedThread) {
       if (disclosure.open) expandedThreads.add(disclosure.dataset.resolvedThread);
       else expandedThreads.delete(disclosure.dataset.resolvedThread);
@@ -2540,7 +2181,7 @@ export function createDetail({ element, host = element, state: shared = createDe
       return;
     }
     if (event.target.matches(".outdated-sheet")) {
-      outdatedSheetPath = undefined;
+      shared.outdatedSheetPath = undefined;
       return;
     }
     if (!event.target.matches(".review-sheet")) return;
@@ -2600,7 +2241,7 @@ export function createDetail({ element, host = element, state: shared = createDe
         (event.key === "ContextMenu" || event.shiftKey && event.key === "F10") &&
         openDetailContext(event, true)) return;
     if (mobile && event.key === "Escape") {
-      if (diffMenuVisible) {
+      if (shared.diffMenuVisible) {
         event.preventDefault();
         command("diffMenu");
         return;
@@ -2677,7 +2318,7 @@ export function createDetail({ element, host = element, state: shared = createDe
     shared.inlineTarget = undefined;
     shared.fileContents = undefined;
     shared.commit = ref || undefined;
-    changePosition = undefined;
+    shared.changePosition = undefined;
     changeLanding = undefined;
     changeGroupCache.clear();
     shared.commitFiles = Array.isArray(output) ? output : output?.files;
@@ -2814,7 +2455,7 @@ export function createDetail({ element, host = element, state: shared = createDe
 
   function search() {
     if (shared.tab !== "files" || !shared.path) return false;
-    if (diffFind) element.querySelector("[data-diff-find]")?.focus();
+    if (shared.diffFind) element.querySelector("[data-diff-find]")?.focus();
     else command("find");
     return true;
   }
@@ -2998,6 +2639,6 @@ export function createDetail({ element, host = element, state: shared = createDe
     }, {passive: true});
   }
 
-  return { state: shared, open, applyChecks, refreshCheckDurations, shortcut, setDiffPreferences, search, stepDiffFind, closeDiffFind, hasQueuedDraft, phoneRoute,
+  return { state: shared, diffHtml: () => plainDiff, open, applyChecks, refreshCheckDurations, shortcut, setDiffPreferences, search, stepDiffFind, closeDiffFind, hasQueuedDraft, phoneRoute,
     setViewerLogins(logins) { shared.viewerLogins = logins; } };
 }

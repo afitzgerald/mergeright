@@ -41,7 +41,7 @@ async function open(platform, detail) {
     click: async (name, value) => {
       handlers.get("click")({ target: { closest: () => ({ dataset: { detail: name, value } }) } });
       await new Promise(resolve => setImmediate(resolve));
-      return element.innerHTML;
+      return element.innerHTML + view.diffHtml();
     },
   };
 }

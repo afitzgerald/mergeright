@@ -5,6 +5,7 @@ import { createDetail } from "../ui/detail.js";
 import { conversationView } from "../ui/detail-model-conversation.js";
 import { checksView, rankBadge, rankLines, relativeAge, source, tabEntries } from "../ui/detail-model.js";
 import { emptyFileList, fileListView, fileStepperView, filesNotice, reviewingChanges, scopeBanner, scopedFiles } from "../ui/detail-model-files.js";
+import { changeWalkView, diffTools, outdatedSummary, outdatedThreads } from "../ui/detail-model-diff.js";
 import { composerView } from "../ui/detail-model-drafts.js";
 import { actionBarView, mergeConfirmationView, securityBannerView } from "../ui/detail-model-merge.js";
 import { failuresView, loadStatusView, navigationView, overviewView, reviewersView, stackView } from "../ui/detail-model-phone.js";
@@ -19,6 +20,11 @@ const filesNoticeFor = ({ state }) => {
   const files = scopedFiles(state);
   return filesNotice(state, files.length, files.some(file => file.path === state.path));
 };
+// The diff's search bar, change walk, options and outdated bar and sheet are Vue sections too.
+const fileCount = open => changeWalkView(open.state).count;
+const outdatedSheet = open => open.state.outdatedSheetPath
+  ? open.state.outdatedCards(outdatedThreads(open.state, open.state.outdatedSheetPath), true) : "";
+const toolFor = (open, path, action) => diffTools(open.state, scopedFiles(open.state).find(file => file.path === path)).find(tool => tool.action === action);
 const conversation = open => conversationView(open.state);
 const overview = open => overviewView(open.state, source(open.state));
 const verdictRows = open => { const { verdict } = overview(open); return [...verdict.loud, ...verdict.quiet]; };
@@ -69,11 +75,13 @@ function detailScreen(platform, firstDetailTab, focused = false, engineOverride,
       linear: id === linkedId ? { title: "A linked issue" } : null,
     })),
   });
+  // The diff body is drawn by hunkwork into a Vue island, which Node does not mount: read it as one string.
+  const paint = () => element.innerHTML + view.diffHtml();
   const open = async (id, row, route) => {
     await view.open(id, row, route);
-    return element.innerHTML;
+    return paint();
   };
-  open.html = () => element.innerHTML;
+  open.html = paint;
   open.query = (query) => { element.querySelector = query; };
   open.queryAll = (query) => { element.querySelectorAll = query; };
   open.state = view.state;
@@ -88,12 +96,12 @@ function detailScreen(platform, firstDetailTab, focused = false, engineOverride,
     const control = { dataset: { detail, value } };
     handlers.get("click")({ target: { closest: () => control } });
     await new Promise(resolve => setImmediate(resolve));
-    return element.innerHTML;
+    return paint();
   };
   open.dispatch = async (type, event) => {
     handlers.get(type)(event);
     await new Promise(resolve => setImmediate(resolve));
-    return element.innerHTML;
+    return paint();
   };
   open.linkIssue = (id) => { linkedId = id; };
   return open;
@@ -306,11 +314,13 @@ test("the Mac file filter narrows the diff stream but keeps the open file", asyn
     pr:{id:"p"}, preferences:{firstDetailTab:"files"},
     files:paths.map(path=>({path,patch:"@@ -1 +1 @@\n-old\n+new"})),
   } : null);
-  assert.match(await open("p"), /class="diff-file-count">4 files</);
+  await open("p");
+  assert.equal(fileCount(open), 4);
   const matches = selector => selector.includes("[data-file-filter]");
-  assert.match(await open.dispatch("input", {target:{value:"keep", matches}}), /class="diff-file-count">2 files</);
+  await open.dispatch("input", {target:{value:"keep", matches}});
+  assert.equal(fileCount(open), 2);
   await open.click("file", "omit-b.js");
-  assert.match(open.html(), /class="diff-file-count">3 files</);
+  assert.equal(fileCount(open), 3);
 });
 
 test("an outdated anchored thread stays in changed-code comments on Mac and iPhone", async () => {
@@ -329,10 +339,12 @@ test("an outdated anchored thread stays in changed-code comments on Mac and iPho
   await phone("p");
   await phone.click("tab", "files");
   const diff = await phone.click("file", file.path);
-  assert.match(diff, /class="outdated-bar"/);
+  assert.equal(outdatedSummary(phone.state, file.path).title, "1 comment on changed code");
   const sheet = await phone.click("inlineForm", "RIGHT:1");
   assert.doesNotMatch(sheet, /iphone-inline-sheet[\s\S]*On earlier code/);
-  const changed = await phone.click("outdated");
+  await phone.click("outdated");
+  assert.equal(phone.state.outdatedSheetPath, file.path);
+  const changed = outdatedSheet(phone);
   for (const markup of [macDiff, changed]) {
     assert.ok(markup.includes(`<time datetime="${createdAt}" title="`));
     assert.match(markup, /<a href="https:\/\/example\.test\/comment"[^>]*>1m<\/a><\/time>/);
@@ -1028,7 +1040,8 @@ for (const platform of ["desktop", "mobile"]) {
     await open.click("file", "docs/sessions.md");
     assert.deepEqual(previewCalls, []);
     if (platform === "mobile") {
-      assert.match(await open.click("diffMenu"), /Show rendered, before and after/);
+      await open.click("diffMenu");
+      assert.equal(toolFor(open, "docs/sessions.md", "toggleMarkdownPreview").title, "Show rendered, before and after");
     }
     assert.match(await open.click("toggleMarkdownPreview"), /New heading/);
     assert.match(open.html(), /Old heading/);
@@ -1037,7 +1050,7 @@ for (const platform of ["desktop", "mobile"]) {
     assert.match(await open.click("toggleMarkdownPreview"), /New heading/);
     open.queryAll(() => []);
     const finding = await open.click("find");
-    assert.match(finding, /data-diff-find/);
+    assert.equal(open.state.diffFind, true);
     if (platform === "mobile") {
       assert.match(finding, /class="file-preview-viewport markdown-preview"/);
       assert.doesNotMatch(finding, /class="patch (?:unified|split)/);
@@ -1050,7 +1063,7 @@ for (const platform of ["desktop", "mobile"]) {
     assert.match(png, /Not in main/);
     await open.click("closeFind");
     assert.equal(open.search(), true);
-    assert.match(open.html(), /data-diff-find/);
+    assert.equal(open.state.diffFind, true);
     assert.match(open.html(), /class="file-preview-viewport image-preview"/);
     assert.deepEqual(previewCalls.map(item => item.path), ["docs/sessions.md", "docs/sessions.png"]);
     assert.ok(previewCalls.every(item => item.headSha === "head" && item.baseRef === "main"));
@@ -1648,10 +1661,11 @@ for (const platform of ["desktop", "mobile"]) {
     await open.click("tab", "files");
     let view = await open.click("file", "a.rs");
     if (platform === "mobile") {
-      assert.match(view, /2 comments on changed code/);
+      assert.deepEqual([outdatedSummary(open.state, "a.rs").title, outdatedSummary(open.state, "a.rs").unresolved],
+        ["2 comments on changed code", 1]);
       assert.doesNotMatch(view, /Changed since commented|Check the old line/);
-      view = await open.click("outdated");
-      assert.match(view, /aria-label="Changed since commented"/);
+      await open.click("outdated");
+      view = outdatedSheet(open);
       assert.match(view, /<article[^>]*class="thread diff-thread resolved"/);
       assert.match(view, /data-detail="unresolveThread" data-value="two">Unresolve/);
       assert.doesNotMatch(view, /data-resolved-thread="two"/);
@@ -1659,8 +1673,8 @@ for (const platform of ["desktop", "mobile"]) {
       assert.match(view, /data-outdated-path="a.rs" open/);
       assert.match(view, /2 comments on code that has since changed/);
       assert.match(view, /Resolved — a: Check the old line/);
+      assert.match(view, /1 unresolved/);
     }
-    assert.match(view, /1 unresolved/);
     assert.match(view, /class="thread-status">Unresolved<\/span>/);
     assert.match(view, /class="thread-status">Resolved<\/span>/);
     assert.doesNotMatch(view, /class="muted">Outdated<\/span>/);
@@ -1708,9 +1722,9 @@ for (const platform of ["desktop", "mobile"]) {
     await open.click("whitespace");
     await open.click("split");
     if (platform === "desktop") {
-      assert.match(open.html(), /data-detail="syntaxHighlighting" data-value="" aria-pressed="true"/);
+      assert.equal(toolFor(open, path, "syntaxHighlighting").pressed, true);
       const plain = await open.click("syntaxHighlighting");
-      assert.match(plain, /data-detail="syntaxHighlighting" data-value="" aria-pressed="false"/);
+      assert.equal(toolFor(open, path, "syntaxHighlighting").pressed, false);
       assert.doesNotMatch(plain, /class="syntax-keyword"/);
     }
     assert.deepEqual(changes, [{wrapLongLines:true}, {diffFontSize:platform === "mobile" ? 8 : 20},
@@ -1804,7 +1818,8 @@ test("iPhone shows a refused thread write inside the changed-code sheet", async 
   await open("pr");
   await open.click("tab", "files");
   await open.click("file", "example.js");
-  assert.match(await open.click("outdated"), /class="review-sheet outdated-sheet"[\s\S]*role="status" hidden/);
+  await open.click("outdated");
+  assert.equal(open.state.outdatedSheetPath, "example.js");
   await open.click("resolveThread", "old-thread");
   assert.equal(sheetStatus.textContent, reason);
   assert.equal(sheetStatus.hidden, false);
