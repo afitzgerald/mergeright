@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { createDetail } from "../ui/detail.js";
+import { composerView } from "../ui/detail-model-drafts.js";
 
 const path = "a.rs";
 const pr = { id: "pr", author: "person", title: "Review", updatedSha: "head", baseRef: "main" };
@@ -48,7 +49,7 @@ function screen(moves = []) {
     }),
     approve: async () => { await view.shortcut("approve"); await tick(); },
     settle: async outcome => { settle(outcome); await tick(); },
-    composer: async () => { await fire("click", { target: { closest: () => ({ dataset: { detail: "compose", value: "APPROVE" } }) } }); return element.innerHTML; },
+    composer: async () => { await fire("click", { target: { closest: () => ({ dataset: { detail: "compose", value: "APPROVE" } }) } }); return JSON.stringify(composerView(view.state)); },
   };
 }
 

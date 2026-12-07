@@ -3,6 +3,7 @@ import { readFileSync } from "node:fs";
 import test from "node:test";
 import { createDetail } from "../ui/detail.js";
 import { checksView, rankBadge, rankLines, relativeAge, source, tabEntries } from "../ui/detail-model.js";
+import { composerView } from "../ui/detail-model-drafts.js";
 import { reviewerRoster, reviewerStatuses } from "../ui/reviewer-picker.js";
 
 // The header, desktop tab strip and checks list are Vue sections (ui/components), which Node cannot
@@ -1432,8 +1433,8 @@ for (const platform of ["desktop", "mobile"]) {
       assert.equal(writes.length, 0);
       await open.click("cancelCompose");
       await queue();
-      const approve = await open.click("compose", "APPROVE");
-      assert.match(approve, /Queued question/);
+      await open.click("compose", "APPROVE");
+      assert.deepEqual(composerView(open.state).lines.map(line => line.body), ["Queued question"]);
       await submit("review", {body:"Approval note", event:"APPROVE"});
       assert.deepEqual(writes, [{
         id:pr.id, kind:"review", head:"head", base:"main",

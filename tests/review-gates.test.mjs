@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { createDetail } from "../ui/detail.js";
 import { createInboxActions } from "../ui/inbox-actions.js";
+import { composerView } from "../ui/detail-model-drafts.js";
 
 // Detail pane on one platform. `detail` is what the engine's "detail" call returns.
 async function open(platform, detail) {
@@ -56,9 +57,11 @@ test("Mac offers Approve on someone else's draft and hides it on your own PR", a
 
 test("Mac review composer shows Approve on a draft, disabled when the PR is not open", async () => {
   const draft = await screen("desktop", { draft: true, viewerDidAuthor: false });
-  assert.match(await draft.click("compose", "review"), /name="event" value="APPROVE">Approve/);
+  await draft.click("compose", "review");
+  assert.deepEqual([composerView(draft.view.state).canReact, composerView(draft.view.state).open], [true, true]);
   const closed = await screen("desktop", { state: "closed", viewerDidAuthor: false });
-  assert.match(await closed.click("compose", "review"), /name="event" value="REQUEST_CHANGES" disabled>Request changes/);
+  await closed.click("compose", "review");
+  assert.deepEqual([composerView(closed.view.state).canReact, composerView(closed.view.state).open], [true, false]);
 });
 
 test("Mac approve shortcut works on a draft and not on a closed PR", async () => {
