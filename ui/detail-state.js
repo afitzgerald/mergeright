@@ -29,6 +29,16 @@ export function createDetailState() {
     paints: 0,
     // Date.now() of the last duration tick; running checks show time elapsed since start.
     clock: 0,
+    // Conversation tab. Threads the user opened, and the phone's folded sections.
+    expandedThreads: new Set(),
+    showingResolved: false,
+    descriptionExpanded: false,
+    // Hooks detail.js fills for what it still owns: the reply and comment drafts (review drafts),
+    // the phone failure card (phone chrome) and a diff-style thread card (diff).
+    replyDraft: () => undefined,
+    commentDraft: () => "",
+    phoneFailureCard: () => "",
+    threadMarkup: () => "",
     // Empty state copy shown while nothing is selected: { noAccount }.
     empty: { noAccount: false },
   };
