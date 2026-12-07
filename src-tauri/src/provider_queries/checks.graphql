@@ -17,7 +17,7 @@ query Checks($id: ID!) {
                   ... on CheckRun {
                     id databaseId name conclusion status detailsUrl startedAt completedAt
                     isRequired(pullRequestId: $id)
-                    checkSuite { app { slug } workflowRun { workflow { name } } }
+                    checkSuite { app { slug } workflowRun { databaseId event workflow { name } } }
                   }
                   ... on StatusContext { id context state targetUrl createdAt creator { login } isRequired(pullRequestId: $id) }
                 }
