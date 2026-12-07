@@ -30,8 +30,6 @@ const { listen } = window.__TAURI__.event;
 const engine = (action, payload = {}) => invoke("mergeright", { action, payload });
 const $ = (id) => document.getElementById(id);
 const search = $("search");
-const scopeControl = $("scope-control");
-const scopeHide = $("scope-hide");
 const detail = $("detail");
 const rows = $("rows");
 const sidebar = document.querySelector(".sidebar-content");
@@ -97,21 +95,17 @@ const savedFilters = mountSavedFilters($("saved-filters-host"), {
     move: payload => changeSavedFilter("moveFilter", payload),
     setHidden: payload => changeSavedFilter("setBuiltinFilterHidden", payload),
   },
-  getQuery: () => search.value,
+  getQuery: () => store.query,
   onToggle: toggleFilter,
   openSearchSyntax: () => inboxSearch.open(true),
 });
 const inboxSearch = createInboxSearch({
   search, editor: savedFilters.queryInput, dialog: $("search-syntax-dialog"),
-  reference: $("search-syntax-fields"), lists: [$("search-suggestions"), savedFilters.suggestions],
+  lists: [$("search-suggestions"), savedFilters.suggestions],
   getValues: () => store.snapshot?.searchValues ?? {},
 });
 let desktopRowMenu;
 let mountPhoneRowMenu;
-let refreshButton;
-const refreshHost = $("refresh-host");
-const phoneRefreshContent = desktop ? undefined : document.createElement("span");
-if (phoneRefreshContent) $("status").before(refreshHost);
 async function loadRowMenu() {
   try {
     const pilot = await loadControls();
@@ -131,49 +125,10 @@ const rowActions = createInboxActions({
 });
 const rowMenuReady = loadRowMenu();
 
-void loadControls().then(pilot => {
-  if (!pilot) return;
-  refreshButton = pilot.mountToolbarRefresh(refreshHost, {
-    id: "refresh",
-    class: desktop ? "tool-button" : "sync-status phone-refresh",
-    title: "Refresh",
-    "aria-label": "Refresh",
-    icon: phoneRefreshContent ?? icon("refresh"),
-    onClick: () => dispatch("refresh").catch(report),
-  });
-  renderRefreshButton();
-}).catch(error => console.warn("Could not mount the Refresh button", error));
-$("search-icon").innerHTML = icon("search");
-$("search-syntax").innerHTML = icon("question");
-$("scope-icon").innerHTML = icon("scope");
-$("phone-saved-filters").innerHTML = icon("bookmark");
-const searchClear = !desktop ? document.createElement("button") : null;
-if (searchClear) {
-  searchClear.type = "button";
-  searchClear.className = "toolbar-search-clear";
-  searchClear.dataset.action = "clearSearch";
-  searchClear.setAttribute("aria-label", "Clear search");
-  searchClear.innerHTML = icon("close", "", "xmark");
-  searchClear.hidden = true;
-  $("search-syntax").before(searchClear);
-}
-
 function setHTML(id, html) {
   if (lastInboxHTML.get(id) === html) return;
   $(id).innerHTML = html;
   lastInboxHTML.set(id, html);
-}
-
-function scopeChoice(value, title) {
-  const selected = value === store.ownerScope;
-  const label = desktop ? escape(title) : `${selected ? icon("check", "org-check") : ""}<span>${escape(title)}</span>`;
-  return `<button type="button" data-scope="${escape(value)}" aria-pressed="${selected}">${label}</button>`;
-}
-
-function closeScopeMenu(restoreFocus = false) {
-  scopeHide.open = false;
-  scopeControl.open = false;
-  if (restoreFocus) scopeControl.firstElementChild.focus({ preventScroll: true });
 }
 
 function report(error) {
@@ -196,10 +151,10 @@ async function refreshView() {
   try {
     do {
       queued = false;
-      const query = search.value;
+      const query = store.query;
       const requestedScope = store.ownerScope;
       const snapshot = await engine("snapshot", { query, scope: requestedScope, phone: !desktop });
-      if (query !== search.value || requestedScope !== store.ownerScope) {
+      if (query !== store.query || requestedScope !== store.ownerScope) {
         queued = true;
         continue;
       }
@@ -306,7 +261,6 @@ function syncSettingsTab() {
 function render(openTicket = false) {
   inboxSearch.refresh();
   const group = store.snapshot.buckets.find((item) => item.id === store.bucket);
-  $("title").textContent = group?.title ?? "Pull requests";
   const compact = desktop && store.snapshot.compactSidebar;
   document.body.classList.toggle("compact", compact);
   if (store.focusMode && !store.snapshot.selected) {
@@ -318,33 +272,14 @@ function render(openTicket = false) {
     document.body.classList.remove("shelf-open");
   }
   syncPaneBounds();
-  $("phone-saved-filters").disabled = false;
   savedFilters.setFilters(store.snapshot.filters);
   syncSettingsTab();
   const accountRows = store.snapshot.accountRows ?? [];
-  const personal = (owner) => accountRows.some((account) => account.login.toLowerCase() === owner.toLowerCase());
-  const organization = (owner) => personal(owner) ? `Personal (${owner})` : owner;
-  setHTML("scope", scopeChoice("all", "All organizations") + store.snapshot.owners.map(owner => scopeChoice(`only:${owner}`, organization(owner))).join(""));
-  setHTML("scope-hidden-owners", store.snapshot.owners.map(owner => scopeChoice(`hide:${owner}`, organization(owner))).join(""));
-  scopeControl.hidden = !store.snapshot.owners.length;
-  const owner = store.ownerScope.split(":").slice(1).join(":");
-  $("scope-title").textContent = store.ownerScope === "all" ? "All orgs" : store.ownerScope.startsWith("hide:") ?
-    `Not ${personal(owner) ? "personal" : owner}` : personal(owner) ? "Personal" : owner;
-  if (!desktop) setHTML("scope-icon", icon("scope", "", store.ownerScope === "all" ? undefined : "line.3.horizontal.decrease.circle.fill"));
-  scopeControl.classList.toggle("scoped", store.ownerScope !== "all");
-  const query = search.value.trim();
-  if (searchClear) searchClear.hidden = !search.value;
+  const query = store.query.trim();
   const total = (desktop ? group?.total : group?.scopedTotal) ?? 0;
   $("filter-notice").hidden = !query;
   setHTML("filter-notice", query ? `<span>Filtered by “${escape(query)}”</span><span>${visibleRows().length} of ${total}</span>
     <button data-action="clearSearch">Clear</button>` : "");
-  $("toggle-focus").disabled = !store.snapshot.selected && !store.focusMode;
-  setHTML("toggle-focus", icon(store.focusMode ? "contract" : "expand"));
-  $("toggle-focus").setAttribute("aria-label", store.focusMode ? "Show pull request list" : "Focus on pull request");
-  $("toggle-focus").title = $("toggle-focus").getAttribute("aria-label");
-  setHTML("diff-layout", ["unified", "split"].map((layout) => `<button class="tool-button" data-layout="${layout}"
-    aria-pressed="${(store.snapshot.diffLayout ?? "unified") === layout}" aria-label="${layout === "unified" ? "Unified diff" : "Split diff"}"
-    title="${layout === "unified" ? "Unified diff" : "Split diff"}">${icon(layout)}</button>`).join(""));
   renderRows();
   renderStatus();
   renderSurface(openTicket);
@@ -404,16 +339,16 @@ function renderRows() {
     empty = '<h2>No enabled accounts</h2><p>Enable an account in Settings to load your inbox.</p><button class="primary" data-action="settings">Open Settings</button>';
   } else if (store.snapshot.syncing && !store.snapshot.syncedAt) {
     empty = '<h2>Loading</h2>';
-  } else if (!desktop && search.value) {
+  } else if (!desktop && store.query) {
     searchEmpty = true;
-    empty = `${icon("search")}<h2>No Results for “${escape(search.value)}”</h2><p>Check the spelling or try a new search.</p>${searchHelp}`;
+    empty = `${icon("search")}<h2>No Results for “${escape(store.query)}”</h2><p>Check the spelling or try a new search.</p>${searchHelp}`;
   } else if (!desktop && store.ownerScope !== "all") {
     empty = `${icon("scope")}<h2>Nothing in this organization scope</h2><p>Choose All organizations to see everything.</p>`;
-  } else if (search.value || store.ownerScope !== "all") {
+  } else if (store.query || store.ownerScope !== "all") {
     // The bucket's own empty state, with the subtitle naming the filter.
-    const reason = search.value.trim() ? `No pull request in this bucket matches “${escape(search.value)}”.`
+    const reason = store.query.trim() ? `No pull request in this bucket matches “${escape(store.query)}”.`
       : "Nothing here in the selected organization scope.";
-    empty = `${icon(icons[store.bucket])}<h2>${title}</h2><p>${reason}</p>${search.value.trim() ? searchHelp : ""}`;
+    empty = `${icon(icons[store.bucket])}<h2>${title}</h2><p>${reason}</p>${store.query.trim() ? searchHelp : ""}`;
   } else {
     empty = `${icon(icons[store.bucket])}<h2>${title}</h2>${description ? `<p>${description}</p>` : ""}`;
   }
@@ -523,34 +458,9 @@ function isSyncing() {
   return Boolean(store.snapshot?.syncing) || manualRefreshes > 0;
 }
 
-function renderRefreshButton() {
-  if (!refreshButton) return;
-  const syncing = isSyncing();
-  refreshButton.disabled = syncing || Boolean(store.snapshot?.storageError);
-  refreshButton.classList.toggle("spinning", syncing);
-  if (syncing) refreshButton.setAttribute("aria-busy", "true");
-  else refreshButton.removeAttribute("aria-busy");
-  if (phoneRefreshContent) {
-    const failed = !syncing && Boolean(visibleSyncError());
-    const markup = syncing ? '<span class="sync-spinner" aria-hidden="true"></span>'
-      : store.snapshot?.syncedAt ? escape(relativeTime(store.snapshot.syncedAt)) : "Never";
-    if (phoneRefreshContent.innerHTML !== markup) phoneRefreshContent.innerHTML = markup;
-    refreshButton.hidden = failed;
-    $("status").hidden = !failed;
-    refreshButton.title = $("status").title || "Refresh";
-  }
-}
-
+// The toolbar reads this to draw the status and the Refresh button.
 function renderStatus() {
-  const syncing = isSyncing();
-  const error = visibleSyncError();
-  const time = store.snapshot.syncedAt ? escape(relativeTime(store.snapshot.syncedAt)) : "Never";
-  const markup = desktop ? `${syncing ? "" : icon("history")}<span>${syncing ? "Updating…" : time}</span>`
-    : !syncing && error ? `<button type="button" class="sync-error" aria-label="Sync failed" data-action="showSyncError">${icon("warning")}</button>`
-      : "";
-  setHTML("status", markup);
-  $("status").title = error || (store.snapshot.syncedAt ? new Date(store.snapshot.syncedAt * 1000).toLocaleString() : "No sync has completed yet");
-  renderRefreshButton();
+  store.sync = { syncing: isSyncing(), error: visibleSyncError() };
 }
 
 function announcePhoneMove(text, previous) {
@@ -719,6 +629,11 @@ function applyScrollRestoration() {
 store.dispatch = dispatch;
 async function dispatch(action) {
   if (action.startsWith("bucket:")) return selectBucket(action.slice(7));
+  if (action.startsWith("scope:")) {
+    store.ownerScope = action.slice(6);
+    rows.scrollTop = 0;
+    return refreshView();
+  }
   if (action.startsWith("open:")) {
     const id = action.slice(5);
     await engine("deepLink", { url: `mergeright://pr/${encodeURIComponent(id)}` });
@@ -727,6 +642,10 @@ async function dispatch(action) {
     return;
   }
   switch (action) {
+    case "queryChanged":
+      clearTimeout(searchTimer);
+      searchTimer = setTimeout(refreshView, 100);
+      return;
     case "settings": return settingsView.open();
     case "onboarding": return settingsView.open(!desktop);
     case "acknowledgements": return settingsView.open(false, "acknowledgements");
@@ -785,9 +704,8 @@ async function dispatch(action) {
       // The scope and text share one snapshot so the lists update together.
     case "clearSearch":
       clearTimeout(searchTimer);
-      search.value = "";
+      store.query = "";
       inboxSearch.closeSuggestions();
-      if (searchClear) searchClear.hidden = true;
       await refreshView();
       return;
     case "savedFilters":
@@ -807,8 +725,7 @@ async function dispatch(action) {
     case "refresh": {
       store.reportedError = store.dismissedSyncError = undefined;
       manualRefreshes++;
-      if (store.snapshot) renderStatus();
-      else renderRefreshButton();
+      renderStatus();
       try {
         await engine("refresh");
         await refreshView();
@@ -817,8 +734,7 @@ async function dispatch(action) {
         if (!store.snapshot?.offline && store.snapshot?.syncError !== String(error)) throw error;
       } finally {
         manualRefreshes--;
-        if (store.snapshot) renderStatus();
-        else renderRefreshButton();
+        renderStatus();
       }
       return;
     }
@@ -836,20 +752,16 @@ function toggleFilter(id) {
   pendingFilter = pendingFilter.then(async () => {
     let query, next;
     do {
-      query = search.value;
+      query = store.query;
       next = await engine("toggleFilter", { id, query });
-    } while (query !== search.value);
-    search.value = next;
+    } while (query !== store.query);
+    store.query = next;
     inboxSearch.closeSuggestions();
     refreshView();
   }).catch(report);
 }
 
 document.addEventListener("click", (event) => {
-  if (scopeControl.open) {
-    if (event.target === scopeControl && !desktop) closeScopeMenu(true);
-    else if (!scopeControl.contains(event.target)) closeScopeMenu();
-  }
   const link = event.target.closest("a[data-external]");
   if (link) {
     event.preventDefault();
@@ -858,13 +770,8 @@ document.addEventListener("click", (event) => {
   }
   const button = event.target.closest("button");
   if (!button) return;
-  const { bucket: target, filter, action, pr, layout, scope } = button.dataset;
-  if (scope) {
-    store.ownerScope = scope;
-    closeScopeMenu(true);
-    rows.scrollTop = 0;
-    refreshView();
-  } else if (pr) selectPR(pr).catch(report);
+  const { bucket: target, filter, action, pr, layout } = button.dataset;
+  if (pr) selectPR(pr).catch(report);
   else if (layout) changeLayout(layout).catch(report);
   else if (target) selectBucket(target).catch(report);
   else if (filter) toggleFilter(filter);
@@ -887,12 +794,6 @@ document.addEventListener("load", (event) => {
   held.src = image.src;
   heldAvatars.set(image.src, held);
 }, true);
-
-search.addEventListener("input", () => {
-  if (searchClear) searchClear.hidden = !search.value;
-  clearTimeout(searchTimer);
-  searchTimer = setTimeout(refreshView, 100);
-});
 
 document.addEventListener("keydown", (event) => {
   if (event.defaultPrevented || event.isComposing || document.querySelector("dialog[open]:not([hidden])")) return;
@@ -917,21 +818,6 @@ document.addEventListener("keydown", (event) => {
     event.preventDefault();
   }
 });
-scopeControl.addEventListener("toggle", () => {
-  if (!scopeControl.open) scopeHide.open = false;
-});
-scopeControl.addEventListener("keydown", (event) => {
-  if (event.key !== "Escape" || !scopeControl.open) return;
-  event.preventDefault();
-  event.stopPropagation();
-  if (scopeHide.open && scopeHide.contains(event.target)) {
-    scopeHide.open = false;
-    scopeHide.firstElementChild.focus({ preventScroll: true });
-  } else {
-    closeScopeMenu(true);
-  }
-});
-
 if (!mac) {
   listen("native://deep-link", () => refreshView().catch(report)).catch(report);
 }

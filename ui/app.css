@@ -524,6 +524,18 @@ button.saved-filter-choice:hover { background: var(--hover); }
   background: color-mix(in srgb, var(--mac-toolbar-fill), var(--text) var(--mac-toolbar-nav-tint));
 }
 .desktop .layout-picker .tool-button[aria-pressed="true"] { background: var(--mac-toolbar-selection-fill); }
+/* Mac: the toolbar's action groups use the shared control-group role. The title and sync status stay unbacked. */
+.mac :is(.toolbar-actions, .layout-picker, .toolbar-center) {
+  border: .5px solid var(--control-group-border);
+  border-radius: var(--control-group-radius);
+  background: var(--control-group-fill);
+  color: var(--control-group-fg);
+  box-shadow: var(--control-group-shadow);
+  -webkit-backdrop-filter: var(--control-group-blur);
+  backdrop-filter: var(--control-group-blur);
+}
+.mac :is(.toolbar-actions, .layout-picker) .tool-button { color: var(--control-group-fg); }
+.mac .layout-picker .tool-button[aria-pressed="true"] { background: var(--control-group-selected); }
 @media (prefers-color-scheme: dark) {
   .desktop .app-toolbar {
     --mac-toolbar-tint: 10%;
