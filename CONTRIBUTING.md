@@ -63,6 +63,8 @@ same file-change shape.
 
 ## Dependencies
 
+[DEPENDENCIES.md](DEPENDENCIES.md) has the update steps and what is held back now, with the reasons.
+
 - **72-hour hold.** No crate, npm package or action newer than 72 hours goes in. `web/.npmrc` sets `min-release-age=3`, so `npm install` skips newer releases itself. Cargo has no such setting. CI runs `Scripts/dependency_age.sh` on every change to `Cargo.lock`, `web/package-lock.json` and the workflows. Run it locally after `cargo update`. An urgent security fix goes through with `MIN_AGE_HOURS=0`, and the pull request says so.
 - **Advisories.** `Scripts/audit.sh` runs `cargo audit` and `npm audit`. CI runs it on every change and weekly (`.github/workflows/audit.yml`). Install the tool once with `cargo install cargo-audit --version 0.23.0 --locked`. An advisory you accept for now goes in `.cargo/audit.toml`, with the reason and the date it goes.
 
