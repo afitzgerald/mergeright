@@ -1,10 +1,10 @@
 require "#{Tap.fetch('afitzgerald/mergeright').path}/Scripts/homebrew/macos_download"
 
 cask "mergeright" do
-  version "0.1.28"
-  sha256 "635fb720c426d4d3aeea24a709412e307bd4ddb83037670b05762bc179db8c60"
+  version "0.1.29"
+  sha256 "15625f724554fb6a65a2ed145d8c4ba825728da337d949c270393873e2bd30dc"
 
-  url "https://api.github.com/repos/afitzgerald/mergeright-tauri/releases/assets/843551632",
+  url "https://api.github.com/repos/afitzgerald/mergeright-tauri/releases/assets/846645707",
       using: MergeRightDownloadStrategy
   name "MergeRight"
   desc "Inbox for GitHub pull requests"
