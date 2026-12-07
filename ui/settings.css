@@ -317,6 +317,8 @@
 .release-notes-sheet .settings-document { min-height: 0; height: auto; padding: 0; }
 .release-notes-sheet form { display: flex; justify-content: flex-end; }
 .settings-loading { padding: 12px; color: var(--settings-secondary); }
+/* An icon placed beside text by v-html: the wrapper must not take part in the layout. */
+.settings-glyph { display: contents; }
 .settings-mac .settings-welcome, .settings-mac .settings-account-form { padding: 24px; }
 .settings-mac .settings-welcome { flex: 1; min-height: 0; }
 .settings-mac.settings-onboarding .settings-body { display: flex; flex-direction: column; }
