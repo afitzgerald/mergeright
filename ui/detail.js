@@ -1,8 +1,11 @@
 import {createRebuiltPatch} from "./rebuilt-patch.js";
 import { createFilePreview, filePreviewKind, renderFilePreview } from "./file-preview.js";
 import { escape, externalLink, markdown, dateLabel, label, login, quoteReply } from "./markup.js";
-import { icon, stackBadge, tierIcon } from "./icons.js";
+import { icon } from "./icons.js";
 import { createDetailLabelPicker, prLabelChip } from "./pr-labels.js";
+import { createDetailState } from "./detail-state.js";
+import * as model from "./detail-model.js";
+import { activityDate, avatar, checkState, diffStats, failingCheck, failureTitles, outstandingChangeRequests, runningCheck } from "./detail-model.js";
 import { confirmWithControls, loadControls } from "./controls.js";
 import {
   changeGroups, commentAnchor, contextColumns, contextSections, createDiffContext, createDiffSearch,
@@ -12,7 +15,7 @@ import {
 } from "./vendor/hunkwork/index.js";
 import { createMentionSuggestions } from "./mentions.js";
 import { createFileIndicators } from "./file-indicators.js";
-import { createReviewerPicker, reviewerAvatar, reviewerRoster, reviewerStatuses, reviewerSummary, statusBadge } from "./reviewer-picker.js";
+import { createReviewerPicker, reviewerAvatar, reviewerRoster, reviewerStatuses, reviewerSummary } from "./reviewer-picker.js";
 import { countFileThreads, fileScopes, filesNamedByChecks, filterFileList, newFileListMemory } from "./file-tree.js";
 import { observeAttachments } from "./attachment.js";
 import { createReadingZoom, zoomKeyStep } from "./reading-zoom.js";
@@ -23,47 +26,8 @@ import {lineTarget, lineLabel, macInlineComposer} from "./diff-comment.js";
 import {captureIphoneInlineSheet, iphoneInlineComposer, openIphoneInlineSheet} from "./iphone-inline.js";
 import { bindSheetHandle } from "./sheet-handle.js";
 
-const tierIcons = ["merge", "conflict", "cross", "history", "bubble", "personPlus", "overdue", "clock", "eye", "more"];
-const tierNames = [
-  "Ready to merge", "Merge conflicts", "Checks failing", "Re-review requested",
-  "Unresolved comments", "Needs a reviewer", "Review overdue", "Overdue",
-  "Awaiting review", "Everything else",
-];
-const failingCheck = /failure|failed|error|action_required|timed_out/i;
-const runningCheck = /running|pending|queued|in_progress|waiting|requested|expected/i;
-const checkState = (item) => item.state ?? item.conclusion ?? item.status ?? "";
-
-function formatCheckDuration(milliseconds, compact = false) {
-  if (!Number.isFinite(milliseconds) || milliseconds < 0) return "";
-  const seconds = Math.floor(milliseconds / 1000);
-  const minutes = Math.floor(seconds / 60);
-  if (minutes >= 60) return `${Math.floor(minutes / 60)}h ${minutes % 60}m`;
-  if (minutes) return compact ? `${minutes}m` : `${minutes}m ${seconds % 60}s`;
-  return `${seconds}s`;
-}
-
-function elapsedCheckDuration(started, now) {
-  return `${formatCheckDuration(Math.max(0, now - started))} elapsed`;
-}
-
-function checkDuration(item, compact = false) {
-  // Legacy commit statuses only report when the status was posted.
-  if (String(item.id).startsWith("status:")) return {};
-  const started = Date.parse(item.startedAt);
-  if (!Number.isFinite(started)) return {};
-  if (item.completedAt) return { text: formatCheckDuration(Date.parse(item.completedAt) - started, compact) };
-  if (!runningCheck.test(checkState(item))) return {};
-  return { text: elapsedCheckDuration(started, Date.now()), clock: ` data-check-started-at="${started}"` };
-}
-
 // Matches github::REVISION_CHANGED: the pull request moved while it was loading.
 const revisionChanged = "The pull request revision changed. Sync the inbox and try again.";
-const failureTitles = {
-  testFailure: "Test failure", compileError: "Build error", typeError: "Type error",
-  lintError: "Lint", dependency: "Dependency", timeout: "Timeout",
-  infrastructure: "Infrastructure", unknown: "Failure",
-};
-
 function failureChip({ category }) {
   return `<span class="failure-category" data-category="${escape(category)}">${failureTitles[category] ?? "Failure"}</span>`;
 }
@@ -73,20 +37,6 @@ function reviewButton(title, action, glyph, { kind = "", value = "", hiddenTitle
     data-detail="${action}" data-value="${escape(value)}"${pressed === undefined ? "" : ` aria-pressed="${pressed}"`} ${disabled ? "disabled" : ""}>${glyph ? icon(glyph, "", symbol) : ""}<span ${hiddenTitle ? 'class="sr-only"' : ""}>${escape(label)}</span></button>`;
 }
 
-// The GitHub avatar over the monogram, which shows while it
-// loads and stays when there is no image (the demo) or it fails (app.js hides a failed <img>).
-function avatar(name, initials, url) {
-  const monogram = (initials ?? String(name ?? "").split(/[\s_-]+/).slice(0, 2)
-    .map((word) => word[0] ?? "").join("").toUpperCase()) || "?";
-  let image = "";
-  try {
-    const href = new URL(url);
-    if (href.protocol === "https:" && !href.username && !href.password) image = `<img src="${escape(href.href)}" alt="" decoding="sync">`;
-  } catch {
-    // No avatar URL.
-  }
-  return `<span class="review-avatar" title="${escape(name)}" aria-hidden="true">${escape(monogram)}${image}</span>`;
-}
 
 function commentAuthor(item, displayNames) {
   return (displayNames && (item.authorName || item.author?.displayName || item.author?.name)) || login(item.author);
@@ -172,7 +122,6 @@ function isLongDescription(body) {
   return false;
 }
 
-const activityDate = item => Date.parse(item?.createdAt) || 0;
 
 function pinnedReplies(review, comments) {
   const plain = text => (text ?? "").replace(/[*_`]/g, "").trim().replace(/\s+/g, " ");
@@ -203,11 +152,6 @@ function annotationLine(lines, annotation) {
     else end = middle;
   }
   return lines[start]?.right <= annotation.endLine ? lines[start] : undefined;
-}
-
-function annotationText(item) {
-  const range = item.startLine === item.endLine ? item.startLine : `${item.startLine}–${item.endLine}`;
-  return `${item.path}:${range}`;
 }
 
 function patchView(file, threads, split, wrap, highlightsSyntax, hideWhitespace, {target, queued, mobile, allowsComments, inlineError, expandedThreads, rows, context, renderThread, annotations}) {
@@ -275,20 +219,14 @@ function patchView(file, threads, split, wrap, highlightsSyntax, hideWhitespace,
   });
 }
 
-export function createDetail({ element, engine, onClose, onUpdate, onSelect, onSwipePR, rowFor, onApprovalHeld, onApprovalUndone,
+export function createDetail({ element, host = element, state: shared = createDetailState(), mountIslands, engine, onClose, onUpdate, onSelect, onSwipePR, rowFor, onApprovalHeld, onApprovalUndone,
   loadPilot = loadControls, getDesktopMenu,
   loadTicketView = () => import("./screens/ticket-view-entry.js") }) {
-  let selected;
-  let summary;
   let loadedSummary;
-  let data;
-  let error;
-  let loading = false;
   let loadTimer;
   let retryRoute;
   let request = 0;
   let resynced;
-  let tab = "ticket";
   let path;
   let fileListState = newFileListMemory();
   const fileListMemories = new Map();
@@ -310,14 +248,15 @@ export function createDetail({ element, engine, onClose, onUpdate, onSelect, onS
   let mergeLater;
   let queueDetail;
   let mergeInfoRequest = 0;
-  const diagnostics = new Map();
-  const expandedCheckDetails = new Set();
+  const { diagnostics, expandedCheckDetails, toggledFailures } = shared;
   const annotationRows = new WeakMap();
   let commit;
   let commitFiles;
   let scopeRequest = 0;
   let scopeNotice = "";
   const reviewScopeTitle = "Changes since my last review";
+
+  shared.canJumpAnnotation = item => Boolean(annotationTarget(item));
 
   function reviewRange() {
     const {lastReviewedSha, updatedSha} = source();
@@ -332,7 +271,6 @@ export function createDetail({ element, engine, onClose, onUpdate, onSelect, onS
   let fileContents;
   const renderedMarkdown = new Set();
   let settings = {};
-  const toggledFailures = new Set();
   let failureRevision;
   let composer;
   let draftQuote = "";
@@ -346,17 +284,17 @@ export function createDetail({ element, engine, onClose, onUpdate, onSelect, onS
   let descriptionExpanded = false;
   let showingResolved = false;
   let quietStatus = false;
-  let focusFolded = true;
   let previousPage = "conversation";
   const rememberedTabs = new Map();
   const scrollPages = new Map();
   const scopePaths = new Map();
   const mobile = document.body.classList.contains("mobile");
   const mac = document.body.classList.contains("mac");
+  Object.assign(shared, { mobile, mac });
   const syncFileDivider = mobile ? undefined : installFileListResizing(element, {
     getWidth: () => settings.fileListWidth,
     saveWidth: width => saveReadingPreference("fileListWidth", width),
-    reportError: error => showMessage(String(error)),
+    reportError: cause => showMessage(String(cause)),
   });
   const readingPreferences = {};
   const confirmedReadingPreferences = {};
@@ -364,7 +302,6 @@ export function createDetail({ element, engine, onClose, onUpdate, onSelect, onS
   let readingSaveQueue = Promise.resolve();
   const readingZoom = createReadingZoom(element, { mobile, save: saveReadingZoom });
   const drafts = new Map();
-  const empty = element.innerHTML;
   let streamTimer;
   let streamItems = [];
   let splitScroll;
@@ -376,10 +313,10 @@ export function createDetail({ element, engine, onClose, onUpdate, onSelect, onS
   const copiedTimers = new WeakMap();
   let viewerLogins = [];
   const mentions = createMentionSuggestions({
-    context: () => ({id: selected, viewers: viewerLogins, people: [
+    context: () => ({id: shared.selected, viewers: viewerLogins, people: [
       {login: source().author, name: source().authorDisplayName},
-      ...data?.assignees ?? [],
-      ...[...data?.reviews ?? [], ...data?.comments ?? [], ...(data?.threads ?? []).flatMap(thread => thread.comments ?? [])]
+      ...shared.data?.assignees ?? [],
+      ...[...shared.data?.reviews ?? [], ...shared.data?.comments ?? [], ...(shared.data?.threads ?? []).flatMap(thread => thread.comments ?? [])]
         .map(item => item.author),
     ]}),
     search: (id, query) => engine("searchUsers", {id, query}),
@@ -400,7 +337,7 @@ export function createDetail({ element, engine, onClose, onUpdate, onSelect, onS
   });
   const fileIndicators = createFileIndicators({engine, onChange: refreshFailureAndFileIndicators});
   const rebuilt = createRebuiltPatch({ engine, onChange() {
-    if (changeLanding?.path === path && tab === "files") {
+    if (changeLanding?.path === path && shared.tab === "files") {
       const { direction, arriving } = changeLanding;
       changeLanding = undefined;
       if (stepChange(direction, arriving)) return;
@@ -411,7 +348,7 @@ export function createDetail({ element, engine, onClose, onUpdate, onSelect, onS
   } });
   const filePreview = createFilePreview({ engine, onChange({id, path: filePath, headSha, baseRef}) {
     const pr = source();
-    if (id !== selected || pr.updatedSha !== headSha || pr.baseRef !== baseRef || tab !== "files" || commit) return;
+    if (id !== shared.selected || pr.updatedSha !== headSha || pr.baseRef !== baseRef || shared.tab !== "files" || commit) return;
     if (stream.refreshItem(JSON.stringify([filePath, "body"]))) return;
     if (filePath !== path) return;
     const position = scrollPosition();
@@ -419,12 +356,12 @@ export function createDetail({ element, engine, onClose, onUpdate, onSelect, onS
     restoreScroll(position);
   } });
   observePreviewImages(element);
-  observeAttachments(element, engine, () => selected);
+  observeAttachments(element, engine, () => shared.selected);
   const labelPicker = createDetailLabelPicker({
     mobile, native: mac, engine,
-    selected: () => selected,
+    selected: () => shared.selected,
     trigger: () => element.querySelector('[data-detail="manageLabels"]'),
-    refresh: (id) => Promise.all([onUpdate?.(), selected === id ? load() : undefined]),
+    refresh: (id) => Promise.all([onUpdate?.(), shared.selected === id ? load() : undefined]),
   });
   const reviewerPicker = createReviewerPicker({
     mobile,
@@ -435,12 +372,12 @@ export function createDetail({ element, engine, onClose, onUpdate, onSelect, onS
 
   let ticketHost, ticketView, ticketMount;
   const ticketSlot = '<div class="ticket-view" data-ticket-view></div>';
-  const currentTicket = () => data?.linear?.issue ?? data?.linear;
+  const currentTicket = () => shared.data?.linear?.issue ?? shared.data?.linear;
 
   function updateTicketView(visible) {
     const snapshot = {
-      visible, issue: currentTicket(), error: data?.linearError ?? (!data ? error : undefined),
-      pending: Boolean(data?.ticketPending ?? (!data && loading)),
+      visible, issue: currentTicket(), error: shared.data?.linearError ?? (!shared.data ? shared.error : undefined),
+      pending: Boolean(shared.data?.ticketPending ?? (!shared.data && shared.loading)),
       url: source().ticketUrl ?? source().ticket?.url,
     };
     if (ticketView) return ticketView.update(snapshot);
@@ -451,52 +388,70 @@ export function createDetail({ element, engine, onClose, onUpdate, onSelect, onS
       ticketView = mountTicketView(host, {
         mac, mobile, loadPilot,
         getIssue: currentTicket,
-        getPullRequest: () => selected,
+        getPullRequest: () => shared.selected,
         write: (kind, payload) => engine("write", { ...payload, kind }),
         reload: () => load(undefined, true),
       });
       updateTicketView(host.isConnected);
-    }).catch(error => {
+    }).catch(cause => {
       if (ticketHost !== host) return;
       host.textContent = "Could not load the Linear ticket view.";
-      console.warn(host.textContent, error);
+      console.warn(host.textContent, cause);
     }).finally(() => {
       if (ticketHost === host) ticketMount = undefined;
     });
+  }
+
+  // Vue sections (header, tab strip, checks list) mount into [data-island] placeholders the markup
+  // leaves; each repaint replaces the placeholders, so mount the new ones and unmount the old.
+  const islandHosts = new Set();
+  function syncIslands() {
+    if (!mountIslands) return;
+    for (const old of islandHosts) {
+      if (old.isConnected) continue;
+      islandHosts.delete(old);
+      mountIslands.unmount(old);
+    }
+    shared.failures = fileIndicators.failureState();
+    for (const island of host.querySelectorAll("[data-island]")) {
+      islandHosts.add(island);
+      mountIslands.mount(island, island.dataset.island, { phone: "phone" in island.dataset });
+    }
   }
 
   // Leave the already mounted ticket and its scroll container connected while
   // refreshing the surrounding PR chrome. Moving a focused textarea through a
   // detached fragment dismisses the keyboard on WebKit.
   function paintDetail(markup, showingTicket) {
-    if (showingTicket && ticketHost?.parentElement && element.contains(ticketHost)) {
+    if (showingTicket && ticketHost?.parentElement && host.contains(ticketHost)) {
       const next = document.createElement("template");
       next.innerHTML = markup;
       let old = ticketHost;
       let replacement = next.content.querySelector("[data-ticket-view]");
-      while (old !== element) {
+      while (old !== host) {
         while (old.previousSibling) old.previousSibling.remove();
         while (old.nextSibling) old.nextSibling.remove();
         while (replacement.previousSibling) old.before(replacement.parentNode.firstChild);
         while (replacement.nextSibling) old.parentNode.append(replacement.nextSibling);
         old = old.parentElement;
         replacement = replacement.parentNode;
-        if (old !== element && replacement.nodeType === 1) {
+        if (old !== host && replacement.nodeType === 1) {
           for (const { name, value } of replacement.attributes) old.setAttribute(name, value);
         }
       }
     } else {
-      element.innerHTML = markup;
-      const slot = showingTicket ? element.querySelector("[data-ticket-view]") : null;
+      host.innerHTML = markup;
+      const slot = showingTicket ? host.querySelector("[data-ticket-view]") : null;
       if (slot && ticketHost) slot.replaceWith(ticketHost);
       else if (slot) ticketHost = slot;
     }
     updateTicketView(Boolean(showingTicket && ticketHost));
+    syncIslands();
   }
 
   async function open(id, row, route) {
-    if (id === selected) {
-      const current = summary ?? data?.pr;
+    if (id === shared.selected) {
+      const current = shared.summary ?? shared.data?.pr;
       const changedHead = row?.updatedSha && current?.updatedSha && row.updatedSha !== current.updatedSha;
       const changedBase = row?.baseRef && current?.baseRef && row.baseRef !== current.baseRef;
       if (!id) return;
@@ -508,27 +463,27 @@ export function createDetail({ element, engine, onClose, onUpdate, onSelect, onS
         const changedTicket = row && row.ticketUrl !== loadedSummary?.ticketUrl;
         const changedBucket = mobile && row?.bucket && row.bucket !== loadedSummary?.bucket;
         const changedConflict = typeof row?.conflicted === "boolean" && row.conflicted !== current?.conflicted;
-        if (data && typeof row?.inMergeQueue === "boolean" &&
+        if (shared.data && typeof row?.inMergeQueue === "boolean" &&
             (row.inMergeQueue || row.inMergeQueue !== current?.inMergeQueue)) {
-          summary = row;
-          data.pr = {...data.pr, inMergeQueue: row.inMergeQueue, mergeRequest: row.mergeRequest, mergeStatus: row.mergeStatus};
+          shared.summary = row;
+          shared.data.pr = {...shared.data.pr, inMergeQueue: row.inMergeQueue, mergeRequest: row.mergeRequest, mergeStatus: row.mergeStatus};
           void loadMergeInfo({queueOnly: true});
         }
         if (changedConflict) {
           if (!row.conflicted && message === finalMergeBlock(source())) message = "";
-          summary = row;
+          shared.summary = row;
           syncInboxConflict();
         }
-        if ((changedTicket || changedBucket) && data && !busy && !loading &&
+        if ((changedTicket || changedBucket) && shared.data && !busy && !shared.loading &&
             !element.querySelector("form :focus, dialog[open]")) {
-          summary = row;
+          shared.summary = row;
           await load();
         } else if (changedConflict) renderStatusUpdate();
         return;
       }
       if (mobile && !route) {
         if (followsComparison(retryRoute)) route = retryRoute;
-        else if (data) route = { ...phoneRoute(), followRevision: true, diffPosition: commit ? undefined : stream.capturePosition() };
+        else if (shared.data) route = { ...phoneRoute(), followRevision: true, diffPosition: commit ? undefined : stream.capturePosition() };
       }
     }
     labelPicker.close();
@@ -544,14 +499,14 @@ export function createDetail({ element, engine, onClose, onUpdate, onSelect, onS
     renderedMarkdown.clear();
     ticketView?.unmount();
     ticketHost = ticketView = ticketMount = undefined;
-    if (selected !== id) resynced = undefined;
-    selected = id;
-    summary = row;
-    data = undefined;
-    error = undefined;
+    if (shared.selected !== id) resynced = undefined;
+    shared.selected = id;
+    shared.summary = row;
+    shared.data = undefined;
+    shared.error = undefined;
     retryRoute = undefined;
     message = "";
-    tab = "ticket";
+    shared.tab = "ticket";
     path = undefined;
     fileListState = (mobile ? undefined : fileListMemories.get(id)) ?? newFileListMemory();
     if (id && !mobile) {
@@ -583,7 +538,7 @@ export function createDetail({ element, engine, onClose, onUpdate, onSelect, onS
     quietStatus = false;
     descriptionExpanded = false;
     showingResolved = false;
-    focusFolded = true;
+    shared.focusFolded = true;
     previousPage = "conversation";
     scrollPages.clear();
     scopePaths.clear();
@@ -609,26 +564,26 @@ export function createDetail({ element, engine, onClose, onUpdate, onSelect, onS
   }
 
   function displayData(next, route) {
-    const firstLoad = !data;
-    data = next;
+    const firstLoad = !shared.data;
+    shared.data = next;
     mergeSelectedChecks();
     syncInboxConflict();
     settings = {...next.preferences, ...diffPreferences, ...readingPreferences};
     applyReadingPreferences();
     if (firstLoad && !route?.ticket) {
       const initial = document.body.classList.contains("focus-mode") ? "files"
-        : rememberedTabs.get(selected) ?? settings.firstDetailTab;
+        : rememberedTabs.get(shared.selected) ?? settings.firstDetailTab;
       if (!mobile && ["conversation", "files", "checks", "ticket", "stack"].includes(initial)) {
-        tab = initial === "stack" && !stackItems().length ? "conversation" : initial;
+        shared.tab = initial === "stack" && !stackItems().length ? "conversation" : initial;
       }
     }
-    if (!mobile && tab === "files" && !path) path = initialStreamPath();
+    if (!mobile && shared.tab === "files" && !path) path = initialStreamPath();
     const pr = source();
-    if (firstLoad && mobile && route?.id === selected && !route.overview) {
+    if (firstLoad && mobile && route?.id === shared.selected && !route.overview) {
       const sameRevision = route.head === pr.updatedSha && route.base === pr.baseRef &&
-        (!summary?.updatedSha || route.head === summary.updatedSha) && (!summary?.baseRef || route.base === summary.baseRef);
+        (!shared.summary?.updatedSha || route.head === shared.summary.updatedSha) && (!shared.summary?.baseRef || route.base === shared.summary.baseRef);
       if (!sameRevision && !route.followRevision) return false;
-      tab = route.tab;
+      shared.tab = route.tab;
       previousPage = route.previousPage;
       bookmarkFilter = route.bookmarkFilter;
       descriptionExpanded = route.descriptionExpanded;
@@ -651,40 +606,40 @@ export function createDetail({ element, engine, onClose, onUpdate, onSelect, onS
   }
 
   function mergeSelectedChecks() {
-    if (!data?.pr || !selectedChecks) return false;
+    if (!shared.data?.pr || !selectedChecks) return false;
     const { update, row } = selectedChecks;
-    if (update.id !== data.pr.id || update.headSha !== data.pr.updatedSha ||
-        update.baseRef !== data.pr.baseRef || (data.checkRevision ?? 0) > update.revision) return false;
-    if ((data.checkRevision ?? 0) < update.revision) {
-      data.checks = update.checks;
-      data.checkCount = update.count;
-      data.checkRevision = update.revision;
-      data.state = update.state;
-      data.pr = { ...data.pr, checks: update.rollup, state: update.state, mergeStatus: row?.mergeStatus ?? data.pr.mergeStatus };
-      delete data.errors?.checks;
+    if (update.id !== shared.data.pr.id || update.headSha !== shared.data.pr.updatedSha ||
+        update.baseRef !== shared.data.pr.baseRef || (shared.data.checkRevision ?? 0) > update.revision) return false;
+    if ((shared.data.checkRevision ?? 0) < update.revision) {
+      shared.data.checks = update.checks;
+      shared.data.checkCount = update.count;
+      shared.data.checkRevision = update.revision;
+      shared.data.state = update.state;
+      shared.data.pr = { ...shared.data.pr, checks: update.rollup, state: update.state, mergeStatus: row?.mergeStatus ?? shared.data.pr.mergeStatus };
+      delete shared.data.errors?.checks;
     }
-    if (row) data.ranked = row;
+    if (row) shared.data.ranked = row;
     return true;
   }
 
   function applyChecks(update, row) {
-    if (!update || update.id !== selected || update.revision <= (selectedChecks?.update.revision ?? 0)) return;
+    if (!update || update.id !== shared.selected || update.revision <= (selectedChecks?.update.revision ?? 0)) return;
     selectedChecks = { update, row };
     if (mergeSelectedChecks()) renderStatusUpdate();
   }
 
   function syncInboxConflict() {
-    if (!data?.pr || typeof summary?.conflicted !== "boolean") return;
-    if (summary.conflicted === data.pr.conflicted && summary.conflicted === data.ranked?.conflicted) return;
-    data.ranked = summary;
-    data.pr = { ...data.pr, conflicted: summary.conflicted, mergeStatus: summary.mergeStatus };
+    if (!shared.data?.pr || typeof shared.summary?.conflicted !== "boolean") return;
+    if (shared.summary.conflicted === shared.data.pr.conflicted && shared.summary.conflicted === shared.data.ranked?.conflicted) return;
+    shared.data.ranked = shared.summary;
+    shared.data.pr = { ...shared.data.pr, conflicted: shared.summary.conflicted, mergeStatus: shared.summary.mergeStatus };
   }
 
   function renderStatusUpdate() {
     // Replacing a focused WebKit form would interrupt its keyboard and text selection.
     if (element.querySelector(contextInteraction) && !(mergeVisible && mergeConfirmationBlock(source()))) {
       contextRenderPending = true;
-      if (!mobile && data && tab === "files") {
+      if (!mobile && shared.data && shared.tab === "files") {
         selectCheckIndicators();
         refreshMacFileIndicators();
       }
@@ -695,30 +650,30 @@ export function createDetail({ element, engine, onClose, onUpdate, onSelect, onS
     restoreScroll(scroll);
   }
 
-  async function load(route = data ? undefined : retryRoute, waitForTicket = false) {
+  async function load(route = shared.data ? undefined : retryRoute, waitForTicket = false) {
     const generation = ++request;
-    const id = selected;
+    const id = shared.selected;
     // Swiping through the inbox keeps the overview available even on PRs awaiting re-review.
-    const initialOpen = !data && !route;
+    const initialOpen = !shared.data && !route;
     const initialScopeRequest = scopeRequest;
-    loadedSummary = summary;
+    loadedSummary = shared.summary;
     let scroll = route?.followRevision ? 0 : scrollPosition();
     clearTimeout(loadTimer);
-    loading = true;
-    error = undefined;
+    shared.loading = true;
+    shared.error = undefined;
     retryRoute = route;
     render();
-    if (mobile && !data) {
+    if (mobile && !shared.data) {
       loadTimer = setTimeout(() => {
-        if (generation !== request || data) return;
-        error = "The request did not come back.";
-        loading = false;
+        if (generation !== request || shared.data) return;
+        shared.error = "The request did not come back.";
+        shared.loading = false;
         render();
       }, 10_000);
     }
-    if (!data) {
+    if (!shared.data) {
       engine("cachedDetail", { id }).then((cached) => {
-        if (!cached || generation !== request || !loading || data) return;
+        if (!cached || generation !== request || !shared.loading || shared.data) return;
         const resumed = displayData(cached, route);
         render();
         if (resumed) restoreScroll(route.position);
@@ -741,18 +696,18 @@ export function createDetail({ element, engine, onClose, onUpdate, onSelect, onS
       if (next?.errors?.detail === revisionChanged && await resync(id)) return;
       // The engine moved the row to GitHub's newer head or base. Keep the view on it, and let
       // the list pick up the row from local state (no request).
-      const moved = next?.pr?.updatedSha && summary?.updatedSha && (next.pr.updatedSha !== summary.updatedSha || next.pr.baseRef !== summary.baseRef);
-      if (moved) summary = {...summary, updatedSha: next.pr.updatedSha, baseRef: next.pr.baseRef};
+      const moved = next?.pr?.updatedSha && shared.summary?.updatedSha && (next.pr.updatedSha !== shared.summary.updatedSha || next.pr.baseRef !== shared.summary.baseRef);
+      if (moved) shared.summary = {...shared.summary, updatedSha: next.pr.updatedSha, baseRef: next.pr.baseRef};
       if (moved) {
         queueDetail = mergeLater = undefined;
         diagnostics.clear();
         expandedCheckDetails.clear();
       }
-      if (data) scroll = scrollPosition();
+      if (shared.data) scroll = scrollPosition();
       // A refresh keeps the ticket on screen while `detailTicket` fetches it again.
-      if (next?.ticketPending && data?.pr?.id === id && data.linear) next.linear ??= data.linear;
+      if (next?.ticketPending && shared.data?.pr?.id === id && shared.data.linear) next.linear ??= shared.data.linear;
       if (displayData(next, route)) scroll = route.position;
-      error = undefined;
+      shared.error = undefined;
       const ticketRefresh = loadPending(id, next, early, generation);
       void loadMergeInfo();
       if (moved) void onUpdate();
@@ -773,7 +728,7 @@ export function createDetail({ element, engine, onClose, onUpdate, onSelect, onS
       } else if (initialOpen && initialScopeRequest === scopeRequest && isOpen(pr) && !pr.mine &&
           pr.updatedSha && pr.updatedSha !== pr.lastReviewedSha &&
           (pr.tier === 3 || pr.rerequested || (pr.bucket === "needsMyReview" && pr.lastReviewedSha))) {
-        tab = "files";
+        shared.tab = "files";
         if (reviewRange()) {
           await selectDiffScope(reviewRange());
         } else if (!pr.lastReviewedSha) {
@@ -784,11 +739,11 @@ export function createDetail({ element, engine, onClose, onUpdate, onSelect, onS
       if (generation === request) retryRoute = undefined;
     } catch (cause) {
       if (generation !== request) return;
-      error = String(cause);
+      shared.error = String(cause);
     } finally {
       if (generation === request) {
         clearTimeout(loadTimer);
-        loading = false;
+        shared.loading = false;
         const latestScroll = waitForTicket && visibleTab() === "ticket" ? scrollPosition() : scroll;
         render();
         restoreScroll(latestScroll);
@@ -798,10 +753,10 @@ export function createDetail({ element, engine, onClose, onUpdate, onSelect, onS
 
   async function loadMergeInfo({queueOnly = false} = {}) {
     const pr = source();
-    if (!data || !isOpen(pr) || !pr.updatedSha || !pr.baseRef) return;
+    if (!shared.data || !isOpen(pr) || !pr.updatedSha || !pr.baseRef) return;
     const context = {id: pr.id, head: pr.updatedSha, base: pr.baseRef};
     const generation = ++mergeInfoRequest;
-    const current = () => generation === mergeInfoRequest && selected === context.id &&
+    const current = () => generation === mergeInfoRequest && shared.selected === context.id &&
       source().updatedSha === context.head && source().baseRef === context.base;
     const queue = (pr.inMergeQueue || queueDetail?.inQueue)
       ? engine("queueDetail", context).then(result => {
@@ -811,7 +766,7 @@ export function createDetail({ element, engine, onClose, onUpdate, onSelect, onS
           }
         }).catch(() => {}) : Promise.resolve();
     if (queueOnly || pr.inMergeQueue || pr.draft ||
-        !(data.canUpdate || pr.canUpdate || pr.mine || mergeLater)) return queue;
+        !(shared.data.canUpdate || pr.canUpdate || pr.mine || mergeLater)) return queue;
     const options = engine("mergeLaterOptions", context).then(result => {
       if (current() && result) {
         mergeLater = {...result, ...context};
@@ -843,7 +798,7 @@ export function createDetail({ element, engine, onClose, onUpdate, onSelect, onS
     if (resynced === key) return false;
     resynced = key;
     await onUpdate(); // Local state only: a sync may already hold a newer row, which re-opens.
-    if (selected === id && source().updatedSha === head && source().baseRef === base) await load();
+    if (shared.selected === id && source().updatedSha === head && source().baseRef === base) await load();
     return true;
   }
 
@@ -854,12 +809,12 @@ export function createDetail({ element, engine, onClose, onUpdate, onSelect, onS
 
   // Resolves to {value} or {error}, so a result nobody reads never rejects unhandled.
   function settle(promise) {
-    return promise.then(value => ({value}), error => ({error}));
+    return promise.then(value => ({value}), cause => ({error: cause}));
   }
 
   // The engine returns the conversation first; files and the Linear ticket follow on their own.
   function loadPending(id, loaded, early, generation) {
-    const sameDetail = () => selected === id && generation === request && data === loaded;
+    const sameDetail = () => shared.selected === id && generation === request && shared.data === loaded;
     const fill = (apply) => {
       if (!sameDetail()) return;
       apply();
@@ -876,25 +831,23 @@ export function createDetail({ element, engine, onClose, onUpdate, onSelect, onS
       // A null early answer means the files were cached then; they are not in this reply.
       const request = sameRevision ? early.files.then(result => result.value === null ? ask() : result) : ask();
       request.then(async ({value: files, error: cause}) => {
-        if (cause === undefined) return fill(() => { data.files = files; delete data.filesPending; if (!mobile && tab === "files" && !path) path = initialStreamPath(); });
+        if (cause === undefined) return fill(() => { shared.data.files = files; delete shared.data.filesPending; if (!mobile && shared.tab === "files" && !path) path = initialStreamPath(); });
         if (String(cause) === revisionChanged && sameDetail() && await resync(id)) return;
-        fill(() => { delete data.filesPending; data.errors = {...data.errors, files: String(cause)}; });
+        fill(() => { delete shared.data.filesPending; shared.data.errors = {...shared.data.errors, files: String(cause)}; });
       });
     }
     if (loaded.ticketPending) return (early?.ticket ?? settle(engine("detailTicket", { id }))).then(({value: ticket, error: cause}) =>
       fill(() => {
         if (cause === undefined) {
-          data.linear = ticket;
-          delete data.linearError;
+          shared.data.linear = ticket;
+          delete shared.data.linearError;
         }
-        else data.linearError = String(cause);
-        delete data.ticketPending;
+        else shared.data.linearError = String(cause);
+        delete shared.data.ticketPending;
       }));
   }
 
-  function source() {
-    return { ...summary, ...data?.ranked, ...data?.pr };
-  }
+  const source = () => model.source(shared);
 
   // iPhone gates review on viewerCanReview (open, not draft, not yours); Mac only on
   // !viewerDidAuthor and disables the buttons when the PR is not open.
@@ -908,7 +861,7 @@ export function createDetail({ element, engine, onClose, onUpdate, onSelect, onS
 
   function renderThread(thread, options) {
     return threadMarkup(thread, {...options, inlineReply: !mobile && options?.inDiff,
-      draftReply: drafts.get(selected)?.replies.get(thread.id),
+      draftReply: drafts.get(shared.selected)?.replies.get(thread.id),
       formatTime: options?.inDiff ? inlineCommentTime : undefined,
       displayNames: !mobile && options?.inDiff});
   }
@@ -922,7 +875,7 @@ export function createDetail({ element, engine, onClose, onUpdate, onSelect, onS
     const status = thread.resolved
       ? `<span class="thread-card-status resolved">${icon("done", "", "checkmark.circle.fill")}Resolved</span>`
       : `<span class="thread-card-status">${icon("bubble", "", "bubble.left.fill")}Unresolved</span>`;
-    const draft = drafts.get(selected)?.replies.get(thread.id);
+    const draft = drafts.get(shared.selected)?.replies.get(thread.id);
     const hunk = first?.diffHunk ? `<pre class="thread-card-hunk">${escape(first.diffHunk)}</pre>` : "";
     const comment = item => `<div class="thread-card-comment"><header>
       ${avatar(login(item.author), undefined, item.authorAvatar ?? item.author?.avatarUrl)}
@@ -955,59 +908,15 @@ export function createDetail({ element, engine, onClose, onUpdate, onSelect, onS
       ${threads.length} unresolved ${threads.length === 1 ? "thread" : "threads"}</h3>${groups}</section>`;
   }
 
-  function hasTicket() {
-    // Until the lookup lands, a likely ticket (a known link, or an issue key in the title or
-    // branch) keeps the Linear tab in place instead of popping it in later.
-    const expected = data ? data.ticketPending && data.ticketExpected : summary?.ticketExpected;
-    return Boolean(data?.linear || data?.linearError || expected || source().ticket || source().ticketUrl);
-  }
+  const hasTicket = () => model.hasTicket(shared);
 
-  function visibleTab() {
-    return tab === "ticket" && !hasTicket() ? "conversation" : tab;
-  }
+  const visibleTab = () => model.visibleTab(shared);
 
-  function stackItems() {
-    return Array.isArray(data?.stack) ? data.stack : data?.stack?.pullRequests ?? [];
-  }
+  const stackItems = () => model.stackItems(shared);
 
-  function rankBadge(pr) {
-    if (pr.tier === 0 && (pr.mergeStatus?.showInVerdict || hasRunningChecks(pr))) return "";
-    const text = tierNames[pr.tier] ?? (pr.mine ? "Mine" : "Pull request");
-    const neutral = [3, 6, 8].includes(pr.tier) && pr.bucket !== "needsMyReview";
-    return `<span class="review-rank" data-tier="${escape(pr.tier)}" data-neutral="${neutral}">${tierIcon(pr.tier, tierIcons[pr.tier])}${escape(text)}</span>`;
-  }
 
-  function labelChips(pr) {
-    const labels = data?.labels ?? pr.labels ?? [];
-    const chips = labels.slice(0, mobile ? undefined : 3).map(prLabelChip).join("");
-    const more = !mobile && labels.length > 3
-      ? `<span class="review-label-count" title="${escape(labels.slice(3).map((item) => item.name ?? item).join(", "))}">+${labels.length - 3}</span>` : "";
-    return chips + more;
-  }
 
-  function relativeAge(value, calendar = false) {
-    const stamp = typeof value === "number" ? value : Date.parse(value) / 1000;
-    if (!Number.isFinite(stamp)) return "";
-    const now = Date.now() / 1000;
-    const seconds = Math.floor(calendar ? Math.abs(now - stamp) : Math.max(0, now - stamp));
-    const minutes = Math.floor(seconds / 60);
-    if (calendar) {
-      const earlier = new Date(Math.min(now, stamp) * 1000);
-      const later = new Date(Math.max(now, stamp) * 1000);
-      const days = Math.floor((seconds + (earlier.getTimezoneOffset() - later.getTimezoneOffset()) * 60) / 86400);
-      if (days >= 7) {
-        let months = (later.getFullYear() - earlier.getFullYear()) * 12 + later.getMonth() - earlier.getMonth();
-        const lastDay = new Date(later.getFullYear(), later.getMonth() + 1, 0).getDate();
-        earlier.setFullYear(later.getFullYear(), later.getMonth(), Math.min(earlier.getDate(), lastDay));
-        if (earlier > later) months--;
-        return months >= 12 ? `${Math.floor(months / 12)}y` : months > 0 ? `${months}mo` : `${Math.floor(days / 7)}w`;
-      }
-      if (days > 0) return `${days}d`;
-    }
-    if (!mobile && minutes >= 10080) return `${Math.floor(minutes / 10080)}w`;
-    return !calendar && minutes >= 1440 ? `${Math.floor(minutes / 1440)}d` : minutes >= 60 ? `${Math.floor(minutes / 60)}h` :
-      minutes ? `${minutes}m` : calendar || !mobile ? `${seconds}s` : "";
-  }
+  const relativeAge = (value, calendar = false) => model.relativeAge(value, calendar, mobile);
 
   function inlineCommentTime({ createdAt, url }) {
     if (!createdAt && createdAt !== 0) return "";
@@ -1018,118 +927,37 @@ export function createDetail({ element, engine, onClose, onUpdate, onSelect, onS
     return `<time datetime="${date.toISOString()}" title="${escape(full)}">${externalLink(age, url)}</time>`;
   }
 
-  function pullTitle(pr) {
-    const age = relativeAge(pr.updated);
-    return `${escape(pr.title ?? data?.title ?? "Pull request")}${age ? ` <small>${age}</small>` : ""}`;
-  }
 
-  function branch(pr) {
-    const head = data?.headRef ?? pr.headRef;
-    const base = data?.baseRef ?? pr.baseRef;
-    return head && base ? `<button type="button" class="branch-pill" data-detail="copyBranch"
-      title="Copy ${escape(head)}" aria-label="Copy branch name ${escape(head)}">${escape(base)} ← ${escape(head)}</button>` : "";
-  }
 
   function currentRoster() {
-    return reviewerRoster(source().author ?? data?.author, data?.reviewers, data?.reviews);
+    return reviewerRoster(source().author ?? shared.data?.author, shared.data?.reviewers, shared.data?.reviews);
   }
 
-  function reviewersWithNames(pr) {
-    const author = pr.authorDisplayName || data?.authorName || login(data?.author ?? pr.author);
-    const initials = author.split(/[\s_-]+/).filter(Boolean).slice(0, 2).map(word => Array.from(word)[0]).join("").toUpperCase();
-    return `<span class="header-person">${avatar(author, initials, pr.authorAvatarUrl ?? data?.authorAvatar)}${escape(author)}</span><span class="action-divider"></span>` +
-      currentRoster().map((person) => {
-        const status = reviewerStatuses[person.status];
-        const title = escape(`${person.name} · ${status.label}${person.asCodeOwner ? " · Code owner" : ""}`);
-        const contents = `<span class="reviewer-chip-avatar">${reviewerAvatar(person)}
-          <span class="reviewer-chip-status ${status.tone}">${statusBadge(person.status)}</span>
-        </span>${escape(person.name)}`;
-        return status.ask ?
-          `<button type="button" class="header-person reviewer-chip" data-detail="askReviewer" data-value="${escape(person.login)}"
-            title="${title}" aria-label="Ask ${escape(person.name)} again">${contents}</button>` :
-          `<span class="header-person reviewer-chip" title="${title}">${contents}</span>`;
-      }).join("");
-  }
 
-  function rankInfo(pr) {
-    const lines = pr.rankExplanation ?? (pr.reason ? [pr.reason] : []);
-    if (!lines.length) return "";
-    const label = "Why is this ranked here?";
-    return `<details class="rank-info"><summary title="${label}" aria-label="${label}">${icon("info") || "ⓘ"}</summary>
-      <div class="rank-info-panel mac-popover">
-        <strong>Why this rank</strong>
-        <ul>${lines.map(line => `<li>${escape(line)}</li>`).join("")}</ul>
-      </div></details>`;
-  }
 
   function teamApproval() {
-    const approval = data?.teamApproval;
+    const approval = shared.data?.teamApproval;
     return approval?.required ? `<span class="team-approval" title="Required team approvals">
       ${icon("people", "", "person.2.fill")} ${escape(approval.approvals)}/${escape(approval.required)} ${escape(approval.team)}</span>` : "";
   }
 
-  function titleMarkup(pr, phone = false) {
-    const number = pr.number ?? data?.number;
-    const repo = (pr.repo ?? data?.repo ?? "").replace("/", " / ");
-    const title = `<h2 tabindex="0" aria-haspopup="menu">${pullTitle(pr)}</h2>`;
-    const author = login(data?.author ?? pr.author);
-    const prNumber = number ? reviewButton(`#${number}`, "copyLink", "", { kind:"pr-number" }) : "";
-    const browser = reviewButton("Open in browser", "browse", "compass", { kind:"header-icon", hiddenTitle:true });
-    const stats = diffStats({ additions:data?.additions ?? pr.additions, deletions:data?.deletions ?? pr.deletions });
-    const top = `${rankBadge(pr)}${pr.draft ? '<span class="review-rank draft-rank">Draft</span>' : ""}`;
-    const stack = phone ? "" : stackBadge(pr.stackPosition, pr.stack);
-    const labels = reviewButton("Manage labels", "manageLabels", "tag", {
-      kind: phone ? "phone-label-trigger" : "header-icon", hiddenTitle: !phone,
-    });
-    return phone ? `<header class="review-header phone-header">
-      <div class="header-line">${top}${rankInfo(pr)}</div>
-      <div class="header-title">${avatar(author, undefined, pr.authorAvatarUrl ?? data?.authorAvatar)}${title}</div>
-      <div class="header-line phone-repo">${prNumber}${stackBadge(pr.stackPosition, pr.stack)}<span>${escape(repo)}</span><span class="header-spacer"></span>${stats}</div>
-      ${branch(pr)}
-      <div class="phone-labels">${labels}<div class="review-labels">${labelChips(pr)}</div></div>
-    </header>` : `<header class="review-header desktop-header">
-      <div class="header-line">${top}${stack}<span class="header-spacer"></span><span class="header-repo">${escape(repo)}</span>${branch(pr)}${prNumber}${browser}</div>
-      <div class="header-title">${title}<div class="review-labels">${labelChips(pr)}</div>${labels}${rankInfo(pr)}</div>
-      <div class="header-line header-reviewers"><span class="review-faces reviewer-roster">${reviewersWithNames(pr)}
-        ${reviewButton("Add reviewer", "openReviewerPicker", "personPlus", {kind:"header-icon",hiddenTitle:true})}${teamApproval()}</span><span class="header-spacer"></span>${stats}</div>
-    </header>`;
-  }
 
-  function desktopTabs(pr) {
-    const entries = [];
-    if (hasTicket()) entries.push(["ticket", "Linear", ""]);
-    const threads = (data?.threads ?? []).filter((thread) => !thread.resolved).length;
-    const hasRequests = outstandingChangeRequests(data?.reviews ?? []).length > 0 ||
-      !data?.reviews?.length && /^changes_requested$/i.test(data?.reviewDecision ?? pr.reviewDecision ?? "");
-    entries.push(["conversation", hasRequests ? '<span class="negative">Conversation</span>' : "Conversation",
-      threads > 0 ? `<span class="tab-indicator">${icon("bubble")} ${threads}</span>` : "",
-      hasRequests ? `<span class="negative" title="Changes requested">${icon("bubble", "", "exclamationmark.bubble.fill")}</span>` : ""]);
-    entries.push(["files", `Files (${pr.changedFiles ?? data?.files?.length ?? 0})`, ""]);
-    const checks = hasFailingChecks(pr) ? `<span class="negative">${icon("cross", "", "xmark.octagon.fill")}</span>` :
-      hasRunningChecks(pr) ? `<span class="merge-reason">${icon("clock", "", "clock.fill")}</span>` :
-      pr.checks === "success" ? `<span class="positive">${icon("done", "", "checkmark.circle.fill")}</span>` : "";
-    entries.push(["checks", "Checks", checks]);
-    if (stackItems().length) entries.push(["stack", `Stack (${pr.nativeStack?.size ?? stackItems().length})`, ""]);
-    return `<div class="desktop-tabs-wrap"><div class="review-tabs desktop-tabs" role="tablist" aria-label="Pull request">
-      ${entries.map(([id, title, indicator, leading = ""]) => `<button type="button" role="tab" aria-selected="${visibleTab() === id}" data-detail="tab" data-value="${id}">${id === "checks" ? indicator : leading}${title}${id === "conversation" ? indicator : ""}</button>`).join("")}
-    </div></div>`;
-  }
 
   function verdict(pr) {
-    const checks = data?.checks ?? [];
+    const checks = shared.data?.checks ?? [];
     const pass = checks.filter((item) => /^(success|passed)$/i.test(checkState(item))).length;
     const running = checks.filter((item) => runningCheck.test(checkState(item))).length;
     const fails = checks.filter((item) => failingCheck.test(checkState(item))).length;
     const failed = hasFailingChecks(pr);
     const pending = hasRunningChecks(pr);
     const cancelled = /cancelled|canceled/i.test(pr.checks ?? "");
-    const truncated = data?.checkCount > checks.length || data?.checksTruncated;
+    const truncated = shared.data?.checkCount > checks.length || shared.data?.checksTruncated;
     const counts = [fails && `${fails} failing`, running && `${running} running`, pass && `${pass} passed`].filter(Boolean);
     if (!counts.length) counts.push(checks.length ? `${checks.length} finished` :
       failed ? "Failing" : pending ? "Running" : cancelled ? "Cancelled" : pr.checks === "success" ? "Passed" : "No checks");
     if (truncated) counts.push("more not fetched");
     const result = counts.join(", ");
-    const decision = data?.reviewDecision || pr.reviewDecision || "";
+    const decision = shared.data?.reviewDecision || pr.reviewDecision || "";
     const roster = currentRoster();
     const reviews = reviewerSummary(roster, pr.draft);
     const waitingFaces = roster.filter(person => ["pending", "re_review_requested"].includes(person.status))
@@ -1138,7 +966,7 @@ export function createDetail({ element, engine, onClose, onUpdate, onSelect, onS
     const canApprove = pr.bucket === "needsMyReview" && pr.viewerCanReview === true;
     // Stuck = a dismissed review, or a changes-requested decision with no
     // outstanding request card to carry the words.
-    const carded = outstandingChangeRequests(data?.reviews ?? []).length > 0;
+    const carded = outstandingChangeRequests(shared.data?.reviews ?? []).length > 0;
     const stuck = roster.some(person => person.status === "dismissed") ||
       !carded && (/changes_requested/i.test(decision) || roster.some(person => person.status === "changes_requested"));
     const loudReviews = stuck || needsApproval && !canApprove && !pr.draft;
@@ -1179,13 +1007,13 @@ export function createDetail({ element, engine, onClose, onUpdate, onSelect, onS
   }
 
   function canJumpToThread() {
-    return tab === "files" && path && !commit && !isFolded(path) && fileContents === undefined && !visiblePreviewKind() &&
-      data?.threads?.some(thread => thread.path === path && thread.line);
+    return shared.tab === "files" && path && !commit && !isFolded(path) && fileContents === undefined && !visiblePreviewKind() &&
+      shared.data?.threads?.some(thread => thread.path === path && thread.line);
   }
 
   function commentTargets(file, unresolvedOnly = false) {
     if (!file?.patch) return [];
-    const known = new Set((data.threads ?? []).filter(thread =>
+    const known = new Set((shared.data.threads ?? []).filter(thread =>
       thread.path === file.path && thread.line && (!unresolvedOnly || !thread.resolved))
       .map(thread => `${thread.side ?? "RIGHT"}:${thread.line}`));
     const anchors = new Map();
@@ -1207,24 +1035,24 @@ export function createDetail({ element, engine, onClose, onUpdate, onSelect, onS
 
   function phoneNavigation(pr, onDetail) {
     let name = pr.title || "Pull request";
-    if (tab === "files") name = path ? path.split("/").at(-1) :
+    if (shared.tab === "files") name = path ? path.split("/").at(-1) :
       `${fileList().length} ${bookmarkFilter ? "bookmarked" : fileList().length === 1 ? "file" : "files"}`;
-    if (tab === "reviewers") name = "Reviewers";
-    if (tab === "checks") name = "Checks";
-    const controls = path && tab === "files" ? `${reviewButton("Find in diff", "find", "search", {kind:"nav-circle",hiddenTitle:true})}
+    if (shared.tab === "reviewers") name = "Reviewers";
+    if (shared.tab === "checks") name = "Checks";
+    const controls = path && shared.tab === "files" ? `${reviewButton("Find in diff", "find", "search", {kind:"nav-circle",hiddenTitle:true})}
       ${canJumpToThread() ? reviewButton("Next comment", "nextComment", "bubble", {kind:"nav-circle",hiddenTitle:true}) : ""}
       ${reviewButton("Diff options", "diffMenu", "more", {kind:"nav-circle",hiddenTitle:true,pressed:diffMenuVisible})}` :
       onDetail ? reviewButton("Open in browser", "browse", "compass", {kind:"nav-circle",hiddenTitle:true}) : "";
-    return `<nav class="phone-navigation ${onDetail ? "phone-root-navigation" : path && tab === "files" ? "phone-diff-navigation" : ""}" aria-label="Pull request navigation">
-      ${reviewButton(onDetail ? "Inbox" : path && tab === "files" ? "Files" : "Pull request", onDetail ? "back" : path && tab === "files" ? "backFiles" : "backDetail", "back", {kind:"nav-circle",hiddenTitle:true})}
+    return `<nav class="phone-navigation ${onDetail ? "phone-root-navigation" : path && shared.tab === "files" ? "phone-diff-navigation" : ""}" aria-label="Pull request navigation">
+      ${reviewButton(onDetail ? "Inbox" : path && shared.tab === "files" ? "Files" : "Pull request", onDetail ? "back" : path && shared.tab === "files" ? "backFiles" : "backDetail", "back", {kind:"nav-circle",hiddenTitle:true})}
       <span>${escape(name)}</span><div>${controls}</div>
     </nav>`;
   }
 
   function securityBanner() {
-    const alerts = data?.securityAlerts ?? [];
-    if (data?.errors?.securityAlerts) {
-      return `<p class="muted" role="status">Dependabot alerts unavailable. ${escape(data.errors.securityAlerts)}</p>`;
+    const alerts = shared.data?.securityAlerts ?? [];
+    if (shared.data?.errors?.securityAlerts) {
+      return `<p class="muted" role="status">Dependabot alerts unavailable. ${escape(shared.data.errors.securityAlerts)}</p>`;
     }
     if (!alerts.length) return "";
     const severities = ["low", "moderate", "high", "critical"];
@@ -1245,10 +1073,10 @@ export function createDetail({ element, engine, onClose, onUpdate, onSelect, onS
   }
 
   function phoneOverview(pr) {
-    const changed = Math.max(pr.changedFiles ?? 0, data?.files?.length ?? 0);
-    const marked = (data?.bookmarks ?? []).length;
+    const changed = Math.max(pr.changedFiles ?? 0, shared.data?.files?.length ?? 0);
+    const marked = (shared.data?.bookmarks ?? []).length;
     return `
-      ${titleMarkup(pr, true)}
+      <div data-island="header" data-phone></div>
       ${securityBanner()}
       <button class="phone-files-link" type="button" data-detail="tab" data-value="files">${icon("files")}<strong>Files</strong>
         <small>${changed} changed${marked ? ` · ${marked} bookmarked` : ""}</small>${icon("chevron")}</button>
@@ -1261,47 +1089,47 @@ export function createDetail({ element, engine, onClose, onUpdate, onSelect, onS
   function detailLoadStatus() {
     // Keep the header and overview up and spin only where the conversation goes. The overview sits
     // in .reading-content, at the reading zoom, so it does not grow when the detail lands.
-    if (loading) return `${mobile && ["conversation", "ticket"].includes(tab)
+    if (shared.loading) return `${mobile && ["conversation", "ticket"].includes(shared.tab)
       ? `<div class="reading-content">${phoneOverview(source())}</div>` : ""}
       <p class="muted detail-loading" role="status">Loading conversation…</p>`;
-    if (!error) return "";
-    if (!mobile) return `<p class="error">${escape(error)}</p>${button("Retry", "reload")}`;
+    if (!shared.error) return "";
+    if (!mobile) return `<p class="error">${escape(shared.error)}</p>${button("Retry", "reload")}`;
     return `<div class="phone-load-error"><div role="alert">${icon("warning")}
-      <h3>Could not load</h3><p>${escape(error)}</p></div>${button("Try again", "reload", "", "primary")}</div>`;
+      <h3>Could not load</h3><p>${escape(shared.error)}</p></div>${button("Try again", "reload", "", "primary")}</div>`;
   }
 
   function render() {
-    if (data && (tab === "checks" || !mobile && tab === "files" || mobile && hasFailingChecks(source()) && visibleTab() === "conversation")) {
-      selectCheckIndicators(tab === "files");
+    if (shared.data && (shared.tab === "checks" || !mobile && shared.tab === "files" || mobile && hasFailingChecks(source()) && visibleTab() === "conversation")) {
+      selectCheckIndicators(shared.tab === "files");
     } else fileIndicators.select();
     contextRenderPending = false;
     const menu = detailMenu;
-    const restoreMenuOrigin = menu?.id === selected && menu?.generation === request && menu?.tab === tab;
+    const restoreMenuOrigin = menu?.id === shared.selected && menu?.generation === request && menu?.tab === shared.tab;
     closeDetailMenu();
     mentions.clear();
     const splitOffsets = splitScroll?.offsets();
     splitScroll = undefined;
     stream.suspend();
     streamItems = [];
-    if (!selected || tab !== "files" || !path) {
+    if (!shared.selected || shared.tab !== "files" || !path) {
       clearTimeout(streamTimer);
       diffContext.select();
     }
-    if (!selected || tab !== "files" || !path || fileContents !== undefined || isFolded(path)) rebuilt.select(null);
-    if (!selected || tab !== "files" || !path || fileContents !== undefined || isFolded(path) || !visiblePreviewKind()) filePreview.select(null);
+    if (!shared.selected || shared.tab !== "files" || !path || fileContents !== undefined || isFolded(path)) rebuilt.select(null);
+    if (!shared.selected || shared.tab !== "files" || !path || fileContents !== undefined || isFolded(path) || !visiblePreviewKind()) filePreview.select(null);
     const focusedField = document.activeElement?.matches?.("[data-diff-find], [data-file-filter]") ? document.activeElement : undefined;
     const expandedReview = element.querySelector(".phone-review-composer.expanded")?.getAttribute("aria-label");
     const focusedDivider = document.activeElement?.matches?.(fileListDivider);
     const focusedDiff = document.activeElement?.matches?.(".diff-stream-scroll") &&
       element.contains(document.activeElement);
     const inlineSheet = mobile ? captureIphoneInlineSheet(element) : undefined;
-    element.classList.toggle("files-view", Boolean(selected) && tab === "files");
-    element.classList.toggle("diff-view", Boolean(selected && path) && tab === "files");
-    element.classList.toggle("has-selection", Boolean(selected));
-    document.body.classList.toggle("detail-open", Boolean(selected));
-    if (!selected) {
+    element.classList.toggle("files-view", Boolean(shared.selected) && shared.tab === "files");
+    element.classList.toggle("diff-view", Boolean(shared.selected && path) && shared.tab === "files");
+    element.classList.toggle("has-selection", Boolean(shared.selected));
+    document.body.classList.toggle("detail-open", Boolean(shared.selected));
+    if (!shared.selected) {
       document.body.classList.remove("detail-destination");
-      paintDetail(empty, false);
+      paintDetail("", false);
       syncFileDivider?.();
       readingZoom.mount();
       return;
@@ -1312,20 +1140,20 @@ export function createDetail({ element, engine, onClose, onUpdate, onSelect, onS
       mergeVisible = undefined;
       message = finalBlock;
     }
-    const onDetail = tab === "conversation" || tab === "ticket";
+    const onDetail = shared.tab === "conversation" || shared.tab === "ticket";
     document.body.classList.toggle("detail-destination", mobile && !onDetail);
     const focused = !mobile && document.body.classList.contains("focus-mode");
-    const visible = Boolean(data);
-    const phoneDiff = mobile && tab === "files" && path && visible;
+    const visible = Boolean(shared.data);
+    const phoneDiff = mobile && shared.tab === "files" && path && visible;
     const diffMenuFile = phoneDiff && diffMenuVisible && scopedFiles().find(file => file.path === path);
     const showingTicket = visibleTab() === "ticket";
-    const readingKey = (visible || mobile && loading || showingTicket) && onDetail
+    const readingKey = (visible || mobile && shared.loading || showingTicket) && onDetail
       ? mobile || visibleTab() === "conversation" ? "conversationZoom" : "ticketZoom"
       : undefined;
     paintDetail(`
       ${mobile ? phoneNavigation(pr, onDetail) : `
-        ${focused ? reviewButton(`#${pr.number ?? ""} ${pr.title ?? ""}`, "focusFold", focusFolded ? "down" : "chevron", {kind:"focus-strip"}) : ""}
-        ${!focused || !focusFolded ? `${titleMarkup(pr)}${securityBanner()}${actionBar(pr)}${composer && !mergeVisible ? reviewComposer(false) : ""}${desktopTabs(pr)}` : ""}
+        ${focused ? reviewButton(`#${pr.number ?? ""} ${pr.title ?? ""}`, "focusFold", shared.focusFolded ? "down" : "chevron", {kind:"focus-strip"}) : ""}
+        ${!focused || !shared.focusFolded ? `<div data-island="header"></div>${securityBanner()}${actionBar(pr)}${composer && !mergeVisible ? reviewComposer(false) : ""}<div data-island="tabs"></div>` : ""}
       `}
       ${phoneDiff && commit && !reviewingChanges() ? `<div class="phone-commit-banner">${icon("merge", "", "arrow.triangle.branch")}
         <span>Commit ${escape(commit.slice(0, 7))} only · comment on all commits</span></div>` : ""}
@@ -1336,16 +1164,16 @@ export function createDetail({ element, engine, onClose, onUpdate, onSelect, onS
         <button type="button" class="phone-diff-menu-scrim" data-detail="diffMenu" tabindex="-1" aria-label="Close diff options"></button>
         <div class="diff-menu-panel" role="group" aria-label="Diff options">${fileDiffTools(diffMenuFile)}</div></div>` : ""}
       <p class="review-message" role="status" ${message ? "" : "hidden"}>${escape(message)}</p>
-      <div class="review-content ${mobile && !onDetail ? "phone-destination" : ""}" aria-busy="${loading}">
-        ${visible ? `${error ? `<p class="error">${escape(error)} ${button("Retry", "reload")}</p>` : ""}
+      <div class="review-content ${mobile && !onDetail ? "phone-destination" : ""}" aria-busy="${shared.loading}">
+        ${visible ? `${shared.error ? `<p class="error">${escape(shared.error)} ${button("Retry", "reload")}</p>` : ""}
           ${readingKey ? '<div class="reading-content">' : ""}${mobile && onDetail ? phoneOverview(pr) : ""}${panel()}${readingKey ? "</div>" : ""}` :
           showingTicket ? `<div class="reading-content">${mobile ? phoneOverview(pr) : ""}${ticketSlot}</div>` : detailLoadStatus()}
       </div>
       ${mobile && onDetail ? actionBar(pr) : ""}
-      ${mobile && visible && tab === "files" ? fileStepper() : ""}
-      ${!mobile && visible && visibleTab() === "conversation" && !/merged|closed/i.test(data.state ?? pr.state ?? "") ? desktopComment() : ""}
+      ${mobile && visible && shared.tab === "files" ? fileStepper() : ""}
+      ${!mobile && visible && visibleTab() === "conversation" && !/merged|closed/i.test(shared.data.state ?? pr.state ?? "") ? desktopComment() : ""}
       ${mergeVisible ? mergeConfirmation(pr) : mobile && composer ? reviewComposer(true) : ""}
-      ${mobile && tab === "files" && path === outdatedSheetPath && outdatedSheetPath ? outdatedSheet() : ""}
+      ${mobile && shared.tab === "files" && path === outdatedSheetPath && outdatedSheetPath ? outdatedSheet() : ""}
     `, showingTicket);
     syncFileDivider?.();
     if (focusedDivider) element.querySelector(fileListDivider)?.focus({ preventScroll: true });
@@ -1398,16 +1226,6 @@ export function createDetail({ element, engine, onClose, onUpdate, onSelect, onS
     return badge ? `<span class="file-status-badge" style="--badge:var(${badge[1]})">${badge[0]}</span>` : "";
   }
 
-  function diffStats(item, showZero = false) {
-    const added = Number(item.additions ?? 0);
-    const removed = Number(item.deletions ?? 0);
-    const size = added + removed;
-    if (!size && !showZero) return "";
-    // Diff stat bar: rounded share of five, no floor or cap.
-    const greens = size ? Math.round(added / size * 5) : 0;
-    return `<span class="diff-stat"><span class="positive">+${added.toLocaleString("en-US")}</span> <span class="negative">−${removed.toLocaleString("en-US")}</span>
-      <span class="diff-bars" aria-hidden="true">${Array.from({length:5}, (_,index) => `<i class="${!size ? "empty" : index < greens ? "up" : "down"}"></i>`).join("")}</span></span>`;
-  }
 
   function stackSection() {
     const chain = stackItems().map(item => ({...item, ...rowFor?.(item.id)}));
@@ -1415,7 +1233,7 @@ export function createDetail({ element, engine, onClose, onUpdate, onSelect, onS
     const native = pr.nativeStack;
     const own = authoredByViewer(pr);
     if (chain.length < 2 && !native) return `<section class="review-block review-stack"><h3>Not part of a stack</h3></section>`;
-    const current = chain.findIndex(item => item.id === selected);
+    const current = chain.findIndex(item => item.id === shared.selected);
     const next = chain[(current + 1) % chain.length];
     const first = next === chain[0];
     const base = native?.baseRef ?? chain[0]?.baseRef ?? "the trunk";
@@ -1430,7 +1248,7 @@ export function createDetail({ element, engine, onClose, onUpdate, onSelect, onS
       : item.looksReadyToMerge ? ["merge", "good", "arrow.triangle.merge"] : ["lock", "neutral", "lock"];
     const glyph = ([name, tone, symbol]) => `<span class="stack-glyph tone-${tone}">${icon(name, "", symbol)}</span>`;
     const cards = chain.map((item, offset) => {
-      const mine = item.id === selected;
+      const mine = item.id === shared.selected;
       const author = item.author ?? "";
       return `<div class="stack-connector"><i></i></div>
         <div class="stack-card${mine ? " current" : ""}" data-detail="openPR" data-value="${escape(item.id)}" role="button" tabindex="0">
@@ -1455,7 +1273,7 @@ export function createDetail({ element, engine, onClose, onUpdate, onSelect, onS
   }
 
   function finishedMergeState(pr) {
-    const state = (data?.state ?? pr.state ?? "").toLowerCase();
+    const state = (shared.data?.state ?? pr.state ?? "").toLowerCase();
     return state === "closed" || state === "merged" ? state : "";
   }
 
@@ -1492,10 +1310,7 @@ export function createDetail({ element, engine, onClose, onUpdate, onSelect, onS
       (hasRunningChecks(pr) ? "Checks still running" : "");
   }
 
-  function hasRunningChecks(pr) {
-    return pr.mergeStatus?.checksRunning || runningCheck.test(pr.checks ?? "") ||
-      data?.checks?.some(check => runningCheck.test(checkState(check)));
-  }
+  const hasRunningChecks = (pr) => model.hasRunningChecks(shared, pr);
 
   function mergeConfirmationBlock(pr) {
     const blocker = finalMergeBlock(pr) || stackMergeBlock(pr);
@@ -1520,7 +1335,7 @@ export function createDetail({ element, engine, onClose, onUpdate, onSelect, onS
       ${reviewButton("Merge…", "mergeForm", "merge", {disabled:true})}<small class="merge-reason">${escape(blocker)}</small>
       </div></div>`;
     const canApprove = canReview(pr);
-    const canSetDraft = isOpen(pr) && (pr.viewerDidAuthor === true || (data?.canUpdate ?? pr.canUpdate) === true);
+    const canSetDraft = isOpen(pr) && (pr.viewerDidAuthor === true || (shared.data?.canUpdate ?? pr.canUpdate) === true);
     const draftAction = pr.draft ? "ready" : "draft";
     const draftTitle = pr.draft ? "Ready for review" : "Convert to draft";
     const mergeAvailable = mergeMethods().length > 0 && !finalMergeBlock(pr) && !stackBlock;
@@ -1638,7 +1453,7 @@ export function createDetail({ element, engine, onClose, onUpdate, onSelect, onS
       <div class="composer-header"><h3>Review</h3><span class="composer-ref">${escape(repo)}#${escape(source().number ?? "")}</span>
         <label class="composer-preview">Preview<input type="checkbox" data-detail-input="preview" role="switch"></label></div>
       <form data-write="review">
-        <div class="composer-editor"><textarea name="body" placeholder="Add a review summary…">${escape(drafts.get(selected)?.summary)}</textarea>
+        <div class="composer-editor"><textarea name="body" placeholder="Add a review summary…">${escape(drafts.get(shared.selected)?.summary)}</textarea>
           <div class="markdown composer-preview-body" hidden></div></div>
         ${queued.length ? `<ul class="queue">${queued.map((item,i) => `<li><span>${escape(item.path)}:${escape(lineLabel(item))} · ${escape(item.body)}</span>${button("Remove", "removeLine", i)}</li>`).join("")}</ul>` : ""}
         <p class="composer-message" role="status" ${message ? "" : "hidden"}>${escape(message)}</p>
@@ -1652,7 +1467,7 @@ export function createDetail({ element, engine, onClose, onUpdate, onSelect, onS
 
   function phoneReviewComposer() {
     const comment = composer === "comment";
-    const draft = comment ? draftQuote : drafts.get(selected)?.summary;
+    const draft = comment ? draftQuote : drafts.get(shared.selected)?.summary;
     const reviewLines = comment ? [] : queued;
     const requestChanges = composer === "REQUEST_CHANGES";
     const approve = composer === "APPROVE";
@@ -1703,7 +1518,7 @@ export function createDetail({ element, engine, onClose, onUpdate, onSelect, onS
   }
 
   function desktopComment() {
-    const value = drafts.get(selected)?.comment ?? "";
+    const value = drafts.get(shared.selected)?.comment ?? "";
     return `<form class="desktop-comment" data-write="comment">
       <label><span class="sr-only">Leave a comment</span><textarea name="body" placeholder="Leave a comment…" required>${escape(value)}</textarea></label>
       <div><small>${mac ? "⌥⌘↵" : "Ctrl+Alt+Enter"} to send</small><button ${value.trim() ? "" : "disabled"}>Comment</button></div></form>`;
@@ -1778,7 +1593,7 @@ export function createDetail({ element, engine, onClose, onUpdate, onSelect, onS
 
   // iPhone thread: path link, status label, plain comment rows, Reply and Resolve.
   function phoneThread(thread) {
-    const draft = drafts.get(selected)?.replies.get(thread.id);
+    const draft = drafts.get(shared.selected)?.replies.get(thread.id);
     const path = thread.path ? `<button type="button" class="thread-path" data-detail="file" data-value="${escape(thread.path)}">
       <span>${escape(thread.path)}${thread.line ? `:${escape(lineLabel(thread))}` : ""}</span>${icon("chevron")}</button>` : "";
     const status = thread.resolved
@@ -1799,33 +1614,21 @@ export function createDetail({ element, engine, onClose, onUpdate, onSelect, onS
     </article>`;
   }
 
-  function outstandingChangeRequests(reviews) {
-    const latestReviews = new Map();
-    for (const review of reviews) {
-      const person = login(review.author).toLowerCase();
-      if (review.authorIsBot || review.author?.isBot || person.endsWith("[bot]")) continue;
-      const previous = latestReviews.get(person);
-      if (/^(approved|changes_requested|dismissed)$/i.test(review.state) &&
-          (!previous || activityDate(review) >= activityDate(previous))) latestReviews.set(person, review);
-    }
-    return [...latestReviews.values()].filter(review => /^changes_requested$/i.test(review.state))
-      .sort((a,b) => activityDate(a) - activityDate(b));
-  }
 
   function conversation() {
     const pr = source();
-    const reviews = [...(data.reviews ?? [])].sort((a,b) => activityDate(a) - activityDate(b));
-    const comments = [...(data.comments ?? [])].sort((a,b) => activityDate(a) - activityDate(b));
+    const reviews = [...(shared.data.reviews ?? [])].sort((a,b) => activityDate(a) - activityDate(b));
+    const comments = [...(shared.data.comments ?? [])].sort((a,b) => activityDate(a) - activityDate(b));
     const requests = outstandingChangeRequests(reviews);
     const requestIds = new Set(requests.map(review => review.id).filter(Boolean));
-    const threads = data.threads ?? [];
+    const threads = shared.data.threads ?? [];
     const unpinned = threads.filter(thread => !requestIds.has(thread.comments?.[0]?.reviewId));
     const pending = unpinned.filter(thread => !thread.resolved).sort(mobile
       ? (a,b) => activityDate(a.comments?.[0]) - activityDate(b.comments?.[0])
       : (a,b) => String(a.path ?? "General").localeCompare(b.path ?? "General") || (a.line ?? 0) - (b.line ?? 0));
     const settled = unpinned.filter(thread => thread.resolved);
-    const commits = data.commits ?? [];
-    const canQuote = mobile || !/merged|closed/i.test(data.state ?? pr.state ?? "");
+    const commits = shared.data.commits ?? [];
+    const canQuote = mobile || !/merged|closed/i.test(shared.data.state ?? pr.state ?? "");
     const renderedReplies = new Set();
     const pinned = requests.map(review => {
       const own = review.id ? threads.filter(thread => thread.comments?.[0]?.reviewId === review.id) : [];
@@ -1833,26 +1636,26 @@ export function createDetail({ element, engine, onClose, onUpdate, onSelect, onS
       const answered = (submittedAt && pr.headCommittedAt > submittedAt / 1000)
         || (own.length && own.every(thread => thread.resolved));
       const note = answered ? `<p class="muted">Answered since — stands until ${escape(login(review.author))} reviews again</p>` : "";
-      const summary = !review.body?.trim() && !own.length ? '<p class="muted">No summary.</p>' : "";
+      const noSummary = !review.body?.trim() && !own.length ? '<p class="muted">No summary.</p>' : "";
       const replies = pinnedReplies(review, comments).filter(reply => {
         if (renderedReplies.has(reply)) return false;
         renderedReplies.add(reply);
         return true;
       });
-      if (mobile) return note + timelineComment(review, {canQuote}) + summary
+      if (mobile) return note + timelineComment(review, {canQuote}) + noSummary
         + own.map(phoneThread).join("") + replies.map(reply => timelineComment(reply, {canQuote, reply: true})).join("");
-      return note + activity(review, {canQuote}) + summary
+      return note + activity(review, {canQuote}) + noSummary
         + own.map(thread => threadCard(thread, true)).join("")
         + replies.map(reply => activity(reply, {canQuote})).join("");
     }).join("");
-    const failed = (data.checks ?? []).filter((item) => failingCheck.test(checkState(item)));
+    const failed = (shared.data.checks ?? []).filter((item) => failingCheck.test(checkState(item)));
     const section = (title, contents, extra = "") => `<section class="review-block conversation-card ${extra}"><h3>${title}</h3>${contents}</section>`;
     const blockers =
       (mobile && hasFailingChecks(pr) ? phoneFailureCard() : failed.length ? section("Checks failing", failed.map((item) => reviewButton(item.name, "tab", "check", {value:"checks",kind:"negative"})).join("")) : "") +
       (requests.length ? section("Changes requested", pinned) : "") +
       (pending.length ? mobile ? section(`Unresolved threads (${pending.length})`, pending.map(phoneThread).join("")) : unresolvedSection(pending) : "") +
       (pr.conflicted ? section("Conflicts", `<p class="muted">Conflicts with ${escape(pr.baseRef ?? "the base branch")}</p>`) : "");
-    const author = login(data.author ?? pr.author);
+    const author = login(shared.data.author ?? pr.author);
     const displayAuthor = mobile ? author : pr.authorDisplayName || author.charAt(0).toUpperCase() + author.slice(1);
     // Mac timeline row: the author's 24pt avatar in the gutter beside each comment card.
     const timelineEntry = item => mobile ? timelineComment(item, {canQuote})
@@ -1863,7 +1666,7 @@ export function createDetail({ element, engine, onClose, onUpdate, onSelect, onS
     const entries = [
       ...comments.filter(comment => !renderedReplies.has(comment)).map(comment => ({date: activityDate(comment), html: timelineEntry(comment)})),
       ...timelineReviews.map(review => ({date: activityDate(review), html: timelineEntry(review)})),
-      ...(data.timeline ?? []).map(event => ({date: activityDate(event), html: timelineEvent(event)})),
+      ...(shared.data.timeline ?? []).map(event => ({date: activityDate(event), html: timelineEvent(event)})),
       ...commits.map(commit => ({date: activityDate(commit), commits: [commit]})),
     ].filter(entry => entry.html || entry.commits).sort((a,b) => a.date - b.date);
     const chronological = [];
@@ -1879,13 +1682,13 @@ export function createDetail({ element, engine, onClose, onUpdate, onSelect, onS
         ${showingResolved ? settled.map(phoneThread).join("") : ""}`
       : `<details class="settled-threads"><summary>${resolvedLabel}</summary>
       ${settled.map(thread => renderThread(thread)).join("")}</details>`) : "";
-    const body = data.body || pr.body;
+    const body = shared.data.body || pr.body;
     const bodyMarkup = markdown(body);
     const count = chronological.length;
-    const pages = Object.keys(data.conversationPages ?? {}).map(section => conversationControl(section)).join("");
+    const pages = Object.keys(shared.data.conversationPages ?? {}).map(section => conversationControl(section)).join("");
     const pageControls = pages ? `<div class="activity-actions conversation-pages">${pages}</div>` : "";
-    const panelErrors = Object.entries(data.errors ?? {}).filter(([section]) => section !== "securityAlerts").map(([, error]) => error);
-    if (data.linearError && !hasTicket()) panelErrors.push(data.linearError);
+    const panelErrors = Object.entries(shared.data.errors ?? {}).filter(([section]) => section !== "securityAlerts").map(([, failure]) => failure);
+    if (shared.data.linearError && !hasTicket()) panelErrors.push(shared.data.linearError);
     const errors = panelErrors.map((item) => `<p class="muted">${escape(item.message ?? item)}</p>`).join("");
     if (mobile) {
       const history = count || settled.length ? section(`Conversation (${count})`, timeline + resolved, "conversation-history") : "";
@@ -1894,13 +1697,13 @@ export function createDetail({ element, engine, onClose, onUpdate, onSelect, onS
       const description = body ? section("Description", `<div class="markdown${longBody && !descriptionExpanded ? " truncated" : ""}">${bodyMarkup}</div>${toggle}`, "description-card") : "";
       return blockers + history + pageControls + description + errors;
     }
-    const opening = `<div class="opening-event">${avatar(displayAuthor, undefined, pr.authorAvatarUrl ?? data?.authorAvatar)}<article><header><strong>${escape(displayAuthor)}</strong> opened this pull request <small>${relativeAge(pr.created)}</small></header>
+    const opening = `<div class="opening-event">${avatar(displayAuthor, undefined, pr.authorAvatarUrl ?? shared.data?.authorAvatar)}<article><header><strong>${escape(displayAuthor)}</strong> opened this pull request <small>${relativeAge(pr.created)}</small></header>
       ${body ? `<div class="markdown">${bodyMarkup}</div>` : ""}</article></div>`;
     return `${blockers}<section class="timeline-panel">${opening}${timeline}${resolved}${pageControls}</section>${errors}`;
   }
 
   function conversationControl(section) {
-    const page = data?.conversationPages?.[section];
+    const page = shared.data?.conversationPages?.[section];
     if (!page || page.complete) return "";
     const name = section === "timeline" ? "timeline events" : section === "threads" ? "review threads" : section;
     return page.cursor ? button(`Load more ${name}`, "conversationPage", section)
@@ -1908,13 +1711,13 @@ export function createDetail({ element, engine, onClose, onUpdate, onSelect, onS
   }
 
   async function loadConversationPage(section, threadId) {
-    const active = data;
+    const active = shared.data;
     const thread = threadId && active.threads?.find(item => item.id === threadId);
     const page = threadId ? thread?.commentsPage : active.conversationPages?.[section];
     if (!page?.cursor) return;
     const {updatedSha: head, baseRef: base} = source();
-    const result = await engine("conversationPage", {id: selected, section, threadId, cursor: page.cursor, head, base});
-    if (data !== active || result.section !== section || result.threadId !== threadId) return;
+    const result = await engine("conversationPage", {id: shared.selected, section, threadId, cursor: page.cursor, head, base});
+    if (shared.data !== active || result.section !== section || result.threadId !== threadId) return;
     const target = thread ?? active;
     const field = thread ? "comments" : section;
     const old = target[field] ?? [];
@@ -1933,7 +1736,7 @@ export function createDetail({ element, engine, onClose, onUpdate, onSelect, onS
 
   function mergeMethods() {
     if (source().mergeQueueEnabled) return ["queue"];
-    return (data?.mergeMethods ?? ["merge", "squash", "rebase"]).map((item) =>
+    return (shared.data?.mergeMethods ?? ["merge", "squash", "rebase"]).map((item) =>
       typeof item === "string" ? item.toLowerCase() : item.id);
   }
 
@@ -1961,9 +1764,9 @@ export function createDetail({ element, engine, onClose, onUpdate, onSelect, onS
     const {method, bypassReasons, checksOverride, stack, queue} = mergeVisible;
     const blockedStack = bypassReasons?.length && stack?.pulls.length > 1;
     const title = checksOverride ? `${queue ? "Queue" : "Merge"} with unfinished checks${bypassReasons ? " and bypass GitHub rules" : ""}?`
-      : bypassReasons ? "Merge, bypassing the rules?" : `Merge ${pr.repo ?? data.repo ?? ""} #${pr.number ?? data.number ?? ""}?`;
-    const lines = Number(data.additions ?? pr.additions ?? 0) + Number(data.deletions ?? pr.deletions ?? 0);
-    const fileCount = pr.changedFiles ?? data.files?.length ?? 0;
+      : bypassReasons ? "Merge, bypassing the rules?" : `Merge ${pr.repo ?? shared.data.repo ?? ""} #${pr.number ?? shared.data.number ?? ""}?`;
+    const lines = Number(shared.data.additions ?? pr.additions ?? 0) + Number(shared.data.deletions ?? pr.deletions ?? 0);
+    const fileCount = pr.changedFiles ?? shared.data.files?.length ?? 0;
     const confirm = (queue ? "Add to merge queue" : mergeMethodTitle(method)) +
       (checksOverride ? " with unfinished checks" : "") + (bypassReasons ? ", Bypassing Rules" : "");
     const warning = bypassReasons || checksOverride;
@@ -1989,40 +1792,32 @@ export function createDetail({ element, engine, onClose, onUpdate, onSelect, onS
   }
 
   function isFolded(path) {
-    return fileFolds.get(path) ?? startsFolded((commitFiles ?? data?.files ?? []).find(file => file.path === path));
+    return fileFolds.get(path) ?? startsFolded((commitFiles ?? shared.data?.files ?? []).find(file => file.path === path));
   }
 
   function scopedFiles() {
-    return fileOrder(commitFiles ?? data?.files ?? []);
+    return fileOrder(commitFiles ?? shared.data?.files ?? []);
   }
 
   function fileListInfo(files) {
-    const unresolved = countFileThreads(data?.threads);
+    const unresolved = countFileThreads(shared.data?.threads);
     const reports = fileIndicators.state();
     const inferred = filesNamedByChecks(files, reports.failures.filter(report =>
       !diagnosticFor(report.checkId)?.value?.annotations?.length));
-    const exact = new Set((data?.checks ?? []).filter(check => failingCheck.test(checkState(check)))
+    const exact = new Set((shared.data?.checks ?? []).filter(check => failingCheck.test(checkState(check)))
       .flatMap(check => diagnosticFor(check.id)?.value?.annotations?.map(item => item.path) ?? []));
     const failing = new Set([...exact, ...inferred]);
-    const conflicts = filesConflictingWithBase(data?.files ?? files, reports.basePaths);
-    const bookmarks = new Set(data?.bookmarks ?? []);
+    const conflicts = filesConflictingWithBase(shared.data?.files ?? files, reports.basePaths);
+    const bookmarks = new Set(shared.data?.bookmarks ?? []);
     return {bookmarks, unresolved, failing, conflicts, exact};
   }
 
-  function diagnosticFor(id) {
-    const pr = source();
-    const check = data?.checks?.find(item => item.id === id);
-    const entry = diagnostics.get(id);
-    if (entry && check && entry.key === diagnosticKey(pr, check)) return entry;
-  }
-
-  function diagnosticKey(pr, check) {
-    return JSON.stringify([pr.id, pr.updatedSha, pr.baseRef, check.id, check.state, check.completedAt]);
-  }
+  const diagnosticFor = (id) => model.diagnosticFor(shared, id);
+  const diagnosticKey = model.diagnosticKey;
 
   async function loadCheckDiagnostics(checkId) {
     const pr = source();
-    const check = data?.checks?.find(item => item.id === checkId);
+    const check = shared.data?.checks?.find(item => item.id === checkId);
     if (!check || !pr.updatedSha || !pr.baseRef || diagnosticFor(checkId)?.loading) return;
     const key = diagnosticKey(pr, check);
     const entry = {key, loading: true};
@@ -2044,7 +1839,7 @@ export function createDetail({ element, engine, onClose, onUpdate, onSelect, onS
 
   function annotationTarget(item) {
     if (!item) return;
-    const file = data?.files?.find(file => file.path === item.path);
+    const file = shared.data?.files?.find(file => file.path === item.path);
     if (!file) return;
     const patch = effectiveFile(file, rebuilt.state(source(), file, {commit: undefined}));
     return annotationLine(annotationLines(patch), item);
@@ -2061,7 +1856,7 @@ export function createDetail({ element, engine, onClose, onUpdate, onSelect, onS
   function annotationsFor(file) {
     if (commit || !diagnostics.size) return undefined;
     const byLine = new Map();
-    for (const check of data.checks ?? []) {
+    for (const check of shared.data.checks ?? []) {
       for (const item of diagnosticFor(check.id)?.value?.annotations ?? []) {
         if (item.path !== file.path) continue;
         const line = annotationLine(annotationLines(file), item);
@@ -2073,8 +1868,8 @@ export function createDetail({ element, engine, onClose, onUpdate, onSelect, onS
 
   function selectCheckIndicators(includeBase = true) {
     const pr = source();
-    const checks = data.checks ?? pr.checkRuns ?? [];
-    const revision = JSON.stringify([pr.id, pr.updatedSha, pr.baseRef, data.checkRevision ?? 0]);
+    const checks = shared.data.checks ?? pr.checkRuns ?? [];
+    const revision = JSON.stringify([pr.id, pr.updatedSha, pr.baseRef, shared.data.checkRevision ?? 0]);
     if (revision !== failureRevision) {
       failureRevision = revision;
       toggledFailures.clear();
@@ -2087,22 +1882,14 @@ export function createDetail({ element, engine, onClose, onUpdate, onSelect, onS
     refreshMacFileIndicators();
     const rows = element.querySelector("[data-phone-failure-rows]");
     if (rows) rows.innerHTML = phoneFailureRows();
-    const checks = element.querySelector("[data-check-panel]");
-    if (checks) {
-      const active = checks.querySelector("button[data-detail]:focus")?.dataset;
-      checks.innerHTML = checkRows();
-      if (active) {
-        const buttons = [...checks.querySelectorAll("button[data-detail]")].filter(button => button.dataset.value === active.value);
-        const target = buttons.find(button => button.dataset.detail === active.detail) ??
-          (active.detail === "checkDiagnostics" ? buttons.find(button => button.dataset.detail === "toggleCheckDetails") : null);
-        target?.focus({preventScroll:true});
-      }
-    }
+    // The Vue checks list re-reads the failure report and the in-place check collections.
+    shared.failures = fileIndicators.failureState();
+    shared.paints++;
   }
 
   function fileList(files = scopedFiles(), info = fileListInfo(files)) {
     if (!mobile) return filterFileList(files, fileListState, info);
-    const marked = data?.bookmarks ?? [];
+    const marked = shared.data?.bookmarks ?? [];
     return files.filter((file) => !bookmarkFilter || marked.includes(file.path));
   }
 
@@ -2123,7 +1910,7 @@ export function createDetail({ element, engine, onClose, onUpdate, onSelect, onS
 
   function showFileMenu(row, x, y, keyboard) {
     const value = row.dataset.fileRow;
-    const marked = (data.bookmarks ?? []).includes(value);
+    const marked = (shared.data.bookmarks ?? []).includes(value);
     void showDetailMenu("Changed file actions", [
       ["copyFilePath", "Copy path"],
       ["bookmark", marked ? "Remove bookmark" : "Bookmark"],
@@ -2136,14 +1923,14 @@ export function createDetail({ element, engine, onClose, onUpdate, onSelect, onS
   }
 
   async function showDetailMenu(label, entries, origin, x, y, keyboard, value) {
-    if (!origin || !selected || (mobile && detailMenu?.origin === origin)) return;
+    if (!origin || !shared.selected || (mobile && detailMenu?.origin === origin)) return;
     closeDetailMenu();
-    const id = selected;
+    const id = shared.selected;
     const generation = request;
     const listeners = new AbortController();
     let host;
     let unmount;
-    const menu = detailMenu = { id, generation, tab, origin, value, close: finish };
+    const menu = detailMenu = { id, generation, tab: shared.tab, origin, value, close: finish };
     function finish(restoreFocus) {
       if (detailMenu !== menu) return;
       detailMenu = undefined;
@@ -2152,7 +1939,7 @@ export function createDetail({ element, engine, onClose, onUpdate, onSelect, onS
       host?.remove();
       if (restoreFocus && origin.isConnected) origin.focus({preventScroll:true});
     }
-    const isCurrent = () => detailMenu === menu && selected === id && request === generation && origin.isConnected;
+    const isCurrent = () => detailMenu === menu && shared.selected === id && request === generation && origin.isConnected;
     const items = entries.map(([action, label, glyph]) => ({
       label,
       ...(mobile && { glyph: icon(glyph) }),
@@ -2162,7 +1949,7 @@ export function createDetail({ element, engine, onClose, onUpdate, onSelect, onS
         void run(undefined, async () => {
           await command(action, value);
           // Bookmark reloads the file list; restore the row if focus was lost during that reload.
-          if (action === "bookmark" && selected === id && request === generation + 1 && document.activeElement === document.body) {
+          if (action === "bookmark" && shared.selected === id && request === generation + 1 && document.activeElement === document.body) {
             fileListButton(value)?.focus({preventScroll:true});
           }
         });
@@ -2246,8 +2033,8 @@ export function createDetail({ element, engine, onClose, onUpdate, onSelect, onS
     if (hideWhitespace !== previousWhitespace && changePosition?.ids && changePosition.path === path) {
       const file = searchableFiles().find(item => item.path === path);
       const groups = changeGroups(file?.patch, hideWhitespace);
-      const selected = new Set(changePosition.ids);
-      const index = groups.findIndex(group => group.some(id => selected.has(id)));
+      const chosen = new Set(changePosition.ids);
+      const index = groups.findIndex(group => group.some(id => chosen.has(id)));
       changePosition = index < 0 ? undefined : { path, ids: groups[index], index, count: groups.length, edge: 0 };
     }
     updateCodeSize();
@@ -2264,7 +2051,7 @@ export function createDetail({ element, engine, onClose, onUpdate, onSelect, onS
     if (resize) syncFileDivider?.();
     if (!changed) return;
     applyReadingPreferences();
-    if (selected && data && tab === "files") {
+    if (shared.selected && shared.data && shared.tab === "files") {
       const position = scrollPosition();
       render();
       restoreScroll(position);
@@ -2278,7 +2065,7 @@ export function createDetail({ element, engine, onClose, onUpdate, onSelect, onS
   }
 
   function saveReadingZoom(key, value) {
-    const id = selected;
+    const id = shared.selected;
     const save = Symbol();
     confirmedReadingPreferences[key] ??= settings[key] ?? 1;
     readingSaves.set(key, save);
@@ -2296,7 +2083,7 @@ export function createDetail({ element, engine, onClose, onUpdate, onSelect, onS
       const confirmed = confirmedReadingPreferences[key];
       readingPreferences[key] = settings[key] = confirmed;
       if (confirmed !== value) readingZoom.restore(key, confirmed);
-      if (failure && selected === id) showMessage(String(failure));
+      if (failure && shared.selected === id) showMessage(String(failure));
     });
   }
 
@@ -2360,7 +2147,7 @@ export function createDetail({ element, engine, onClose, onUpdate, onSelect, onS
       `<button type="button" data-detail="fileScope" data-value="${scope}" aria-pressed="${scope === memory.scope}">
         ${scope === memory.scope ? icon("check") : ""}${title}</button>`).join("");
     const folderTitle = memory.collapsed.size ? "Expand all folders" : "Collapse all folders";
-    return `<nav id="mac-files-pane" class="file-list mac-file-list" data-file-list-pr="${escape(selected)}" aria-label="Changed files">
+    return `<nav id="mac-files-pane" class="file-list mac-file-list" data-file-list-pr="${escape(shared.selected)}" aria-label="Changed files">
       <div class="file-tools"><small>${count} ${count === 1 ? "file" : "files"} · +${stats.additions} −${stats.deletions}${marked ? ` · ${marked} bookmarked` : ""}</small>
         <details class="review-more file-scope"><summary aria-label="Filter which files are listed" class="${memory.scope === "all" ? "" : "active"}">${icon("scope", "", memory.scope === "all" ? "line.3.horizontal.decrease.circle" : "line.3.horizontal.decrease.circle.fill")}</summary>
           <div class="review-menu">${menu}
@@ -2375,10 +2162,10 @@ export function createDetail({ element, engine, onClose, onUpdate, onSelect, onS
   function emptyFileList() {
     if (bookmarkFilter) return '<p class="muted">No bookmarks. Bookmark a file from its header in the diff.</p>';
     if (reviewingChanges() && !commitFiles?.length) return '<p class="muted">No file changes since your last review.</p>';
-    const fileError = commit ? null : data.errors?.files;
+    const fileError = commit ? null : shared.data.errors?.files;
     const total = reportedFileCount();
-    if (!commit && data.filesPending) return '<p class="muted detail-loading" role="status">Loading files…</p>';
-    if (!(commitFiles ?? data.files)?.length) {
+    if (!commit && shared.data.filesPending) return '<p class="muted detail-loading" role="status">Loading files…</p>';
+    if (!(commitFiles ?? shared.data.files)?.length) {
       if (fileError) return `<p class="error">Couldn’t load the file list. ${escape(fileError.message ?? fileError)} ${button("Retry", "reload")}</p>`;
       if (total > 0) return `<p class="muted">GitHub hasn’t produced this diff yet. ${button("Retry", "reload")}</p>`;
       if (total === 0) return '<p class="muted">No file changes.</p>';
@@ -2390,12 +2177,12 @@ export function createDetail({ element, engine, onClose, onUpdate, onSelect, onS
   }
 
   function reportedFileCount() {
-    return Number(data.pr?.changedFiles ?? data.changedFiles ?? source().changedFiles);
+    return Number(shared.data.pr?.changedFiles ?? shared.data.changedFiles ?? source().changedFiles);
   }
 
   function filesNotice(shown, chosen) {
     if (commit || !shown || mobile && (chosen || bookmarkFilter)) return "";
-    const fileError = data.errors?.files;
+    const fileError = shared.data.errors?.files;
     if (fileError) {
       const label = `Showing ${shown} previously loaded file${shown === 1 ? "" : "s"}.`;
       return `<p class="diff-file-cap">${icon("warning")} <span>Couldn’t refresh the file list. ${label}
@@ -2407,15 +2194,15 @@ export function createDetail({ element, engine, onClose, onUpdate, onSelect, onS
   }
 
   function filesPanel() {
-    if (loading && followsComparison(retryRoute) && !commit && !scopeNotice) {
+    if (shared.loading && followsComparison(retryRoute) && !commit && !scopeNotice) {
       return '<p class="muted detail-loading" role="status">Loading changes since your last review…</p>';
     }
     const files = scopedFiles();
     const info = fileListInfo(files);
     const visibleFiles = fileList(files, info);
-    const bookmarks = data.bookmarks ?? [];
+    const bookmarks = shared.data.bookmarks ?? [];
     const chosen = files.find((file) => file.path === path);
-    const commits = (data.commits ?? []).map(item => {
+    const commits = (shared.data.commits ?? []).map(item => {
       const sha = item.oid ?? item.sha ?? "";
       const subject = item.messageHeadline ?? item.message?.split("\n", 1)[0] ?? sha;
       // Mac and iPhone pickers both read "<short sha>  <subject>".
@@ -2464,9 +2251,9 @@ export function createDetail({ element, engine, onClose, onUpdate, onSelect, onS
   }
 
   function hasBookmarksToReview() {
-    const bookmarks = data.bookmarks ?? [];
+    const bookmarks = shared.data.bookmarks ?? [];
     return !bookmarkFilter && bookmarks.length > 0 &&
-      (commitFiles ?? data.files ?? []).some(file => bookmarks.includes(file.path));
+      (commitFiles ?? shared.data.files ?? []).some(file => bookmarks.includes(file.path));
   }
 
   function fileStepper() {
@@ -2505,13 +2292,13 @@ export function createDetail({ element, engine, onClose, onUpdate, onSelect, onS
   }
 
   function outdatedThreads(filePath) {
-    return (data?.threads ?? []).filter(thread => thread.path === filePath &&
+    return (shared.data?.threads ?? []).filter(thread => thread.path === filePath &&
       thread.subjectType !== "FILE" && (thread.outdated || !thread.line));
   }
 
   function fileConversation(filePath, draft) {
     if (commit) return "";
-    const threads = (data.threads ?? []).filter(thread => thread.path === filePath && thread.subjectType === "FILE");
+    const threads = (shared.data.threads ?? []).filter(thread => thread.path === filePath && thread.subjectType === "FILE");
     const pending = queued.map((comment, index) => comment.path === filePath && comment.subjectType === "FILE"
       ? `<article class="pending-line"><strong>Pending file comment</strong><p>${escape(comment.body)}</p>${button("Remove", "removeLine", index)}</article>` : "");
     const cards = threads.map(thread => renderThread(thread, {inDiff: true, expanded: expandedThreads.has(thread.id)}));
@@ -2557,7 +2344,7 @@ export function createDetail({ element, engine, onClose, onUpdate, onSelect, onS
 
   function streamScope() {
     const pr = source();
-    return JSON.stringify([selected, pr.updatedSha, pr.baseRef, commit]);
+    return JSON.stringify([shared.selected, pr.updatedSha, pr.baseRef, commit]);
   }
 
   function initialStreamPath() {
@@ -2578,7 +2365,7 @@ export function createDetail({ element, engine, onClose, onUpdate, onSelect, onS
       const readable = !folded && !file.binary && fileContents === undefined && !preview;
       const shown = readable ? effectiveFile(file, rebuilt.state(source(), file, {commit})) : undefined;
       const pr = source();
-      const revision = {id: selected, headSha: pr.updatedSha, baseRef: pr.baseRef};
+      const revision = {id: shared.selected, headSha: pr.updatedSha, baseRef: pr.baseRef};
       if (commit && !reviewingChanges()) revision.commit = commit;
       const canRead = revision.id && revision.headSha && revision.baseRef;
       diffContext.select(streamScope(), shown, canRead ? revision : undefined, contextDelay, hideWhitespace);
@@ -2607,7 +2394,7 @@ export function createDetail({ element, engine, onClose, onUpdate, onSelect, onS
       const recovered = effectiveFile(file, rebuilt.state(source(), file, {commit}));
       const folded = isFolded(filePath);
       items.push({key:headerKey(filePath), path:filePath, height:mobile ? 40 : 31, render:() => filePanel(file, bookmarks, "header")});
-      const fileNotes = !commit && (data.threads?.some(thread => thread.path === filePath && thread.subjectType === "FILE") ||
+      const fileNotes = !commit && (shared.data.threads?.some(thread => thread.path === filePath && thread.subjectType === "FILE") ||
         queued.some(comment => comment.path === filePath && comment.subjectType === "FILE") ||
         filePath === path && inlineTarget?.subjectType === "FILE");
       if (folded || full || preview || file.binary || !recovered.patch || onlyWhitespace(recovered)) {
@@ -2653,7 +2440,7 @@ export function createDetail({ element, engine, onClose, onUpdate, onSelect, onS
   }
 
   function updateStreamFile(next, sticky) {
-    if (tab !== "files" || !next) return;
+    if (shared.tab !== "files" || !next) return;
     const changed = next !== path;
     if (changed) {
       switchFile(next);
@@ -2672,7 +2459,7 @@ export function createDetail({ element, engine, onClose, onUpdate, onSelect, onS
       if (changes) changes.innerHTML = changeWalkBar();
       const scope = streamScope();
       streamTimer = setTimeout(() => {
-        const file = tab === "files" && path === next && streamScope() === scope &&
+        const file = shared.tab === "files" && path === next && streamScope() === scope &&
           scopedFiles().find(item => item.path === next);
         if (!file) return;
         const beforeRebuild = rebuilt.state(source(), file, {commit});
@@ -2687,7 +2474,7 @@ export function createDetail({ element, engine, onClose, onUpdate, onSelect, onS
       if (overlay.dataset.streamFile !== next || !overlay.innerHTML) {
         const file = scopedFiles().find(item => item.path === next);
         overlay.dataset.streamFile = next;
-        overlay.innerHTML = file ? filePanel(file, data.bookmarks ?? [], "header") : "";
+        overlay.innerHTML = file ? filePanel(file, shared.data.bookmarks ?? [], "header") : "";
       }
       overlay.hidden = !sticky;
     }
@@ -2764,7 +2551,7 @@ export function createDetail({ element, engine, onClose, onUpdate, onSelect, onS
     const size = Number(file.additions ?? 0) + Number(file.deletions ?? 0);
     const body = folded ? startsFolded(file) ? `<div class="folded-note"><span>${file.status === "removed" ? "Deleted file" : mobile ?
         `Large diff · ${size} lines` : `Large diff — ${size.toLocaleString("en-US")} changed lines`}</span>${button("Show diff", "foldFile")}</div>` : ""
-      : contents === undefined ? preview ?? unavailable ?? patchView(shown, data.threads ?? [], split, wrap, highlightsSyntax, hideWhitespace, {
+      : contents === undefined ? preview ?? unavailable ?? patchView(shown, shared.data.threads ?? [], split, wrap, highlightsSyntax, hideWhitespace, {
         target: draft?.subjectType === "FILE" ? undefined : draft, queued, mobile, allowsComments: !commit, inlineError: message, expandedThreads, rows, context, renderThread, annotations: annotationsFor(shown),
       }) : `<pre class="patch full-file"><code>${highlightsSyntax ? highlightFile(contents, file.path) : escape(contents)}</code></pre>`;
     return `<section class="file-panel">${part === "all" ? header : ""}${part === "all" || part === "body" ? intro : ""}${body}</section>`;
@@ -2805,7 +2592,7 @@ export function createDetail({ element, engine, onClose, onUpdate, onSelect, onS
   }
 
   function paintChangeWalk(scroll = false) {
-    if (mobile || tab !== "files" || changePosition?.path !== path || !changePosition?.ids) return;
+    if (mobile || shared.tab !== "files" || changePosition?.path !== path || !changePosition?.ids) return;
     const ids = new Set(changePosition.ids);
     let anchor;
     for (const node of element.querySelectorAll("[data-diff-line], [data-change-line]")) {
@@ -2820,7 +2607,7 @@ export function createDetail({ element, engine, onClose, onUpdate, onSelect, onS
   }
 
   function stepChange(direction, arriving = false) {
-    if (mobile || tab !== "files" || !path || visiblePreviewKind()) return false;
+    if (mobile || shared.tab !== "files" || !path || visiblePreviewKind()) return false;
     const files = new Map(streamFiles().map(file => [file.path, file]));
     const pr = source();
     const position = walkChange([...files.keys()], path, direction, filePath => {
@@ -2858,7 +2645,7 @@ export function createDetail({ element, engine, onClose, onUpdate, onSelect, onS
   }
 
   function applyDiffFind() {
-    if (!diffFind || tab !== "files" || !path) return;
+    if (!diffFind || shared.tab !== "files" || !path) return;
     diffSearch.update(searchableFiles(), hideWhitespace);
     if (element.querySelector(".diff-stream-scroll")) {
       for (const node of element.querySelectorAll(".diff-stream-item")) diffSearch.paint(node, node.dataset.streamFile);
@@ -2868,7 +2655,7 @@ export function createDetail({ element, engine, onClose, onUpdate, onSelect, onS
   }
 
   function stepDiffFind(direction) {
-    if (!diffFind || tab !== "files" || !path) return false;
+    if (!diffFind || shared.tab !== "files" || !path) return false;
     if (!diffSearch.query) return true;
     diffSearch.update(searchableFiles(), hideWhitespace);
     const match = diffSearch.step(path, direction);
@@ -2886,33 +2673,22 @@ export function createDetail({ element, engine, onClose, onUpdate, onSelect, onS
   }
 
   function closeDiffFind() {
-    if (!diffFind || tab !== "files" || !path) return false;
+    if (!diffFind || shared.tab !== "files" || !path) return false;
     command("closeFind");
     return true;
   }
 
-  function hasFailingChecks(pr) {
-    return failingCheck.test(pr.checks ?? "") || data?.checks?.some(check => failingCheck.test(checkState(check)));
-  }
+  const hasFailingChecks = (pr) => model.hasFailingChecks(shared, pr);
 
-  function checkCounts(checks) {
-    const counts = [
-      ["failing", failingCheck], ["passing", /^(success|passed)$/i],
-      ["running", runningCheck], ["cancelled", /^(cancelled|canceled)$/i],
-      ["skipped", /^(skipped|stale|neutral)$/i],
-    ];
-    return counts.map(([name, pattern]) => [checks.filter(check => pattern.test(checkState(check))).length, name])
-      .filter(([count]) => count).map(([count, name]) => `${count} ${name}`).join(" · ");
-  }
 
   function phoneFailureCard() {
-    const checks = data.checks ?? [];
+    const checks = shared.data.checks ?? [];
     const counts = [
       ["failing", failingCheck], ["running", runningCheck], ["passed", /^(success|passed)$/i],
     ].map(([name, pattern]) => [checks.filter(check => pattern.test(checkState(check))).length, name])
       .filter(([count]) => count).map(([count, name]) => `${count} ${name}`);
     if (!counts.length) counts.push(checks.length ? `${checks.length} finished` : "Failing");
-    if (data.checkCount > checks.length) counts.push("more not fetched");
+    if (shared.data.checkCount > checks.length) counts.push("more not fetched");
     return `<section class="review-block conversation-card phone-failures"><h3>Why it failed</h3>
       <div data-phone-failure-rows>${phoneFailureRows()}</div>
       <button class="verdict-row" type="button" data-detail="tab" data-value="checks">
@@ -2933,7 +2709,7 @@ ${escape(text)}</pre>` : "";
   function phoneFailureRows() {
     const failures = fileIndicators.failureState();
     if (!failures || failures.loading) {
-      if ((data?.checks ?? []).some(check => failingCheck.test(checkState(check)))) {
+      if ((shared.data?.checks ?? []).some(check => failingCheck.test(checkState(check)))) {
         return '<p class="muted">Reading logs…</p>';
       }
     }
@@ -2958,179 +2734,12 @@ ${escape(text)}</pre>` : "";
 
   function checksPanel() {
     return `<p class="muted check-provenance">CI on the pull request head. GitHub may check a separate test merge revision.</p>
-      <div data-check-panel>${checkRows()}</div>`;
+      <div data-check-panel data-island="checks"></div>`;
   }
 
   function refreshCheckDurations() {
     if (visibleTab() !== "checks") return;
-    const now = Date.now();
-    for (const duration of element.querySelectorAll("[data-check-started-at]")) {
-      const text = elapsedCheckDuration(Number(duration.dataset.checkStartedAt), now);
-      if (duration.textContent !== text) duration.textContent = text;
-    }
-  }
-
-  function checkRunLink(item, className, symbol) {
-    try {
-      const url = new URL(item.url || item.detailsUrl);
-      if (url.protocol === "https:" && !url.username && !url.password) {
-        return `<a class="${className}" href="${escape(url.href)}" data-external aria-label="Open ${escape(item.name)} in browser">
-          ${icon("external", "", symbol)}</a>`;
-      }
-    } catch { /* Some reported checks have no provider page. */ }
-    return "";
-  }
-
-  function checkProvenance(item) {
-    if (!item.kind) return "";
-    return [item.kind === "statusContext" ? "Commit status" : "Check run",
-      item.producer, item.required === true ? "Required" : item.required === false ? "Optional" : ""]
-      .filter(Boolean).join(" · ");
-  }
-
-  function checkDetailsToggle(check, className, content) {
-    if (check.kind !== "checkRun" && !check.databaseId) return `<div class="${className}">${content}</div>`;
-    const expanded = expandedCheckDetails.has(diagnosticKey(source(), check));
-    return `<button type="button" class="${className} check-details-toggle" data-detail="toggleCheckDetails"
-      data-value="${escape(check.id)}" aria-expanded="${expanded}"
-      aria-label="Check details for ${escape(check.name)}: ${escape(label(checkState(check)))}">
-      ${content}${icon(expanded ? "down" : "chevron", "check-disclosure")}</button>`;
-  }
-
-  function diagnosticsPanel(check) {
-    if (!expandedCheckDetails.has(diagnosticKey(source(), check))) return "";
-    const state = diagnosticFor(check.id);
-    const load = button(state?.error ? "Retry" : "Refresh", "checkDiagnostics", check.id, "check-details-action");
-    if (!state?.value) return `<section class="check-diagnostics" aria-label="Check details">
-      ${state?.loading ? '<p class="muted" role="status">Loading check details…</p>' :
-        state?.error ? `<p class="muted">${escape(state.error)}</p>${load}` :
-        '<p class="muted">Check details are unavailable for this revision.</p>'}</section>`;
-    const result = state.value;
-    const annotations = result.annotations ?? [];
-    const list = annotations.map((item, index) => {
-      const where = annotationText(item);
-      const destination = annotationTarget(item)
-        ? button(where, "jumpAnnotation", JSON.stringify([check.id, index]))
-        : `<span>${escape(where)} <small class="muted">· Outside the loaded diff</small></span>`;
-      return `<li>${destination}<small>${escape(label(item.level))}</small><p>${escape(item.message)}</p></li>`;
-    }).join("");
-    return `<section class="check-diagnostics" aria-label="Check details">
-      ${list ? `<ul>${list}</ul>` : result.annotationError ? "" : '<p class="muted">GitHub returned no annotations.</p>'}
-      ${result.annotationError ? `<p class="muted">${escape(result.annotationError)}</p>` : ""}
-      ${result.annotationsTruncated ? '<p class="muted">More annotations are available on GitHub.</p>' : ""}
-      ${result.rerunError ? `<p class="muted">${escape(result.rerunError)}</p>` : ""}
-      <div class="activity-actions">${result.canRerun ? button("Re-run job and dependents…", "rerunVerifiedJob", check.id) : ""}
-        ${load}</div>
-    </section>`;
-  }
-
-  function phoneCheckRow(item) {
-    const state = checkState(item);
-    const appearance = failingCheck.test(state) ? ["negative", "failureCheck", "xmark.octagon.fill"]
-      : runningCheck.test(state) ? ["pending", "clock", "clock"]
-      : /^(success|passed)$/i.test(state) ? ["positive", "successCheck", "checkmark.circle.fill"]
-      : /^(cancelled|canceled|stale)$/i.test(state) ? ["muted", "slashCircle", "slash.circle"]
-      : /^(skipped|neutral)$/i.test(state) ? ["muted", "minusCircle", "minus.circle"]
-      : ["muted", "circle", "circle"];
-    const [tone, glyph, symbol] = appearance;
-    const { text: duration, clock = "" } = checkDuration(item, true);
-    const workflow = item.workflow && item.workflow !== item.name ? item.workflow :
-      item.appName || (item.producer === "github-actions" ? "GitHub Actions" : item.producer) ||
-      (!item.kind && item.actionsJob ? "GitHub Actions" : "");
-    const provenance = item.kind === "checkRun" && item.producer === "github-actions" &&
-      item.required == null && workflow ? "" : checkProvenance(item);
-    const heading = `<span class="phone-check-status ${tone}" role="img" aria-label="${escape(label(state))}">${icon(glyph, "", symbol)}</span>
-      <span class="phone-check-text"><span>${escape(item.name)}</span>
-        ${workflow || duration ? `<small>${workflow ? `<span>${escape(workflow)}</span>` : ""}${duration ? `<span${clock}>${duration}</span>` : ""}</small>` : ""}
-        ${provenance ? `<small>${escape(provenance)}</small>` : ""}</span>`;
-    return `<article class="phone-check-row">
-      <div class="check-row-header">${checkDetailsToggle(item, "phone-check-heading", heading)}
-        ${checkRunLink(item, "phone-check-link", "arrow.up.forward.app")}</div>
-      ${diagnosticsPanel(item)}</article>`;
-  }
-
-  function phoneChecks(checks, truncated) {
-    const groups = new Map([["Failing", []], ["Running", []], ["Finished", []]]);
-    for (const item of checks) {
-      const state = checkState(item);
-      groups.get(failingCheck.test(state) ? "Failing" : runningCheck.test(state) ? "Running" : "Finished").push(item);
-    }
-    return `<div class="phone-checks">${truncated}${[...groups].filter(([, items]) => items.length).map(([title, items]) =>
-      `<section class="phone-check-group"><h3>${title}</h3><div class="phone-check-list">${items.map(phoneCheckRow).join("")}</div></section>`
-    ).join("")}</div>`;
-  }
-
-  function checkRows() {
-    const checks = data.checks ?? [];
-    const truncated = data.checkCount > checks.length
-      ? `<p class="muted">Showing ${checks.length} of ${data.checkCount} checks.</p>` : "";
-    if (!checks.length) {
-      const noResults = mobile && source().checks && source().checks !== "none"
-        ? "No check runs were returned for this commit." : "This repository runs no checks on pull requests.";
-      return truncated || `<p class="muted">${escape(data.errors?.checks ?? noResults)}</p>`;
-    }
-    if (mobile) return phoneChecks(checks, truncated);
-    const failures = fileIndicators.failureState();
-    const reports = new Map(failures?.value.map(report => [String(report.checkId), report]));
-    const stateWeight = state => failingCheck.test(state) ? 0 : runningCheck.test(state) ? 1 :
-      /^(cancelled|canceled|stale)$/i.test(state) ? 2 : /^(skipped|neutral)$/i.test(state) ? 3 : 4;
-    const groups = new Map();
-    for (const check of checks) {
-      const group = check.workflow || check.appName || "Checks";
-      if (!groups.has(group)) groups.set(group, []);
-      groups.get(group).push(check);
-    }
-    const groupWeight = items => Number(!items.some(item => failingCheck.test(checkState(item))));
-    const groupOrder = [...groups].sort(([a, left], [b, right]) =>
-      groupWeight(left) - groupWeight(right) || a.localeCompare(b));
-    const checkRow = (item) => {
-      const state = checkState(item);
-      const failed = failingCheck.test(state);
-      const running = runningCheck.test(state);
-      const report = reports.get(String(item.id));
-      const expandable = failed || report;
-      const shown = expandable && !toggledFailures.has(`checks:${item.id}`);
-      const { text: duration = "", clock = "" } = checkDuration(item);
-      const url = report?.logUrl ?? item.url ?? item.detailsUrl;
-      const logLink = url ? externalLink("Open full log", url) : "";
-      const passed = /^(success|passed)$/i.test(state);
-      const appearance = failed ? ["negative", "failureCheck", "xmark.octagon.fill"]
-        : running ? ["pending", "dottedCircle", "circle.dotted"]
-        : passed ? ["positive", "successCheck", "checkmark.circle.fill"]
-        : /^(cancelled|canceled)$/i.test(state) ? ["muted", "slashCircle", "slash.circle"]
-        : ["muted", "minusCircle", "minus.circle"];
-      const [tone, glyph, symbol] = appearance;
-      const heading = `<span class="check-status ${tone}" role="img" aria-label="${escape(label(state))}">${icon(glyph, "", symbol)}</span>
-        <span class="check-name">${escape(item.name)}</span>${report?.stepName ? `<small class="check-step">${escape(report.stepName)}</small>` : ""}
-        ${checkProvenance(item) ? `<small class="check-provenance">${escape(checkProvenance(item))}</small>` : ""}
-        <small class="check-duration"${clock}>${duration}</small>`;
-      return `<article class="check-record">
-        <div class="check-row-header">${expandable ? `<button type="button" class="check-heading" data-detail="toggleFailure" data-value="${escape(item.id)}"
-          aria-expanded="${Boolean(shown)}" aria-label="${shown ? "Hide" : "View"} log for ${escape(item.name)}">
-          ${heading}${icon(shown ? "down" : "chevron", "check-disclosure")}</button>
-          ${item.kind === "checkRun" || item.databaseId ? checkDetailsToggle(item, "check-details-action", "Details") : ""}` :
-          checkDetailsToggle(item, "check-heading", heading)}
-          ${checkRunLink(item, "check-run-link", "arrow.up.forward.square")}</div>
-        ${shown ? `<div class="check-report">${report ? `<div class="check-report-title"><strong>${escape(report.headline)}</strong>
-          ${failureChip(report)}</div>${failureExcerpt(report)}
-          <div class="failure-actions">${failureText(report) ? `<button type="button" class="check-copy" data-detail="copyFailure"
-            data-value="${escape(item.id)}">${icon("files", "", "doc.on.doc")}Copy excerpt</button>` : ""}
-          ${logLink}</div>` : `<small class="muted">${!failures || failures.loading ? "Reading logs…" : "No log excerpt could be extracted for this check."}</small>
-          ${logLink}`}</div>` : ""}${diagnosticsPanel(item)}</article>`;
-    };
-    const suspect = [...reports.values()].filter(({category}) => category === "timeout" || category === "infrastructure").length;
-    const hint = !suspect ? "" : suspect === reports.size ? "All failures look like infrastructure or timeouts — a re-run may be enough"
-      : `${suspect} of ${reports.size} failures look infrastructural`;
-    const pr = source();
-    const failedRollup = hasFailingChecks(pr);
-    const runningRollup = hasRunningChecks(pr);
-    return truncated + `<p class="check-summary">
-      <span class="${failedRollup ? "negative" : runningRollup ? "pending" : "positive"}">${failedRollup ? icon("failureCheck", "", "xmark.octagon.fill")
-        : runningRollup ? icon("clock") : icon("successCheck", "", "checkmark.circle.fill")}</span>
-      ${checkCounts(checks) || "No results yet"}${hint ? `<small>${escape(hint)}</small>` : ""}</p>` + groupOrder.map(([title, items]) => {
-      const ordered = [...items].sort((a, b) => stateWeight(checkState(a)) - stateWeight(checkState(b)) || (a.name ?? "").localeCompare(b.name ?? ""));
-      return `<section class="review-block check-group"><h3>${escape(title)}</h3><div class="check-list">${ordered.map(checkRow).join("")}</div></section>`;
-    }).join("");
+    shared.clock = Date.now();
   }
 
   function reviewersPanel() {
@@ -3153,23 +2762,23 @@ ${escape(text)}</pre>` : "";
   }
 
   async function requestReviewer(id, fields, target) {
-    if (id !== selected || busy) return;
+    if (id !== shared.selected || busy) return;
     busy = true;
     showMessage("");
     try {
       await write("requestReview", fields);
     } catch (cause) {
-      if (id === selected) showMessage(String(cause));
+      if (id === shared.selected) showMessage(String(cause));
     } finally {
       busy = false;
-      if (id === selected && document.activeElement === document.body) {
+      if (id === shared.selected && document.activeElement === document.body) {
         (reviewerTrigger(target) ?? reviewerTrigger())?.focus({preventScroll:true});
       }
     }
   }
 
   function panel() {
-    if (!data) return "";
+    if (!shared.data) return "";
     switch (visibleTab()) {
       case "files": return filesPanel();
       case "checks": return checksPanel();
@@ -3181,7 +2790,7 @@ ${escape(text)}</pre>` : "";
   }
 
   async function write(kind, fields, { reload = true } = {}) {
-    const id = selected;
+    const id = shared.selected;
     if (kind === "review" && fields.comments) {
       const pr = source();
       if (fields.comments.some(({ revision }) => revision &&
@@ -3195,27 +2804,27 @@ ${escape(text)}</pre>` : "";
       if (pr.updatedSha) fields = { ...fields, head: pr.updatedSha, base: pr.baseRef };
     }
     const result = await engine("write", { id, kind, ...fields });
-    if (id !== selected) return result;
+    if (id !== shared.selected) return result;
     if (reload) {
       await onUpdate();
       // Held approvals haven't changed the pull request yet; move on while Undo is available.
-      if (id === selected && !result?.approval) await load();
+      if (id === shared.selected && !result?.approval) await load();
     }
     return result;
   }
 
   function authoredByViewer(pr) {
     const author = login(pr.author).toLowerCase();
-    return pr.mine || data?.ranked?.mine || viewerLogins.some(viewer => viewer.toLowerCase() === author);
+    return pr.mine || shared.data?.ranked?.mine || viewerLogins.some(viewer => viewer.toLowerCase() === author);
   }
 
   async function confirmPullRequestAction(options, trigger) {
-    const id = selected;
+    const id = shared.selected;
     const generation = request;
     const pr = source();
     const isCurrent = () => {
       const current = source();
-      return id === selected && generation === request && trigger?.isConnected !== false &&
+      return id === shared.selected && generation === request && trigger?.isConnected !== false &&
         current.updatedSha === pr.updatedSha && current.baseRef === pr.baseRef &&
         current.state === pr.state && current.draft === pr.draft;
     };
@@ -3276,12 +2885,12 @@ ${escape(text)}</pre>` : "";
     const content = element.querySelector(".review-content");
     if (content) content.scrollTop = position;
   }
-  function scrollKey() { return tab === "files" ? JSON.stringify(["files", commit, path, bookmarkFilter]) : visibleTab(); }
+  function scrollKey() { return shared.tab === "files" ? JSON.stringify(["files", commit, path, bookmarkFilter]) : visibleTab(); }
 
   function phoneRoute() {
-    if (!mobile || !selected || !data) return;
+    if (!mobile || !shared.selected || !shared.data) return;
     const {updatedSha: head, baseRef: base} = source();
-    return {id: selected, head, base, tab, previousPage, commit, commitFiles, path, bookmarkFilter,
+    return {id: shared.selected, head, base, tab: shared.tab, previousPage, commit, commitFiles, path, bookmarkFilter,
       descriptionExpanded, quietStatus, position: scrollPosition(), pages: [...scrollPages], folds: [...fileFolds]};
   }
 
@@ -3310,25 +2919,25 @@ ${escape(text)}</pre>` : "";
   }
 
   function changeTab(next) {
-    if (next !== tab) reviewerPicker.close();
-    if (loading) scopeRequest++;
+    if (next !== shared.tab) reviewerPicker.close();
+    if (shared.loading) scopeRequest++;
     scrollPages.set(scrollKey(), scrollPosition());
-    if (tab === "conversation" || tab === "ticket") previousPage = tab;
-    tab = next;
+    if (shared.tab === "conversation" || shared.tab === "ticket") previousPage = shared.tab;
+    shared.tab = next;
     if (!mobile) {
-      rememberedTabs.set(selected, tab);
-      if (tab === "files" && !path) path = initialStreamPath();
+      rememberedTabs.set(shared.selected, shared.tab);
+      if (shared.tab === "files" && !path) path = initialStreamPath();
     }
   }
 
-  async function approve(summary = drafts.get(selected)?.summary) {
+  async function approve(text = drafts.get(shared.selected)?.summary) {
     if (!canReview(source()) || !isOpen(source())) return;
-    const id = selected;
-    const sent = { summary, lines: [...queued] };
+    const id = shared.selected;
+    const sent = { summary: text, lines: [...queued] };
     const result = await write("review", { event:"APPROVE", body:sent.summary, comments:sent.lines, head:source().updatedSha });
     composer = undefined;
     if (!result?.approval) resetDraft(id);
-    if (id === selected) render();
+    if (id === shared.selected) render();
     // The approval waits behind Undo. Keep the draft until it is really sent, so Undo or a
     // failed send leaves the summary and line comments in place.
     // Move on while Undo shows; Undo brings the pull request back.
@@ -3337,12 +2946,12 @@ ${escape(text)}</pre>` : "";
       if (outcome === "cancelled") void onApprovalUndone?.(id);
       if (outcome !== "sent") return;
       clearSentDraft(id, sent);
-      if (id === selected) render();
+      if (id === shared.selected) render();
     }, () => {});
   }
 
   async function command(action, value, extend = false, trigger) {
-    const id = selected;
+    const id = shared.selected;
     const generation = request;
     const position = scrollPosition();
     let moved = false;
@@ -3354,7 +2963,7 @@ ${escape(text)}</pre>` : "";
         return load();
       case "fullDiff": return selectDiffScope("", path);
       case "failingRun": {
-        const failed = data?.checks?.find(item => failingCheck.test(checkState(item)));
+        const failed = shared.data?.checks?.find(item => failingCheck.test(checkState(item)));
         const url = failed?.url || failed?.detailsUrl;
         return url ? engine("openURL", {url}) : engine("openBrowser", {id});
       }
@@ -3370,12 +2979,12 @@ ${escape(text)}</pre>` : "";
         if (source().url) return engine("copyText", {text:source().url});
         return;
       case "copyBranch": {
-        const head = data?.headRef ?? source().headRef;
+        const head = shared.data?.headRef ?? source().headRef;
         if (head) return engine("copyText", {text:head});
         return;
       }
       case "copyTitle": {
-        const title = source().title ?? data?.title;
+        const title = source().title ?? shared.data?.title;
         if (title) return engine("copyText", {text:title});
         return;
       }
@@ -3405,7 +3014,7 @@ ${escape(text)}</pre>` : "";
       case "description": descriptionExpanded = !descriptionExpanded; break;
       case "resolvedConversation": showingResolved = !showingResolved; break;
       case "quiet": quietStatus = !quietStatus; break;
-      case "focusFold": focusFolded = !focusFolded; break;
+      case "focusFold": shared.focusFolded = !shared.focusFolded; break;
       case "tab":
         changeTab(value);
         if (mobile && value === "files") bookmarkFilter = false;
@@ -3430,7 +3039,7 @@ ${escape(text)}</pre>` : "";
       case "finishFiles": {
         const reviewBookmarks = hasBookmarksToReview();
         switchFile(undefined);
-        if (!reviewBookmarks) tab = previousPage;
+        if (!reviewBookmarks) shared.tab = previousPage;
         bookmarkFilter = reviewBookmarks;
         diffFind = false;
         diffSearch.setQuery("");
@@ -3439,7 +3048,7 @@ ${escape(text)}</pre>` : "";
       }
       case "openPR": return onSelect(value);
       case "walkStack": {
-        if (mobile || tab !== "stack") return;
+        if (mobile || shared.tab !== "stack") return;
         const chain = stackItems().map(item => item.id ?? item);
         if (chain.length < 2) return;
         const next = (chain.indexOf(id) + 1) % chain.length;
@@ -3455,7 +3064,7 @@ ${escape(text)}</pre>` : "";
         return saveReadingPreference("diffFontSize", Math.max(mobile ? 8 : 9, Math.min(mobile ? 18 : 20, size)));
       }
       case "foldFile":
-        if (!isFolded(path) && (inlineTarget?.path === path || data.threads?.some(thread =>
+        if (!isFolded(path) && (inlineTarget?.path === path || shared.data.threads?.some(thread =>
           thread.path === path && drafts.get(id)?.replies.get(thread.id)?.body.trim()))) return;
         fileFolds.set(path, !isFolded(path));
         changePosition = undefined;
@@ -3476,7 +3085,7 @@ ${escape(text)}</pre>` : "";
       case "retryFilePreview": {
         const file = scopedFiles().find(item => item.path === value);
         const pr = source();
-        if (tab !== "files" || !filePreviewKind(file, commit) || isFolded(file.path)
+        if (shared.tab !== "files" || !filePreviewKind(file, commit) || isFolded(file.path)
             || filePreview.state(pr, file).status !== "error") return;
         if (file.path !== path) {
           switchFile(file.path);
@@ -3562,7 +3171,7 @@ ${escape(text)}</pre>` : "";
         inlineTarget = {path, subjectType: "FILE", body: ""};
         break;
       case "toggleCheckDetails": {
-        const check = data?.checks?.find(item => item.id === value);
+        const check = shared.data?.checks?.find(item => item.id === value);
         if (!check) return;
         const key = diagnosticKey(source(), check);
         if (!expandedCheckDetails.delete(key)) {
@@ -3582,7 +3191,7 @@ ${escape(text)}</pre>` : "";
         const line = annotationTarget(item);
         if (!line) return;
         if (commit) await selectDiffScope("");
-        if (selected !== id || diagnosticFor(checkId)?.value?.annotations?.[index] !== item) return;
+        if (shared.selected !== id || diagnosticFor(checkId)?.value?.annotations?.[index] !== item) return;
         changeTab("files");
         fileListState.scope = "all";
         fileListState.filter = "";
@@ -3598,7 +3207,7 @@ ${escape(text)}</pre>` : "";
         const entry = diagnosticFor(value);
         if (!entry?.value?.canRerun) return;
         const pr = source();
-        const check = data.checks.find(item => item.id === value);
+        const check = shared.data.checks.find(item => item.id === value);
         if (!await confirmPullRequestAction({title: "Re-run job and dependents?", confirmLabel: "Re-run job",
           description: `${check.name ?? ""}\nGitHub will start another attempt for this job and jobs that depend on it.`}, trigger) ||
           generation !== request || diagnosticFor(value) !== entry) return;
@@ -3644,12 +3253,12 @@ ${escape(text)}</pre>` : "";
         const description = update ? `GitHub will merge ${pr.baseRef} into ${pr.headRef}.` :
           `GitHub will merge only #${pr.number} once its requirements pass.`;
         if (!await confirmPullRequestAction({title, confirmLabel: confirmation, description}, trigger) ||
-            generation !== request || id !== selected || source().updatedSha !== revision.head || source().baseRef !== revision.base) return;
+            generation !== request || id !== shared.selected || source().updatedSha !== revision.head || source().baseRef !== revision.base) return;
         const result = await write(action, {...revision, method: value}, {reload: false});
-        if (id !== selected || source().updatedSha !== revision.head || source().baseRef !== revision.base) return;
+        if (id !== shared.selected || source().updatedSha !== revision.head || source().baseRef !== revision.base) return;
         mergeLater = {...mergeLater, ...revision, ...result, [action]:false};
         await onUpdate();
-        if (id === selected) await load();
+        if (id === shared.selected) await load();
         return;
       }
       case "mergeForm":
@@ -3663,24 +3272,24 @@ ${escape(text)}</pre>` : "";
           return;
         }
         const preferences = (await engine("settings"))?.preferences;
-        if (selected !== id || source().updatedSha !== pr.updatedSha || source().baseRef !== pr.baseRef) return;
+        if (shared.selected !== id || source().updatedSha !== pr.updatedSha || source().baseRef !== pr.baseRef) return;
         const revision = { head: pr.updatedSha, base: pr.baseRef };
-        const checkRevision = data?.checkRevision;
+        const checkRevision = shared.data?.checkRevision;
         const preview = await engine("mergePreview", {id});
         if (preview?.merged) {
           await onUpdate();
           return;
         }
-        if (selected !== id || source().updatedSha !== revision.head || source().baseRef !== revision.base) return;
-        if (checkRevision !== data?.checkRevision) {
+        if (shared.selected !== id || source().updatedSha !== revision.head || source().baseRef !== revision.base) return;
+        if (checkRevision !== shared.data?.checkRevision) {
           showMessage("The checks changed. Open the merge confirmation again.");
           return;
         }
         const changedBlock = finalMergeBlock(source()) || stackMergeBlock(source());
         if (changedBlock) { showMessage(changedBlock); return; }
         if (preview?.mergeStatus) {
-          if (data) data.pr = { ...data.pr, mergeStatus: preview.mergeStatus };
-          else summary = { ...summary, mergeStatus: preview.mergeStatus };
+          if (shared.data) shared.data.pr = { ...shared.data.pr, mergeStatus: preview.mergeStatus };
+          else shared.summary = { ...shared.summary, mergeStatus: preview.mergeStatus };
         }
         const current = source();
         const status = current.mergeStatus;
@@ -3714,7 +3323,7 @@ ${escape(text)}</pre>` : "";
       }
       case "bookmark":
         await engine("bookmark", { id, path: value });
-        if (selected === id && request === generation) await load();
+        if (shared.selected === id && request === generation) await load();
         return;
       case "muteRepo":
       case "muteAuthor":
@@ -3743,12 +3352,12 @@ ${escape(text)}</pre>` : "";
         if (fileContents !== undefined) { fileContents = undefined; break; }
         const ref = fileRef();
         const output = await write("fileContents", { path: value, ref }, { reload: false });
-        if (id !== selected || value !== path || ref !== fileRef()) return;
+        if (id !== shared.selected || value !== path || ref !== fileRef()) return;
         fileContents = output?.content ?? output?.text ?? "No text preview is available for this file.";
         break;
       }
       case "toggleFailure": {
-        const key = `${tab === "checks" ? "checks" : "phone"}:${value}`;
+        const key = `${shared.tab === "checks" ? "checks" : "phone"}:${value}`;
         if (toggledFailures.has(key)) toggledFailures.delete(key);
         else toggledFailures.add(key);
         break;
@@ -3769,7 +3378,7 @@ ${escape(text)}</pre>` : "";
           title:`Close ${pr.repo} #${pr.number}?`, confirmLabel:"Close pull request", destructive:true,
           description:`${pr.title ?? ""}\nIt can be reopened on GitHub.`,
         }, trigger);
-        if (confirmed && id === selected && generation === request) return write(action, {});
+        if (confirmed && id === shared.selected && generation === request) return write(action, {});
         return;
       }
       case "draft":
@@ -3782,11 +3391,11 @@ ${escape(text)}</pre>` : "";
           confirmLabel:toDraft ? "Convert to draft" : "Ready for review",
           description:`${pr.title ?? ""}\nOpened by ${login(pr.author)}.`,
         }, trigger);
-        if (confirmed && id === selected && generation === request) return write(action, {});
+        if (confirmed && id === shared.selected && generation === request) return write(action, {});
         return;
       }
     }
-    if (selected === id) {
+    if (shared.selected === id) {
       render();
       restoreScroll(moved ? scrollPages.get(scrollKey()) ?? 0 : position);
       if (jumpFile) stream.jump(jumpFile);
@@ -3848,15 +3457,15 @@ ${escape(text)}</pre>` : "";
     }
     if (control?.dataset.detail === "back") onClose().catch((cause) => showMessage(String(cause)));
     else if (control?.dataset.detail === "manageLabels") {
-      if (selected && !busy) labelPicker.open(selected);
+      if (shared.selected && !busy) labelPicker.open(shared.selected);
     }
     else if (control?.dataset.detail === "openReviewerPicker") {
-      if (selected && data && !busy) reviewerPicker.open(selected);
+      if (shared.selected && shared.data && !busy) reviewerPicker.open(shared.selected);
     }
     else if (control?.dataset.detail === "askReviewer") {
-      if (!selected || busy) return;
+      if (!shared.selected || busy) return;
       const person = currentRoster().find(person => person.login === control.dataset.value);
-      if (person && reviewerStatuses[person.status].ask) reviewerPicker.open(selected, person.login, person);
+      if (person && reviewerStatuses[person.status].ask) reviewerPicker.open(shared.selected, person.login, person);
     }
     else if (control) run(control, async () => {
       const menu = (mobile && control.closest?.(".pr-action-menu")) || control.closest?.(".pr-action-menu, .merge-methods");
@@ -3892,7 +3501,7 @@ ${escape(text)}</pre>` : "";
   if (!mobile) {
     element.addEventListener("scroll", event => {
       if (!event.target.matches?.(".mac-file-rows")) return;
-      if (event.target.closest(".mac-file-list")?.dataset.fileListPr !== selected) return;
+      if (event.target.closest(".mac-file-list")?.dataset.fileListPr !== shared.selected) return;
       fileListState.scroll = event.target.scrollTop;
       if (detailMenu?.value) closeDetailMenu();
     }, true);
@@ -3935,7 +3544,7 @@ ${escape(text)}</pre>` : "";
     if (event.target.matches("[data-write=reply] textarea")) {
       const form = event.target.form;
       const {thread} = form.dataset;
-      drafts.get(selected)?.replies.set(thread, {open:true, body:event.target.value});
+      drafts.get(shared.selected)?.replies.set(thread, {open:true, body:event.target.value});
       if (form.matches(".diff-thread-reply")) {
         form.querySelector('button[type="submit"]').disabled = !event.target.value.trim();
       }
@@ -3962,12 +3571,12 @@ ${escape(text)}</pre>` : "";
     }
     if (event.target.matches(".review-composer [data-write=comment] textarea")) draftQuote = event.target.value;
     if (event.target.matches(".desktop-comment textarea")) {
-      const draft = drafts.get(selected);
+      const draft = drafts.get(shared.selected);
       if (draft) draft.comment = event.target.value;
       event.target.form.querySelector("button").disabled = !event.target.value.trim();
     }
     if (event.target.matches("[data-write=review] textarea")) {
-      const draft = drafts.get(selected);
+      const draft = drafts.get(shared.selected);
       if (draft) draft.summary = event.target.value;
     }
     if (event.target.matches(".phone-review-composer textarea")) {
@@ -4060,9 +3669,9 @@ ${escape(text)}</pre>` : "";
       const {lastReviewedSha, updatedSha} = source();
       try {
         output = await write("reviewChanges", {reviewed: lastReviewedSha, head: updatedSha}, {reload:false});
-      } catch (error) {
+      } catch (cause) {
         if (generation !== scopeRequest || range !== reviewRange()) return;
-        scopeNotice = `Couldn’t compare with your last review. Showing the full diff. ${String(error)}`;
+        scopeNotice = `Couldn’t compare with your last review. Showing the full diff. ${String(cause)}`;
         ref = "";
       }
       if (range !== reviewRange()) return;
@@ -4096,7 +3705,7 @@ ${escape(text)}</pre>` : "";
     const fields = Object.fromEntries(new FormData(form, event.submitter));
     const control = event.submitter ?? form.querySelector("button");
     run(control, async () => {
-      const id = selected;
+      const id = shared.selected;
       switch (form.dataset.write) {
         case "line": {
           const target = inlineTarget;
@@ -4108,7 +3717,7 @@ ${escape(text)}</pre>` : "";
             queued.push({ ...item, revision: { head: source().updatedSha, base: source().baseRef } });
           }
           else await write("inlineComment", item, { reload: false });
-          if (id !== selected || target !== inlineTarget) return;
+          if (id !== shared.selected || target !== inlineTarget) return;
           if (mobile && fields.mode === "send" && subjectType !== "FILE") target.body = "";
           else inlineTarget = undefined;
           if (fields.mode === "send") await load();
@@ -4123,7 +3732,7 @@ ${escape(text)}</pre>` : "";
           if (fields.event === "COMMENT" && !fields.body?.trim() && !queued.length) throw new Error("Write a comment first.");
           await write("review", { ...fields, comments: queued, head: source().updatedSha });
           resetDraft(id);
-          if (id === selected) {
+          if (id === shared.selected) {
             composer = undefined;
             render();
           }
@@ -4136,9 +3745,9 @@ ${escape(text)}</pre>` : "";
           const sending = replies?.get(thread);
           await write("reply", {body, threadId:thread}, {reload:false});
           if (replies?.get(thread) === sending) replies?.delete(thread);
-          if (id === selected) {
+          if (id === shared.selected) {
             await onUpdate();
-            if (id === selected) await load();
+            if (id === shared.selected) await load();
           }
           break;
         }
@@ -4149,12 +3758,12 @@ ${escape(text)}</pre>` : "";
             return;
           }
           await write("merge", mergeVisible);
-          if (id === selected) { mergeVisible = false; render(); }
+          if (id === shared.selected) { mergeVisible = false; render(); }
           break;
         case "comment":
           await write("comment", fields);
           if (form.classList.contains("desktop-comment")) drafts.get(id).comment = "";
-          if (id === selected) {
+          if (id === shared.selected) {
             composer = undefined;
             draftQuote = "";
             render();
@@ -4183,7 +3792,7 @@ ${escape(text)}</pre>` : "";
   }
 
   async function shortcut(action) {
-    if (!selected || !data || busy) return;
+    if (!shared.selected || !shared.data || busy) return;
     switch (action) {
       case "approve": return approve();
       case "requestChanges": return command("compose", "REQUEST_CHANGES");
@@ -4192,11 +3801,11 @@ ${escape(text)}</pre>` : "";
       case "nextComment": return canJumpToThread() ? command("nextComment") : undefined;
       case "previousChange": return stepChange(-1);
       case "nextChange": return stepChange(1);
-      case "foldFile": return tab === "files" && path ? command("foldFile") : undefined;
-      case "bookmarkFile": return tab === "files" && path ? command("bookmark", path) : undefined;
+      case "foldFile": return shared.tab === "files" && path ? command("foldFile") : undefined;
+      case "bookmarkFile": return shared.tab === "files" && path ? command("bookmark", path) : undefined;
       case "previousFile":
       case "nextFile": {
-        if (tab !== "files") return;
+        if (shared.tab !== "files") return;
         const delta = action === "nextFile" ? 1 : -1;
         const next = stepFile(fileList(), path, delta).path;
         if (next && next !== path) {
@@ -4205,14 +3814,14 @@ ${escape(text)}</pre>` : "";
         }
         return;
       }
-      case "toggleMarkdownPreview": return tab === "files" ? command("toggleMarkdownPreview") : undefined;
+      case "toggleMarkdownPreview": return shared.tab === "files" ? command("toggleMarkdownPreview") : undefined;
       case "diffLayout":
         if (mobile) return;
         await command("tab", "files");
         return command("split");
       case "stack":
         if (mobile || !stackItems().length) return;
-        if (tab !== "stack") return command("tab", "stack");
+        if (shared.tab !== "stack") return command("tab", "stack");
         if (authoredByViewer(source())) {
           const base = source().stackBase;
           if (base) return command("openPR", base.id);
@@ -4220,7 +3829,7 @@ ${escape(text)}</pre>` : "";
         }
         return command("walkStack");
       case "focusMode":
-        focusFolded = true;
+        shared.focusFolded = true;
         if (document.body.classList.contains("focus-mode")) return command("tab", "files");
         render();
         break;
@@ -4229,7 +3838,7 @@ ${escape(text)}</pre>` : "";
 
 
   function search() {
-    if (tab !== "files" || !path) return false;
+    if (shared.tab !== "files" || !path) return false;
     if (diffFind) element.querySelector("[data-diff-find]")?.focus();
     else command("find");
     return true;
@@ -4239,25 +3848,25 @@ ${escape(text)}</pre>` : "";
     let diffZoomQueue = Promise.resolve();
     document.addEventListener?.("keydown", (event) => {
       const step = zoomKeyStep(event);
-      if (step !== undefined && selected && data && !busy && !document.querySelector("dialog[open]:not([hidden])")) {
+      if (step !== undefined && shared.selected && shared.data && !busy && !document.querySelector("dialog[open]:not([hidden])")) {
         if (readingZoom.shortcut(step)) {
           event.preventDefault();
           return;
         }
-        if (tab === "files" && path) {
+        if (shared.tab === "files" && path) {
           event.preventDefault();
-          const id = selected;
+          const id = shared.selected;
           diffZoomQueue = diffZoomQueue.then(() => {
-            if (selected === id && tab === "files" && path) return command("codeSize", step);
+            if (shared.selected === id && shared.tab === "files" && path) return command("codeSize", step);
           }).catch(cause => {
-            if (selected === id) showMessage(String(cause));
+            if (shared.selected === id) showMessage(String(cause));
           });
           return;
         }
       }
       if (event.defaultPrevented || !(mac ? event.metaKey && !event.ctrlKey : event.ctrlKey && !event.metaKey) ||
           !event.shiftKey || event.altKey || event.key.toLowerCase() !== "p") return;
-      if (tab !== "files" || !path || isFolded(path) || filePreviewKind(scopedFiles().find(item => item.path === path), commit) !== "markdown") return;
+      if (shared.tab !== "files" || !path || isFolded(path) || filePreviewKind(scopedFiles().find(item => item.path === path), commit) !== "markdown") return;
       event.preventDefault();
       shortcut("toggleMarkdownPreview");
     });
@@ -4356,19 +3965,19 @@ ${escape(text)}</pre>` : "";
     element.addEventListener("touchstart", event => {
       if (navigationSwipe) resetNavigationSwipe();
       const horizontalDiff = event.target.closest(".diff-stream-scroll");
-      if (!selected || event.defaultPrevented || event.touches.length !== 1 || detailMenu || element.querySelector(swipeOverlay) ||
+      if (!shared.selected || event.defaultPrevented || event.touches.length !== 1 || detailMenu || element.querySelector(swipeOverlay) ||
           event.target.closest("button, input, textarea, select, a, summary, [contenteditable]") ||
           (horizontalDiff && horizontalDiff.scrollWidth > horizontalDiff.clientWidth)) return;
       const {clientX: x, clientY: y} = event.touches[0];
       const back = x - element.getBoundingClientRect().left <= 22;
       if (!back) {
-        if (!onSwipePR || (tab !== "conversation" && tab !== "ticket")) return;
+        if (!onSwipePR || (shared.tab !== "conversation" && shared.tab !== "ticket")) return;
         // Let wide code blocks, tables and other carousels keep their own horizontal scroll.
         for (let target = event.target; target && target !== element; target = target.parentElement) {
           if (target.scrollWidth > target.clientWidth && /^(auto|scroll)$/.test(getComputedStyle(target).overflowX)) return;
         }
       }
-      navigationSwipe = {x, y, back, route: tab, file: path, id: selected};
+      navigationSwipe = {x, y, back, route: shared.tab, file: path, id: shared.selected};
     }, {passive: true});
     element.addEventListener("touchmove", event => {
       const swipe = navigationSwipe;
@@ -4394,26 +4003,26 @@ ${escape(text)}</pre>` : "";
       resetNavigationSwipe();
       if (!swipe.active || event.defaultPrevented || event.touches.length) return;
       event.preventDefault();
-      if (swipe.id !== selected || swipe.route !== tab || swipe.file !== path || detailMenu || element.querySelector(swipeOverlay)) return;
+      if (swipe.id !== shared.selected || swipe.route !== shared.tab || swipe.file !== path || detailMenu || element.querySelector(swipeOverlay)) return;
       const {clientX: x, clientY: y} = event.changedTouches[0];
       const dx = x - swipe.x;
       const distance = Math.min(96, element.clientWidth / 4);
       const report = cause => showMessage(String(cause));
       if (!swipe.back) {
         if (Math.abs(dx) >= distance && Math.abs(dx) >= 1.5 * Math.abs(y - swipe.y)) {
-          onSwipePR(selected, dx < 0 ? 1 : -1).catch(report);
+          onSwipePR(shared.selected, dx < 0 ? 1 : -1).catch(report);
         }
         return;
       }
       if (dx < distance) return;
-      if (tab === "conversation" || tab === "ticket") onClose().catch(report);
-      else command(tab === "files" && path ? "backFiles" : "backDetail").catch(report);
+      if (shared.tab === "conversation" || shared.tab === "ticket") onClose().catch(report);
+      else command(shared.tab === "files" && path ? "backFiles" : "backDetail").catch(report);
     }, {passive: false});
     element.addEventListener("touchcancel", () => {
       if (navigationSwipe) resetNavigationSwipe();
     }, {passive: true});
   }
 
-  return { open, applyChecks, refreshCheckDurations, shortcut, setDiffPreferences, search, stepDiffFind, closeDiffFind, hasQueuedDraft, phoneRoute,
+  return { state: shared, open, applyChecks, refreshCheckDurations, shortcut, setDiffPreferences, search, stepDiffFind, closeDiffFind, hasQueuedDraft, phoneRoute,
     setViewerLogins(logins) { viewerLogins = logins; } };
 }

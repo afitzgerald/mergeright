@@ -9,6 +9,7 @@ import InboxList from "./components/InboxList.vue";
 // Vue owns the page. app.js still renders most regions into this markup by id;
 // each converted region replaces its part with a component that reads `store`.
 import Sidebar from "./components/Sidebar.vue";
+import DetailPane from "./components/DetailPane.vue";
 </script>
 
 <template>
@@ -22,12 +23,7 @@ import Sidebar from "./components/Sidebar.vue";
       <div class="pane-resize" data-pane-resize="list" aria-label="Resize pull request list" role="separator" aria-orientation="vertical" tabindex="0" title="Drag to resize · Double-click to reset"></div>
     </section>
 
-    <section id="detail" class="detail" aria-label="Pull request details">
-      <div class="empty-detail" id="unselected-detail">
-        <h2>No pull request selected</h2>
-        <p>Pick one in the middle column, or refresh to fetch the latest.</p>
-      </div>
-    </section>
+    <DetailPane />
   </main>
 
   <BottomTabs />

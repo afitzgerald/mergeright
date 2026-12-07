@@ -1949,3 +1949,6 @@ body:not(.mobile) .detail .diff-row:has(.diff-comment) .diff-number { cursor: po
 .desktop .detail .thread-card-reply button { max-width: 100%; padding-inline: min(12px, 10%); white-space: normal; overflow-wrap: anywhere; }
 .desktop .detail .unresolved-threads { margin-bottom: 14px; }
 .desktop .detail .thread-card-reply textarea { flex-basis: min(12ch, 100%); background: color-mix(in srgb, var(--text) 7%, transparent); }
+
+/* DetailPane's legacy host and the Vue section placeholders add no box of their own. */
+.detail-legacy, [data-island] { display: contents; }

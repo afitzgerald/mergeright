@@ -1,8 +1,9 @@
 import { nextTick } from "vue";
 import { escape, markdown } from "./markup.js";
 import { createDetail } from "./detail.js";
+import { detailStore } from "./detail-store.js";
+import { createIslands } from "./detail-islands.js";
 import { createSettings } from "./settings.js";
-import { icon } from "./icons.js";
 import { createInboxActions } from "./inbox-actions.js";
 import { installPaneResizing } from "./pane-resize.js";
 import { pushedPRChange } from "./phone-push.js";
@@ -53,6 +54,9 @@ const marksKey = "mergeright.inbox.read";
 store.readMarks = readLocalMarks();
 const detailView = createDetail({
   element: detail,
+  host: detail.querySelector(".detail-legacy"),
+  state: detailStore,
+  mountIslands: createIslands(detailStore),
   engine,
   onSelect: (id) => dispatch(`open:${id}`),
   onSwipePR: selectAdjacentPR,
@@ -285,14 +289,7 @@ function renderSurface(openTicket) {
   detailView.applyChecks(store.snapshot?.selectedChecks, row);
   opened.then(() => {
     if (store.snapshot?.selected) return;
-    const empty = detail.querySelector(".empty-detail");
-    if (!empty) return;
-    const noAccount = !store.snapshot?.accounts;
-    const title = noAccount ? "No account yet" : "No pull request selected";
-    if (empty.querySelector(".empty-icon") && empty.querySelector("h2")?.textContent === title) return;
-    const hint = noAccount ? "Add a GitHub account to start pulling in pull requests." :
-      "Pick one in the middle column, or refresh to fetch the latest.";
-    empty.innerHTML = `<span class="empty-icon">${icon(noAccount ? "personPlus" : "sidebar", "", noAccount ? "person.crop.circle.badge.plus" : "sidebar.right")}</span><h2>${title}</h2><p>${hint}</p>`;
+    detailStore.empty = { noAccount: !store.snapshot?.accounts, ready: true };
   }).catch(report);
 }
 

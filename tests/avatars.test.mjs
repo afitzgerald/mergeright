@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { createDetail } from "../ui/detail.js";
+import { avatar, source } from "../ui/detail-model.js";
+import { reviewerAvatar, reviewerRoster } from "../ui/reviewer-picker.js";
 
 // The detail draws GitHub avatars wherever the engine sends one.
 async function render(platform, detail, tab) {
@@ -16,6 +18,7 @@ async function render(platform, detail, tab) {
     handlers.get("click")({ target: { closest: () => ({ dataset: { detail: "tab", value: tab } }) } });
     await new Promise(resolve => setImmediate(resolve));
   }
+  render.state = view.state;
   return element.innerHTML;
 }
 
@@ -32,19 +35,27 @@ const detail = {
   preferences: { firstDetailTab: "conversation" },
 };
 
-// The phone's main view summarises reviewers in a line of text; kim shows on its Reviewers page.
-for (const [platform, people] of [["desktop", ["ada", "kim", "dana", "sam", "lee", "zoe"]], ["mobile", ["ada", "dana", "sam", "lee", "zoe"]]]) {
+// The PR header is a Vue section: the avatars it draws come from detail-model's avatar() and the
+// reviewer roster. The phone's main view summarises reviewers in a line of text; kim shows on its
+// Reviewers page.
+for (const [platform, people] of [["desktop", ["dana", "sam", "lee", "zoe"]], ["mobile", ["dana", "sam", "lee", "zoe"]]]) {
   test(`${platform} detail shows the GitHub avatar of each person it names`, async () => {
     const html = await render(platform, detail);
     for (const person of people) {
       assert.match(html, new RegExp(`<img src="https://avatars\\.githubusercontent\\.com/u/${person}\\?v=4"`), person);
     }
+    const state = render.state;
+    assert.match(avatar("ada", undefined, source(state).authorAvatarUrl), /<img src="https:\/\/avatars\.githubusercontent\.com\/u\/ada\?v=4"/);
+    const roster = reviewerRoster(source(state).author, state.data.reviewers, state.data.reviews);
+    assert.match(reviewerAvatar(roster.find(person => person.login === "kim")), /<img src="https:\/\/avatars\.githubusercontent\.com\/u\/kim\?v=4"/);
   });
 }
 
 test("a non-https avatar is not loaded; the monogram stays", async () => {
   const html = await render("desktop", { ...detail, pr: { ...detail.pr, authorAvatarUrl: "http://example.test/a.png" }, authorAvatar: "javascript:alert(1)" });
   assert.doesNotMatch(html, /src="(?:http:|javascript:)/);
+  assert.doesNotMatch(avatar("ada", undefined, render.state.data.authorAvatar), /<img/);
+  assert.doesNotMatch(avatar("ada", undefined, source(render.state).authorAvatarUrl), /<img/);
 });
 
 test("the iPhone Reviewers page shows each reviewer's avatar", async () => {

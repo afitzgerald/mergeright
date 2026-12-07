@@ -2,6 +2,13 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
 import { createDetail } from "../ui/detail.js";
+import { checksView, rankBadge, rankLines, relativeAge, source, tabEntries } from "../ui/detail-model.js";
+import { reviewerRoster, reviewerStatuses } from "../ui/reviewer-picker.js";
+
+// The header, desktop tab strip and checks list are Vue sections (ui/components), which Node cannot
+// load. These read what they render from the shared detail state through ui/detail-model.js.
+const selectedTab = open => tabEntries(open.state).find(tab => tab.selected)?.id;
+const checkRows = open => checksView(open.state).groups.flatMap(([, rows]) => rows);
 
 function detailScreen(platform, firstDetailTab, focused = false, engineOverride, onSelect, gestures) {
   const classes = new Set([platform]);
@@ -39,6 +46,7 @@ function detailScreen(platform, firstDetailTab, focused = false, engineOverride,
   open.html = () => element.innerHTML;
   open.query = (query) => { element.querySelector = query; };
   open.queryAll = (query) => { element.querySelectorAll = query; };
+  open.state = view.state;
   open.applyChecks = view.applyChecks;
   open.refreshCheckDurations = view.refreshCheckDurations;
   open.shortcut = view.shortcut;
@@ -227,10 +235,15 @@ for (const platform of ["desktop", "mobile"]) {
     const open = detailScreen(platform, "ticket");
     const linked = await open("linked");
     assert.match(linked, /data-ticket-view/);
-    assert.match(linked, /aria-selected="true" data-detail="tab" data-value="ticket"/);
-    assert.ok(linked.indexOf('data-value="ticket"') < linked.indexOf('data-value="conversation"'));
+    if (platform === "desktop") {
+      assert.deepEqual(tabEntries(open.state).slice(0, 2).map(tab => [tab.id, tab.selected]), [["ticket", true], ["conversation", false]]);
+    } else {
+      assert.match(linked, /aria-selected="true" data-detail="tab" data-value="ticket"/);
+      assert.ok(linked.indexOf('data-value="ticket"') < linked.indexOf('data-value="conversation"'));
+    }
     const unlinked = await open("unlinked");
     assert.doesNotMatch(unlinked, /data-ticket-view|data-value="ticket"/);
+    assert.ok(!tabEntries(open.state).some(tab => tab.id === "ticket"));
     assert.match(unlinked, /A pull request description/);
     if (platform === "desktop") assert.match(unlinked, /class="desktop-comment"/);
   });
@@ -295,8 +308,9 @@ test("an outdated anchored thread stays in changed-code comments on Mac and iPho
 });
 
 test("Mac respects a saved Conversation preference and opens Files in focus mode", async () => {
-  assert.match(await detailScreen("desktop", "conversation")("linked"),
-    /aria-selected="true" data-detail="tab" data-value="conversation"/);
+  const saved = detailScreen("desktop", "conversation");
+  await saved("linked");
+  assert.equal(selectedTab(saved), "conversation");
   assert.match(await detailScreen("desktop", "conversation", true)("linked"), /aria-label="Filter path"/);
 });
 
@@ -341,7 +355,7 @@ test("Mac opens Stack and walks it bottom-up without replacing the target's usua
 
   await open.shortcut("stack");
   assert.deepEqual(selected, ["bottom"]);
-  assert.match(open.html(), /aria-selected="true" data-detail="tab" data-value="conversation"/);
+  assert.equal(selectedTab(open), "conversation");
   await open.shortcut("stack");
   assert.match(open.html(), /data-detail="walkStack"[^>]*>Review #2 next/);
   await open.click("walkStack");
@@ -451,7 +465,8 @@ test("iPhone draws the loading header at the saved reading zoom, so it does not 
   open.query(selector => selector === ".review-content" ? { querySelector: () => pane, scrollTop: 0 } : null);
   open.setDiffPreferences({ conversationZoom: 1.27 });
   open("review", { title: "Current PR" });
-  assert.match(open.html(), /<div class="reading-content">[\s\S]*Current PR[\s\S]*Loading conversation/);
+  assert.match(open.html(), /<div class="reading-content">\s*<div data-island="header" data-phone><\/div>[\s\S]*Loading conversation/);
+  assert.equal(source(open.state).title, "Current PR");
   // 17pt body text at 1.27 snaps to the 21pt step.
   assert.deepEqual(scales.at(-1), ["--reading-type-scale", 21 / 17]);
 });
@@ -572,7 +587,9 @@ for (const platform of ["desktop", "mobile"]) {
       if (action === "copyText") calls.push(payload.text);
       return action === "detail" ? {pr} : null;
     });
-    assert.match(await open("p"), /Keep the saved state <small>2h<\/small>/);
+    await open("p");
+    assert.equal(source(open.state).title, "Keep the saved state");
+    assert.equal(relativeAge(source(open.state).updated, false, platform === "mobile"), "2h");
     await open.click("copyLink");
     await open.click("copyBranch");
     await open.click("copyTitle");
@@ -686,21 +703,21 @@ test("selected CI repaints the existing check panel and a late detail cannot res
   });
   const pending = open("selected");
   await new Promise(resolve => setImmediate(resolve));
-  assert.match(open.html(), /Queued work/);
+  const names = () => checkRows(open).map(row => row.item.name);
+  assert.deepEqual(names(), ["Queued work"]);
   const update = {
     id: "selected", headSha: "head", baseRef: "main", revision: 4, rollup: "success", state: "open", count: 2,
     checks: [{ id: "fresh", name: "Completed work", state: "success" }],
   };
   open.applyChecks({ ...update, id: "another" });
-  assert.match(open.html(), /Queued work/);
+  assert.deepEqual(names(), ["Queued work"]);
   open.applyChecks(update);
-  assert.match(open.html(), /Completed work/);
-  assert.match(open.html(), /Showing 1 of 2 checks/);
+  assert.deepEqual(names(), ["Completed work"]);
+  assert.equal(checksView(open.state).truncated, "Showing 1 of 2 checks.");
   finishLive(initial());
   await pending;
   assert.equal(liveRequests, 1);
-  assert.doesNotMatch(open.html(), /Queued work/);
-  assert.match(open.html(), /Completed work/);
+  assert.deepEqual(names(), ["Completed work"]);
   assert.match(await open.click("tab", "conversation"), /Original conversation remains/);
 });
 
@@ -723,7 +740,7 @@ for (const platform of ["desktop", "mobile"]) {
       return null;
     });
     function assertConflict(html) {
-      assert.match(html, /data-tier="1"[^>]*>[^]*?Merge conflicts<\/span>/);
+      assert.deepEqual(rankBadge(open.state, source(open.state)), {text: "Merge conflicts", tier: 1, neutral: false});
       if (platform === "desktop") {
         assert.match(html, /data-detail="mergeForm"[^>]*disabled/);
         assert.match(html, /class="merge-reason">Conflicts to resolve/);
@@ -734,7 +751,7 @@ for (const platform of ["desktop", "mobile"]) {
     finishLive(detail);
     assertConflict(await pending);
     const cleared = await open(ready.id, ready);
-    assert.match(cleared, /data-tier="0"[^>]*>[^]*?Ready to merge<\/span>/);
+    assert.deepEqual(rankBadge(open.state, source(open.state)), {text: "Ready to merge", tier: 0, neutral: false});
     assert.match(cleared, /data-detail="mergeForm"/);
     assert.doesNotMatch(cleared, /data-detail="mergeForm"[^>]*disabled|Conflicts to resolve/);
     assert.match(await open.click("mergeForm"), /data-write="merge"/);
@@ -780,13 +797,15 @@ test("a CI link by itself cannot offer a job rerun", async () => {
   } : null;
   const mac = detailScreen("desktop", "checks", false, engine);
   const failed = await mac("pr");
-  assert.ok(failed.includes(`href="${failure}"`));
+  assert.deepEqual(checkRows(mac).map(row => [row.item.id, row.runUrl]),
+    [["two", failure], ["three", "https://ci.example.test/runs/3"], ["one", fallback]]);
   assert.doesNotMatch(failed, /data-detail="rerunVerifiedJob"/);
 
   checks[0].url = failure;
   const phone = detailScreen("mobile", "conversation", false, engine);
   await phone("pr");
   assert.doesNotMatch(await phone.click("tab", "checks"), /Re-run|data-detail="rerun"/);
+  assert.equal(phone.state.diagnostics.size, 0, "a run link alone loads no diagnostics, so no re-run is offered");
 });
 
 for (const platform of ["desktop", "mobile"]) {
@@ -808,22 +827,20 @@ for (const platform of ["desktop", "mobile"]) {
     ];
     const open = detailScreen(platform, "conversation", false, async action => action === "detail" ? { pr, checks } : null);
     await open(pr.id);
-    const panel = await open.click("tab", "checks");
-    assert.deepEqual([...panel.matchAll(/data-check-started-at="(\d+)">([^<]*)</g)]
-      .map(match => match.slice(1)), [[String(started), "1m 1s elapsed"]]);
-    assert.match(panel, />42s<\/(?:span|small)>/);
-    assert.doesNotMatch(panel, />0s<\/(?:span|small)>/);
+    await open.click("tab", "checks");
+    const durations = () => checkRows(open).map(row => row.duration);
+    assert.deepEqual(durations().filter(duration => duration.started), [{started, text: "1m 1s elapsed"}]);
+    assert.equal(durations().find(duration => duration.text === "42s")?.started, undefined);
+    assert.ok(!durations().some(duration => duration.text === "0s"));
 
-    const duration = {dataset: {checkStartedAt: String(started)}, textContent: "1m 1s elapsed"};
-    open.queryAll(selector => selector === "[data-check-started-at]" ? [duration] : []);
+    // The Vue list re-reads the clock this tick sets.
     now += 2000;
     open.refreshCheckDurations();
-    assert.equal(duration.textContent, "1m 3s elapsed");
+    assert.deepEqual(durations().filter(duration => duration.started), [{started, text: "1m 3s elapsed"}]);
 
     open.applyChecks({ id: pr.id, revision: 1, headSha: "head", baseRef: "main", state: "open",
       rollup: "success", checks: [finished] });
-    assert.match(open.html(), />42s<\/(?:span|small)>/);
-    assert.doesNotMatch(open.html(), /data-check-started-at/);
+    assert.deepEqual(durations(), [{text: "42s"}]);
   });
 
   test(platform + " Checks warns when the provider has additional results", async () => {
@@ -834,13 +851,13 @@ for (const platform of ["desktop", "mobile"]) {
     };
     const open = detailScreen(platform, "conversation", false, async action => action === "detail" ? fixture : null);
     await open("pr");
-    const partial = await open.click("tab", "checks");
-    assert.match(partial, /Showing 1 of 4 checks/);
-    assert.match(partial, /Build/);
+    await open.click("tab", "checks");
+    assert.equal(checksView(open.state).truncated, "Showing 1 of 4 checks.");
+    assert.deepEqual(checkRows(open).map(row => row.item.name), ["Build"]);
     fixture.checkCount = 1;
-    const complete = await open.click("reload");
-    assert.doesNotMatch(complete, /Showing 1 of 4 checks/);
-    assert.match(complete, /Build/);
+    await open.click("reload");
+    assert.equal(checksView(open.state).truncated, "");
+    assert.deepEqual(checkRows(open).map(row => row.item.name), ["Build"]);
   });
 }
 
@@ -860,12 +877,16 @@ test("phone Checks groups provider rows and keeps failure excerpts on the pull r
   const open = detailScreen("mobile", "conversation", false, async action => action === "detail" ? detail : []);
   await open("pr");
   const view = await open.click("tab", "checks");
-  const list = view.slice(view.indexOf("data-check-panel"));
-  assert.deepEqual([...list.matchAll(/<h3>(.*?)<\/h3>/g)].map(match => match[1]), ["Failing", "Running", "Finished"]);
-  assert.ok(list.indexOf("Skipped") < list.indexOf("GitHub Actions"));
-  assert.match(list, /<span>security-scan<\/span>\s*<small><span>CI<\/span><span>1m<\/span><\/small>/);
-  assert.match(list, /href="https:\/\/ci\.example\.test\/project\/runs\/42" data-external aria-label="Open security-scan in browser"/);
-  assert.doesNotMatch(list, /javascript:|data-detail="toggleFailure"|data-detail="copyFailure"|1m 1s/);
+  assert.match(view, /data-check-panel/);
+  const { groups } = checksView(open.state);
+  assert.deepEqual(groups.map(([title]) => title), ["Failing", "Running", "Finished"]);
+  const finished = groups[2][1];
+  assert.deepEqual(finished.map(row => [row.item.name, row.workflow]), [["Skipped", ""], ["build", "GitHub Actions"]]);
+  const scan = groups[0][1][0];
+  assert.deepEqual([scan.item.name, scan.workflow, scan.duration.text], ["security-scan", "CI", "1m"]);
+  assert.equal(scan.runUrl, "https://ci.example.test/project/runs/42");
+  assert.equal(groups.flatMap(([, rows]) => rows).find(row => row.item.id === "skip").runUrl, undefined);
+  assert.ok(groups.flatMap(([, rows]) => rows).every(row => row.duration.text !== "1m 1s"));
 });
 
 test("a selected PR reloads when its head or base changes", async () => {
@@ -1051,7 +1072,8 @@ for (const platform of ["desktop", "mobile"]) {
     const update = {id:"pr", revision:1, headSha:"head", baseRef:"main", state:"open", rollup:"pending", checks};
     open.applyChecks(update, {...pr, mergeStatus:waiting});
     const pending = open.html();
-    assert.match(pending, platform === "mobile" ? /class="ui-icon merge-verdict-wait"/ : /class="merge-reason"><svg/);
+    if (platform === "mobile") assert.match(pending, /class="ui-icon merge-verdict-wait"/);
+    else assert.equal(tabEntries(open.state).find(tab => tab.id === "checks").checks, "running");
     assert.match(pending, /aria-label="More actions"[\s\S]*data-detail="mergeWithUnfinishedChecks"/);
     assert.doesNotMatch(pending, /Why it failed|See the failing build|merge-prominent|>Ready to merge</);
     if (platform === "mobile") assert.match(pending, /2 running, 4 passed/);
@@ -1084,7 +1106,7 @@ for (const platform of ["desktop", "mobile"]) {
 
     preview = clear;
     open.applyChecks({...update, revision:3, rollup:"success", checks:passed}, {...pr, mergeStatus:clear});
-    assert.match(open.html(), />Ready to merge</);
+    assert.equal(rankBadge(open.state, source(open.state))?.text, "Ready to merge");
     await open.click("mergeForm");
     assert.equal(writes.length, 2);
     assert.equal(writes[1].checksOverride, undefined);
@@ -1215,10 +1237,11 @@ test("reviewers show standing verdicts and the platform's request entry points",
   };
   const engine = async action => action === "detail" ? detail : null;
   const desktop = detailScreen("desktop", "conversation", false, engine);
-  const mac = await desktop("pr");
-  assert.match(mac, /aria-label="Add reviewer"[\s\S]*data-detail="openReviewerPicker"/);
-  assert.match(mac, /aria-label="Ask Ada again"/);
-  assert.match(mac, /title="Reviewers · Waiting on review"/);
+  await desktop("pr");
+  // The header's roster: Ada can be asked again, the pending team cannot.
+  const roster = reviewerRoster(source(desktop.state).author, desktop.state.data.reviewers, desktop.state.data.reviews);
+  assert.deepEqual(roster.map(person => [person.name, person.status, reviewerStatuses[person.status].ask]),
+    [["Ada", "approved", true], ["Reviewers", "pending", false]]);
   const phone = detailScreen("mobile", "conversation", false, engine);
   await phone("pr");
   const list = await phone.click("tab", "reviewers");
@@ -1759,25 +1782,34 @@ for (const [platform, index] of [["desktop", 0], ["mobile", 1]]) {
       return [{checkId: "run", checkName: name, headline, category, excerpt, stepName, logUrl: url}];
     });
     const waiting = await open("failure");
-    assert.match(waiting, /Reading logs/);
-    await new Promise(resolve => setImmediate(resolve));
     const phone = platform === "mobile";
+    if (phone) assert.match(waiting, /Reading logs/);
+    else assert.equal(checksView(open.state).groups[0][1][0].pending, true);
+    await new Promise(resolve => setImmediate(resolve));
     const seen = await open.click("tab", phone ? "conversation" : "checks");
-    assert.ok(seen.includes(headline));
-    assert.ok(seen.includes(`data-category="${category}"`));
-    assert.ok(seen.includes(`href="${url}" data-external>${phone ? "Open run" : "Open full log"}`));
+    if (phone) {
+      assert.ok(seen.includes(headline));
+      assert.ok(seen.includes(`data-category="${category}"`));
+      assert.ok(seen.includes(`href="${url}" data-external>Open run`));
+    } else {
+      const row = checkRows(open).find(item => item.item.id === "run");
+      assert.deepEqual([row.report.headline, row.report.category, row.logUrl, row.pending, row.shown],
+        [headline, category, url, false, true]);
+    }
     if (phone) {
       assert.ok(seen.indexOf("Why it failed") < seen.indexOf("Changes requested"));
       assert.match(seen, /All checks · 1 failing, 1 passed/);
       assert.doesNotMatch(seen, /<pre class="check-log">/);
     } else {
-      assert.ok(seen.includes("1 failing · 1 passing"));
-      assert.ok(seen.indexOf("<h3>CI</h3>") < seen.indexOf("<h3>Other</h3>"));
-      assert.match(seen, /<small class="check-step">bundle exec rspec<\/small>\s*<small class="check-duration">1m 0s<\/small>/);
-      assert.match(seen, /<pre class="check-log">/);
+      const view = checksView(open.state);
+      assert.equal(view.counts, "1 failing · 1 passing");
+      assert.deepEqual(view.groups.map(([title]) => title), ["CI", "Other"]);
+      const row = checkRows(open).find(item => item.item.id === "run");
+      assert.deepEqual([row.report.stepName, row.duration.text, row.excerpt], [stepName, "1m 0s", excerpt.join("\n")]);
     }
     const toggled = await open.click("toggleFailure", "run");
     assert.equal(toggled.includes('<pre class="check-log">'), phone);
+    if (!phone) assert.equal(checkRows(open).find(item => item.item.id === "run").shown, false);
     await open.click("copyFailure", "run");
     if (phone) assert.match(await open.click("tab", "checks"), /data-check-panel/);
     assert.deepEqual(calls, [
@@ -1800,14 +1832,11 @@ for (const platform of ["desktop", "mobile"]) {
     };
     const open = detailScreen(platform, "conversation", false, async (action, {id}) =>
       action === "detail" ? {pr:{id, title:"Fixture"}, ranked} : null);
-    const html = await open("example");
-    const disclosure = html.match(/<details class="rank-info">[\s\S]+?<\/details>/)?.[0];
-    assert.ok(disclosure);
-    assert.match(disclosure, /aria-label="Why is this ranked here\?"/);
-    assert.match(disclosure, /<strong>Why this rank<\/strong>/);
-    const contents = [...disclosure.matchAll(/<li>(.+?)<\/li>/g)].map(([, line]) => line);
-    assert.deepEqual(contents, ranked.rankExplanation.map(line => line.replace("<urgent>", "&lt;urgent&gt;")));
-    assert.doesNotMatch(disclosure, /Short inbox reason/);
+    await open("example");
+    // The header's disclosure (a Vue section) lists these lines; Vue escapes the "<urgent>" label itself.
+    assert.deepEqual(rankLines(source(open.state)), ranked.rankExplanation);
+    assert.deepEqual(rankLines({reason: "Short inbox reason"}), ["Short inbox reason"]);
+    assert.deepEqual(rankLines({}), []);
   });
 }
 
@@ -1901,7 +1930,8 @@ test("the Mac tab row, Linear included when a ticket is likely, shows before the
   open("pending", { title: "APP-8 fix", ticketExpected: true, changedFiles: 2, viewerDidAuthor: false });
   await new Promise(resolve => setImmediate(resolve));
   const html = open.html();
-  assert.match(html, /role="tablist"[\s\S]*Linear[\s\S]*Conversation[\s\S]*Files \(2\)[\s\S]*Checks/);
+  assert.deepEqual(tabEntries(open.state).map(tab => tab.title), ["Linear", "Conversation", "Files (2)", "Checks"]);
+  assert.match(html, /data-island="tabs"/);
   assert.match(html, /data-ticket-view/);
   assert.match(html, /data-detail="approve"[\s\S]*Submit review[\s\S]*Merge/);
 });
