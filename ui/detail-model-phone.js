@@ -17,7 +17,8 @@ export function currentRoster(state) {
 
 // The phone navigation bar: back button, title and the controls for the page.
 export function navigationView(state, pr) {
-  const { onDetail, path, files, bookmarked, canJump, menu } = state.phone;
+  const { onDetail, files, canJump, menu } = state.phone;
+  const { path, bookmarkFilter: bookmarked } = state;
   const diff = Boolean(path) && state.tab === "files";
   const name = state.tab === "files" ? path ? path.split("/").at(-1) : `${files} ${bookmarked ? "bookmarked" : files === 1 ? "file" : "files"}`
     : state.tab === "reviewers" ? "Reviewers" : state.tab === "checks" ? "Checks" : pr.title || "Pull request";

@@ -1019,7 +1019,7 @@ button.reviewer-chip:hover { color: var(--accent); }
 .detail .files-layout { align-items: stretch; gap: 0; }
 .detail .review-content:has(.continuous-files) { display: flex; flex-direction: column; overflow: hidden; }
 .detail .continuous-files { flex: 1; min-height: 0; height: 100%; grid-template-rows: minmax(0, 1fr); }
-.detail .continuous-files > .file-list { min-height: 0; overflow: auto; }
+.detail .continuous-files > .file-list, .detail .continuous-files > [data-island] > .file-list { min-height: 0; overflow: auto; }
 /* Sibling bars (commit picker, notices) share the column; 100% would push the list bottom out of view. */
 body:not(.mobile) .detail .files-layout.file-selected.continuous-files { min-height: 0; }
 .diff-stream { display: flex; flex-direction: column; position: relative; min-width: 0; min-height: 0; height: 100%; }
@@ -1088,7 +1088,7 @@ body:not(.mobile) .detail .file-list { border-inline-end: 1px solid var(--review
 .detail .file-tools:empty { display: none; }
 .detail .file-filter { display: flex; align-items: center; gap: 4px; min-height: 22px; margin-bottom: 7px; padding: 0 5px; border: 1px solid var(--review-rule); border-radius: 6px; background: var(--review-panel); color: var(--muted); }
 .detail .file-filter input { flex: 1; width: 0; min-width: 0; border: 0; background: transparent; font-size: 12px; }
-.detail .continuous-files > .mac-file-list { display: flex; flex-direction: column; overflow: visible; }
+.detail .continuous-files > .mac-file-list, .detail .continuous-files > [data-island] > .mac-file-list { display: flex; flex-direction: column; overflow: visible; }
 .mac-file-rows { min-height: 0; overflow: auto; }
 .file-scope { z-index: 6; }
 .file-scope summary.active { color: var(--accent); background: var(--accent-fill); }
