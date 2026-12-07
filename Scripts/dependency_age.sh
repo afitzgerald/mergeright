@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
 # Refuses any dependency published less than MIN_AGE_HOURS ago: every crate that Cargo.lock
-# adds or changes against BASE_REF, and every `uses:` in the workflows. A compromised release
+# and every npm package that package-lock.json adds or changes against BASE_REF, and every
+# `uses:` in the workflows. `.npmrc`'s min-release-age makes npm itself hold back new
+# releases when resolving; this check catches a lock written without it. A compromised release
 # is usually caught and yanked within a day or two. Waiting that out costs nothing for a
 # dependency you chose to bump anyway.
 #
@@ -23,9 +25,10 @@ cd "$(dirname "$0")/.."
 MIN_AGE_HOURS=${MIN_AGE_HOURS:-72}
 BASE_REF=${BASE_REF:-origin/main}
 LOCK=src-tauri/Cargo.lock
+NPM_LOCK=web/package-lock.json
 # Your own repositories are exempt: the wait guards against someone else's release being
 # compromised, and a release you cut yourself is often the reason for the bump.
-OWN_OWNERS=${OWN_OWNERS:-}
+OWN_OWNERS=${OWN_OWNERS:-afitzgerald}
 failed=0
 
 fail() { echo "::error::$*"; failed=1; }
@@ -67,6 +70,50 @@ while read -r name version; do
         echo "ok  $LOCK: $name $version (${age}h)"
     fi
     sleep 1
+done <<<"$changed"
+
+# npm: "name version resolved" for every package in a package-lock.json on stdin.
+npm_packages() {
+    jq -r '.packages | to_entries[] | select(.key != "" and .value.version)
+        | "\(.key | sub("^.*node_modules/"; "")) \(.value.version) \(.value.resolved // "")"'
+}
+
+npm_age_hours() {
+    local name=$1 version=$2 created
+    created=$(curl -fsS -A "mergeright-dependency-age" "https://registry.npmjs.org/${name/\//%2f}" \
+        | jq -r --arg v "$version" '.time[$v]')
+    jq -n --arg t "$created" '(now - ($t | sub("\\.[0-9]+"; "") | fromdateiso8601)) / 3600 | floor'
+}
+
+if git rev-parse --verify -q "$BASE_REF" >/dev/null; then
+    changed=$(comm -13 \
+        <(git show "$BASE_REF:$NPM_LOCK" 2>/dev/null | npm_packages | sort -u) \
+        <(npm_packages < "$NPM_LOCK" | sort -u))
+else
+    changed=$(npm_packages < "$NPM_LOCK" | sort -u)
+fi
+
+while read -r name version resolved; do
+    [ -n "${name:-}" ] || continue
+    case $resolved in
+        https://registry.npmjs.org/*) ;;
+        *github.com[:/]*)
+            owner=${resolved#*github.com[:/]} owner=${owner%%/*}
+            if [[ " $OWN_OWNERS " == *" $owner "* ]]; then
+                echo "own $NPM_LOCK: $name $version (exempt)"
+            else
+                fail "$NPM_LOCK: $name $version comes from $owner on GitHub, not the npm registry; it cannot be dated"
+            fi
+            continue ;;
+        *) fail "$NPM_LOCK: $name $version has no registry source ($resolved)"; continue ;;
+    esac
+    if ! age=$(npm_age_hours "$name" "$version" 2>/dev/null); then
+        fail "$NPM_LOCK: could not date $name $version"
+    elif [ "$age" -lt "$MIN_AGE_HOURS" ]; then
+        fail "$NPM_LOCK: $name $version was published ${age}h ago; wait until it is ${MIN_AGE_HOURS}h old"
+    else
+        echo "ok  $NPM_LOCK: $name $version (${age}h)"
+    fi
 done <<<"$changed"
 
 # Prints the hours since <owner/repo>@<sha> was published, checking <tag> points at it.
