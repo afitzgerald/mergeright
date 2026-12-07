@@ -10,8 +10,7 @@ test("device authorization waits before polling GitHub.com and honors slow down"
   t.mock.method(globalThis, "setTimeout", (poll, delay) => scheduled.push({ poll, delay }));
   t.mock.method(globalThis, "clearTimeout", () => {});
   const article = { querySelector: () => null };
-  const message = {};
-  const elements = new Map([[".settings-body", article], [".settings-header", {}], [".settings-message", message]]);
+  const elements = new Map([[".settings-body", article], [".settings-header", {}], [".settings-message", {}]]);
   const handlers = new Map();
   const dialog = {
     open: false,
@@ -51,7 +50,7 @@ test("device authorization waits before polling GitHub.com and honors slow down"
   await scheduled[1].poll();
   assert.equal(scheduled[2].delay, 7_000);
   await scheduled[2].poll();
-  assert.equal(message.textContent, "Sign-in was denied on the authorization page.");
+  assert.equal(view.ctx.notice, "Sign-in was denied on the authorization page.");
   assert.deepEqual(calls, [
     ["deviceCode", { host: "https://github.com" }],
     ...Array.from({ length: 3 }, () => ["devicePoll", { host: "https://github.com", deviceCode: "fixture-device" }]),
@@ -145,11 +144,10 @@ for (const [formKind, actionName] of [["account", "addAccount"], ["linear", "con
       constructor(form) { return [["token", form.elements.token.value]]; }
     };
 
-    const message = {};
     const elements = new Map([
       [".settings-body", { querySelector: () => null }],
       [".settings-header", {}],
-      [".settings-message", message],
+      [".settings-message", {}],
     ]);
     const handlers = new Map();
     const dialog = {
@@ -168,7 +166,8 @@ for (const [formKind, actionName] of [["account", "addAccount"], ["linear", "con
       attempts.push(payload.token);
       return pending.promise;
     };
-    await createSettings({ dialog, engine, desktop: false, onUpdate: async () => {}, mountView: stubView().mount }).open(formKind === "account");
+    const view = stubView();
+    await createSettings({ dialog, engine, desktop: false, onUpdate: async () => {}, mountView: view.mount }).open(formKind === "account");
     const submit = { disabled: true };
     const attributes = new Set();
     const token = { name: "token", value: "", dataset: {} };
@@ -195,7 +194,7 @@ for (const [formKind, actionName] of [["account", "addAccount"], ["linear", "con
     fill("");
     pending.reject("Token refused");
     await new Promise(resolve => setImmediate(resolve));
-    assert.equal(message.textContent, "Token refused");
+    assert.equal(view.ctx.notice, "Token refused");
     assert.equal(submit.disabled, true);
     fill("fixture-replacement");
     assert.equal(submit.disabled, false);

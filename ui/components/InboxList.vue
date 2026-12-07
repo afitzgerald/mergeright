@@ -5,7 +5,7 @@ import { Raw } from "./Raw.js";
 import { store } from "../store.js";
 import { desktop } from "../platform.js";
 import { icon, tierIcon } from "../icons.js";
-import { tierTone } from "../inbox-format.js";
+import { inboxNotices, tierTone } from "../inbox-format.js";
 
 const bucketIcons = { needsMyReview: "eye", mine: "person", watching: "binoculars", following: "buildings", drafts: "pencil" };
 const tierIcons = ["merge", "warning", "cross", "refresh", "bubble", "personPlus", "overdue", "clock", "eye", "more"];
@@ -27,25 +27,8 @@ const total = computed(() => {
 });
 const visibleCount = computed(() => sections.value.reduce((sum, section) => sum + section.rows.length, 0));
 
-const limitNotice = computed(() => {
-  const s = snapshot.value;
-  if (!s) return "";
-  const review = store.bucket === "needsMyReview";
-  const omitted = review ? s.reviewOmitted : store.bucket === "mine" ? s.authoredOmitted : 0;
-  const count = omitted ? `About ${omitted} more search result${omitted === 1 ? "" : "s"} on GitHub.` : "";
-  const team = review && s.teamSearchLimited ? "Some team review requests may be missing." : "";
-  return count || team ? ["Inbox results limited.", count, team].filter(Boolean).join(" ") : "";
-});
-// Desktop shows these in the banners strip; the phone shows them at the top of the list.
-const offlineNotice = computed(() => {
-  const s = snapshot.value;
-  if (!s?.offline) return "";
-  const time = Number.isFinite(s.syncedAt)
-    ? new Date(s.syncedAt * 1000).toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" }) : "";
-  return time ? `Offline — showing data from ${time}. Sync is paused.` : "Offline — sync is paused and no data has been fetched yet.";
-});
-const pendingNotices = computed(() => [...new Set(snapshot.value?.banner)]);
-const hasNotices = computed(() => !desktop && Boolean(offlineNotice.value || limitNotice.value || pendingNotices.value.length));
+const notices = computed(() => inboxNotices(snapshot.value, store.bucket));
+const hasNotices = computed(() => !desktop && Boolean(notices.value.offline || notices.value.limit || notices.value.pending.length));
 
 const emptyKind = computed(() => {
   const s = snapshot.value;
@@ -58,7 +41,7 @@ const emptyKind = computed(() => {
   if (store.query || store.ownerScope !== "all") return "filtered";
   return "bucket";
 });
-const emptyText = computed(() => limitNotice.value ? ["No results loaded.", ""] : emptyTitles[store.bucket] ?? emptyTitles.needsMyReview);
+const emptyText = computed(() => notices.value.limit ? ["No results loaded.", ""] : emptyTitles[store.bucket] ?? emptyTitles.needsMyReview);
 const emptyReason = computed(() => store.query.trim() ? `No pull request in this bucket matches “${store.query}”.`
   : "Nothing here in the selected organization scope.");
 
@@ -122,9 +105,9 @@ onUpdated(() => {
     </div>
     <template v-else>
       <div v-if="hasNotices" class="inbox-notices" aria-live="polite">
-        <p v-if="offlineNotice" class="banner"><Raw :html="icon('warning')" /> <span>{{ offlineNotice }}</span></p>
-        <p v-if="limitNotice" class="banner banner-info"><Raw :html="icon('scope')" /> {{ limitNotice }}</p>
-        <p v-for="notice in pendingNotices" :key="notice" class="banner"><Raw :html="icon('warning')" /> {{ notice }}</p>
+        <p v-if="notices.offline" class="banner"><Raw :html="icon('warning')" /> <span>{{ notices.offline }}</span></p>
+        <p v-if="notices.limit" class="banner banner-info"><Raw :html="icon('scope')" /> {{ notices.limit }}</p>
+        <p v-for="notice in notices.pending" :key="notice" class="banner"><Raw :html="icon('warning')" /> {{ notice }}</p>
       </div>
       <template v-if="sections.length">
         <section v-for="section in sections" :key="section.id" class="inbox-group" :aria-label="section.title">

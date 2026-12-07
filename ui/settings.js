@@ -1,34 +1,25 @@
 import { confirmWithControls, loadControls } from "./controls.js";
 import { setSolidChrome, solidChrome } from "./chrome-pref.js";
-import { android, cleanEntry, codeSizeProgress, desktopPanes, hostname } from "./settings-model.js";
+import { android, cleanEntry, desktopPanes, hostname } from "./settings-model.js";
 
-// The Settings screens are Vue components (components/Settings.vue). Node tests cannot load
-// .vue files, so the view loads on demand and tests pass their own `mountView`.
+// The Settings screens are Vue components (components/Settings.vue) that render from the `ctx`
+// object createSettings owns. Node tests cannot load .vue files or resolve "vue", so the view
+// loads on demand and tests pass their own `mountView`; the app passes Vue's `reactive`, and
+// `ctx` stays a plain object in the tests.
 const loadView = (parts) => import("./settings-view.js").then(({ mountSettings }) => mountSettings(parts));
 
-export function createSettings({ dialog, engine, desktop, mac = desktop, onUpdate, onTabVisibilityChange, standalone = false, loadPilot = loadControls, mountView = loadView }) {
+export function createSettings({ dialog, engine, desktop, mac = desktop, onUpdate, onTabVisibilityChange, standalone = false, loadPilot = loadControls, mountView = loadView, reactive = (value) => value }) {
   const panes = mac ? desktopPanes : desktopPanes.filter(([id]) => id !== "notifications");
   const credentialStore = mac ? "Keychain" : android ? "app's private storage" : "system credential store";
-  let state;
   let generation = 0;
   let permissionRead = 0;
   let firstSyncReady = false;
   let onboardingConsent = false;
   let requestingOnboardingConsent = false;
   let foreground = 0;
-  let view = "main";
-  let pane = "general";
-  let list;
   let timer;
-  let device;
   let deviceGeneration = 0;
-  let usingToken = false;
-  let docs;
-  let notice = "";
-  let replaceLinear = false;
-  let flow = "welcome";
   const signInHost = "https://github.com";
-  let justSignedIn = "";
   let pending = Promise.resolve();
   let gesture;
   let returnScroll = 0;
@@ -36,18 +27,15 @@ export function createSettings({ dialog, engine, desktop, mac = desktop, onUpdat
   const article = dialog.querySelector(".settings-body");
   const header = dialog.querySelector(".settings-header");
   const message = dialog.querySelector(".settings-message");
+  // The Settings state. This function mutates it and the components render from it, so a
+  // change patches the DOM in place and keeps focus, scroll and typed text where they were.
+  const ctx = reactive({
+    state: undefined, loading: true, view: "main", pane: "general", flow: "welcome", list: undefined, docs: undefined,
+    device: undefined, usingToken: false, replaceLinear: false, justSignedIn: "", notice: "", solidChrome: false,
+    desktop, mac, standalone, credentialStore, panes, onSheetCancel,
+  });
   let ui;
-  const viewReady = Promise.resolve(mountView({ header, article })).then(mounted => { ui = mounted; });
-
-  // What the components draw: a snapshot of the state above. The state is copied so that
-  // an in-place patch sees a changed value even when a field was edited on the original.
-  function context(extra) {
-    return {
-      state: state && { ...state }, view, pane, flow, list, docs, desktop, mac, standalone, replaceLinear, device, usingToken,
-      justSignedIn, credentialStore, panes, solidChrome: solidChrome(), onSheetCancel,
-      ...extra,
-    };
-  }
+  const viewReady = Promise.resolve(mountView({ header, article, message, ctx })).then(mounted => { ui = mounted; });
 
   function onSheetCancel() {
     cancelDevice();
@@ -55,7 +43,7 @@ export function createSettings({ dialog, engine, desktop, mac = desktop, onUpdat
   }
 
   function tabIsVisible() {
-    return !desktop && dialog.open && !dialog.hidden && view !== "onboarding";
+    return !desktop && dialog.open && !dialog.hidden && ctx.view !== "onboarding";
   }
 
   async function presentLaunchNotes(show) {
@@ -79,19 +67,19 @@ export function createSettings({ dialog, engine, desktop, mac = desktop, onUpdat
         if (!onboarding) {
           article.scrollTop = tabScroll;
           onTabVisibilityChange?.();
-          await load(true);
+          await load();
           return;
         }
       }
-      if (!desktop && onboarding && view !== "onboarding") {
-        flow = "signIn";
+      if (!desktop && onboarding && ctx.view !== "onboarding") {
+        ctx.flow = "signIn";
         route("onboarding");
         if (!dialog.matches(":modal")) {
           dialog.removeAttribute("open");
           dialog.showModal();
         }
         onTabVisibilityChange?.();
-      } else if (!desktop && view === "list") {
+      } else if (!desktop && ctx.view === "list") {
         route("main");
       }
       return;
@@ -100,16 +88,16 @@ export function createSettings({ dialog, engine, desktop, mac = desktop, onUpdat
       const active = generation;
       const releases = await engine("whatsNew");
       if (!releases.length || dialog.open || generation !== active) return;
-      docs = releases;
+      ctx.docs = releases;
     }
-    view = onboarding ? "onboarding" : section ?? "main";
-    if (!desktop && state) state.notificationStatus = undefined;
-    flow = desktop ? "welcome" : "signIn";
+    ctx.view = onboarding ? "onboarding" : section ?? "main";
+    if (!desktop && ctx.state) ctx.state.notificationStatus = undefined;
+    ctx.flow = desktop ? "welcome" : "signIn";
     setViewClass();
-    if (!desktop && view === "main") dialog.show();
+    if (!desktop && ctx.view === "main") dialog.show();
     else dialog.showModal();
     onTabVisibilityChange?.();
-    ui.render(context({ loading: true }));
+    ctx.loading = true;
     showMessage("");
     await load();
     if (section === "acknowledgements") await loadDocument("acknowledgements");
@@ -117,32 +105,29 @@ export function createSettings({ dialog, engine, desktop, mac = desktop, onUpdat
 
   function setViewClass() {
     dialog.className = [
-      desktop ? "settings-mac" : "settings-ios", `settings-${view}`,
-      desktop && view === "addAccount" ? "settings-main" : "",
+      desktop ? "settings-mac" : "settings-ios", `settings-${ctx.view}`,
+      desktop && ctx.view === "addAccount" ? "settings-main" : "",
       standalone ? "settings-standalone" : "",
     ].join(" ");
   }
 
-  async function load(preserveListEntry = false) {
+  async function load() {
     const requested = ++generation;
     const values = await engine("settings");
     if (dialog.open && requested === generation) {
-      state = { ...values, notificationStatus: state?.notificationStatus };
-      render(preserveListEntry);
+      ctx.state = { ...values, notificationStatus: ctx.state?.notificationStatus };
+      ctx.solidChrome = solidChrome();
+      ctx.loading = false;
+      void ui.flush().then(updateTitlePosition);
       refreshPermission(requested);
     }
   }
 
   async function refreshPermission(requested = generation) {
-    if ((desktop && !mac) || !dialog.open || dialog.hidden || !state || view !== "main") return;
+    if ((desktop && !mac) || !dialog.open || dialog.hidden || !ctx.state || ctx.view !== "main") return;
     const read = ++permissionRead;
     const status = await engine("notificationStatus").catch(() => undefined);
-    if (status && dialog.open && requested === generation && read === permissionRead && status !== state.notificationStatus) {
-      state.notificationStatus = status;
-      if (view !== "main") return;
-      if (desktop && pane === "notifications") render();
-      if (!desktop) ui.render(context(), false);
-    }
+    if (status && dialog.open && requested === generation && read === permissionRead) ctx.state.notificationStatus = status;
   }
 
   function close() {
@@ -168,22 +153,17 @@ export function createSettings({ dialog, engine, desktop, mac = desktop, onUpdat
   }
 
   function observeAccounts(count, syncedAt, accounts = []) {
-    if (!desktop && state) {
-      let changed = false;
-      for (const account of state.accounts) {
+    if (!desktop && ctx.state) {
+      for (const account of ctx.state.accounts) {
         const current = accounts.find(item => item.id === account.id);
-        if (!current || current.avatarUrl === account.avatarUrl) continue;
-        account.avatarUrl = current.avatarUrl;
-        changed = true;
+        if (current && current.avatarUrl !== account.avatarUrl) account.avatarUrl = current.avatarUrl;
       }
-      // Patch in place: a remount would drop a swiped row and unsent entries.
-      if (changed && ui && view === "main") ui.render(context(), false);
     }
     const ready = Boolean(count && syncedAt);
     const firstSuccessfulSync = ready && !firstSyncReady;
     firstSyncReady = ready;
     if (!count) onboardingConsent = false;
-    if (!desktop && count && dialog.open && view === "onboarding" && flow === "signIn") {
+    if (!desktop && count && dialog.open && ctx.view === "onboarding" && ctx.flow === "signIn") {
       // The account can appear while the sign-in request is still awaiting its first sync.
       advanceFromGitHub();
     }
@@ -191,61 +171,22 @@ export function createSettings({ dialog, engine, desktop, mac = desktop, onUpdat
   }
 
   function showMessage(text) {
-    notice = String(text);
-    const sheetMessage = article.querySelector(".settings-account-sheet-message");
-    const target = sheetMessage ?? message;
-    target.textContent = notice;
-    target.hidden = !notice;
-    if (sheetMessage) message.hidden = true;
+    ctx.notice = String(text);
   }
 
   function updateTitlePosition() {
-    if (!desktop) dialog.toggleAttribute?.("data-settings-scrolled", view === "main" && article.scrollTop >= 64);
+    if (!desktop) dialog.toggleAttribute?.("data-settings-scrolled", ctx.view === "main" && article.scrollTop >= 64);
   }
 
-  function render(preserveListEntry = false) {
-    if (!state) return;
-    setViewClass();
-    const oldTop = article.querySelector(".settings-content")?.scrollTop ?? article.scrollTop;
-    const active = document.activeElement;
-    const activeKey = active?.dataset.preference || active?.dataset.value;
-    const entry = view === "list" && preserveListEntry ? article.querySelector('input[name="entry"]')?.value : "";
-    ui.render(context());
-    if (entry) {
-      const field = article.querySelector('input[name="entry"]');
-      field.value = entry;
-      field.dispatchEvent(new Event("input", { bubbles: true }));
-    }
-    if (desktop && ["acknowledgements", "whatsNew"].includes(view)) {
-      header.querySelector('[data-settings="close"]')?.focus({ preventScroll: true });
-    }
-    const scroll = article.querySelector(".settings-content") ?? article;
-    scroll.scrollTop = oldTop;
-    updateTitlePosition();
-    if (activeKey && !document.contains(active)) {
-      const selector = active.matches("[data-preference]") ? "preference" : "value";
-      article.querySelector(`[data-${selector}="${CSS.escape(activeKey)}"]`)?.focus({ preventScroll: true });
-    }
-    if (view === "onboarding" && flow === "linear") {
-      const target = desktop ? article.querySelector('[name="token"]') : dialog.querySelector("#settings-title");
-      if (target && !desktop) target.tabIndex = -1;
-      target?.focus({ preventScroll: true });
-    } else if (desktop && view === "onboarding" && flow !== "signIn") {
-      article.querySelector(".settings-form-footer .settings-primary")?.focus({ preventScroll: true });
-    }
-    showMessage(notice);
-  }
-
-  function route(next) {
-    if (view === "main") returnScroll = article.scrollTop;
-    view = next;
+  async function route(next) {
+    if (ctx.view === "main") returnScroll = article.scrollTop;
+    ctx.view = next;
     article.scrollTop = 0;
     showMessage("");
-    render();
-    if (next === "main") {
-      article.scrollTop = returnScroll;
-      updateTitlePosition();
-    }
+    setViewClass();
+    await ui.flush();
+    if (next === "main") article.scrollTop = returnScroll;
+    updateTitlePosition();
   }
 
   async function save(key, value) {
@@ -254,17 +195,16 @@ export function createSettings({ dialog, engine, desktop, mac = desktop, onUpdat
       // An edit to the saved value (a list entry, a stepper) starts from the engine's copy:
       // the main window may have muted or watched something since this window loaded.
       const previous = typeof value === "function"
-        ? (await engine("settings"))?.preferences?.[key] ?? state.preferences[key]
-        : state.preferences[key];
+        ? (await engine("settings"))?.preferences?.[key] ?? ctx.state.preferences[key]
+        : ctx.state.preferences[key];
       const next = typeof value === "function" ? value(previous) : value;
       if (next === previous) return;
       const updated = await engine("saveSettings", { preferences: { [key]: next } });
       if (dialog.open && generation === active) {
-        state = { ...updated, notificationStatus: state.notificationStatus };
+        ctx.state = { ...updated, notificationStatus: ctx.state.notificationStatus };
         if (key === "launchAtLogin") showMessage("");
-        render();
       } else {
-        state.preferences = updated.preferences;
+        ctx.state.preferences = updated.preferences;
       }
       await onUpdate();
     });
@@ -308,12 +248,12 @@ export function createSettings({ dialog, engine, desktop, mac = desktop, onUpdat
   function cancelDevice() {
     clearTimeout(timer);
     deviceGeneration++;
-    device = undefined;
-    usingToken = false;
+    ctx.device = undefined;
+    ctx.usingToken = false;
   }
 
   function ownsSignIn(session) {
-    return dialog.open && view === session.view && generation === session.generation
+    return dialog.open && ctx.view === session.view && generation === session.generation
       && session.methodGeneration === deviceGeneration;
   }
 
@@ -330,20 +270,14 @@ export function createSettings({ dialog, engine, desktop, mac = desktop, onUpdat
   }
 
   function finishLinearStep() {
-    if (desktop) {
-      flow = "done";
-      render();
-    } else finishOnboarding();
+    if (desktop) ctx.flow = "done";
+    else finishOnboarding();
   }
 
   function advanceFromGitHub() {
     cancelDevice();
-    if (state?.linearConfigured) {
-      finishLinearStep();
-    } else {
-      flow = "linear";
-      render();
-    }
+    if (ctx.state?.linearConfigured) finishLinearStep();
+    else ctx.flow = "linear";
   }
 
   async function signedIn(account, session) {
@@ -353,15 +287,15 @@ export function createSettings({ dialog, engine, desktop, mac = desktop, onUpdat
     }
     await onUpdate();
     if (ownsSignIn(session)) {
-      if (!desktop && view === "onboarding") {
-        if (flow === "signIn") advanceFromGitHub();
+      if (!desktop && ctx.view === "onboarding") {
+        if (ctx.flow === "signIn") advanceFromGitHub();
       } else {
         const loading = load();
         session.generation = generation;
         await loading;
         if (ownsSignIn(session)) {
-          if (view === "onboarding") {
-            justSignedIn = account?.login || state.accounts.at(-1)?.login || "";
+          if (ctx.view === "onboarding") {
+            ctx.justSignedIn = account?.login || ctx.state.accounts.at(-1)?.login || "";
             advanceFromGitHub();
           } else route("main");
         }
@@ -371,9 +305,9 @@ export function createSettings({ dialog, engine, desktop, mac = desktop, onUpdat
   }
 
   async function requestCode() {
-    if (!state.oauthAvailable) return;
+    if (!ctx.state.oauthAvailable) return;
     cancelDevice();
-    const session = { view, generation, methodGeneration: deviceGeneration };
+    const session = { view: ctx.view, generation, methodGeneration: deviceGeneration };
     const host = signInHost;
     let started;
     try {
@@ -382,7 +316,7 @@ export function createSettings({ dialog, engine, desktop, mac = desktop, onUpdat
       if (ownsSignIn(session)) throw error;
       return;
     }
-    if (!ownsSignIn(session) || !["onboarding", "addAccount"].includes(view)) return;
+    if (!ownsSignIn(session) || !["onboarding", "addAccount"].includes(ctx.view)) return;
     const { interval } = started;
     const lifetime = started.expiresIn ?? started.expires_in;
     const attempt = {
@@ -392,14 +326,15 @@ export function createSettings({ dialog, engine, desktop, mac = desktop, onUpdat
       interval: Number.isInteger(interval) ? Math.max(1, interval) : 5,
       expires: Date.now() + (Number.isInteger(lifetime) ? lifetime : 900) * 1000,
     };
-    device = attempt;
-    render();
+    ctx.device = attempt;
+    // Cancelling or restarting the sign-in bumps deviceGeneration and ends this attempt.
+    const mine = deviceGeneration;
     const poll = async () => {
-      if (attempt !== device || !dialog.open) return;
+      if (mine !== deviceGeneration || !dialog.open) return;
       try {
         if (Date.now() >= attempt.expires) throw new Error("The device code expired. Request a new code.");
         const result = await engine("devicePoll", { host, deviceCode: attempt.deviceCode });
-        if (attempt !== device) return;
+        if (mine !== deviceGeneration) return;
         const status = result.status ?? result.error;
         if (result.authorized) {
           await signedIn(undefined, session);
@@ -415,9 +350,8 @@ export function createSettings({ dialog, engine, desktop, mac = desktop, onUpdat
         }
         timer = setTimeout(poll, attempt.interval * 1000);
       } catch (error) {
-        if (attempt !== device || !ownsSignIn(session)) return;
+        if (mine !== deviceGeneration || !ownsSignIn(session)) return;
         cancelDevice();
-        render();
         showMessage(error instanceof Error ? error.message : error);
       }
     };
@@ -428,56 +362,60 @@ export function createSettings({ dialog, engine, desktop, mac = desktop, onUpdat
     if (command === "whatsNew") {
       const active = generation;
       const releases = await engine(command);
-      if (dialog.open && generation === active && view === "main" && releases.length) {
-        docs = releases;
+      if (dialog.open && generation === active && ctx.view === "main" && releases.length) {
+        ctx.docs = releases;
         route(command);
       }
       return;
     }
     const active = generation;
-    docs = undefined;
+    ctx.docs = undefined;
     route(command);
     const bundle = await engine(command);
-    if (!dialog.open || view !== command || generation !== active) return;
-    docs = typeof bundle === "string" ? bundle : [bundle.license, bundle.notices].filter(Boolean).join("\n\n");
-    render();
+    if (!dialog.open || ctx.view !== command || generation !== active) return;
+    ctx.docs = typeof bundle === "string" ? bundle : [bundle.license, bundle.notices].filter(Boolean).join("\n\n");
   }
 
   dialog.addEventListener("close", () => {
     generation++;
     dialog.hidden = false;
     cancelDevice();
-    view = "main";
-    replaceLinear = false;
-    docs = undefined;
-    pane = "general";
-    ui?.clear();
+    ctx.view = "main";
+    ctx.replaceLinear = false;
+    ctx.docs = undefined;
+    ctx.pane = "general";
+    ctx.loading = true;
     onTabVisibilityChange?.();
   });
 
   dialog.addEventListener("cancel", (event) => {
-    if (view === "onboarding" && (!desktop || article.querySelector('form[data-settings-form="linear"][aria-busy]'))) {
+    if (ctx.view === "onboarding" && (!desktop || article.querySelector('form[data-settings-form="linear"][aria-busy]'))) {
       event.preventDefault();
       return;
     }
-    if (desktop && ["acknowledgements", "whatsNew"].includes(view)) return;
-    if (["list", "addAccount", "acknowledgements", "whatsNew"].includes(view)) {
+    if (desktop && ["acknowledgements", "whatsNew"].includes(ctx.view)) return;
+    if (["list", "addAccount", "acknowledgements", "whatsNew"].includes(ctx.view)) {
       event.preventDefault();
       cancelDevice();
       route("main");
     }
   });
 
-  dialog.addEventListener("keydown", (event) => {
+  function selectPane(id) {
+    ctx.pane = id;
+    const content = article.querySelector(".settings-content");
+    if (content) content.scrollTop = 0;
+  }
+
+  dialog.addEventListener("keydown", async (event) => {
     const selected = event.target.closest('.settings-sidebar button[data-settings="pane"]');
     if (!selected || !["ArrowUp", "ArrowDown"].includes(event.key)) return;
     event.preventDefault();
     const current = panes.findIndex(([id]) => id === selected.dataset.value);
     const target = Math.max(0, Math.min(panes.length - 1, current + (event.key === "ArrowDown" ? 1 : -1)));
     if (target !== current) {
-      pane = panes[target][0];
-      article.querySelector(".settings-content").scrollTop = 0;
-      render();
+      selectPane(panes[target][0]);
+      await ui.flush();
       article.querySelector('[aria-current="page"]')?.focus();
     }
   });
@@ -487,11 +425,18 @@ export function createSettings({ dialog, engine, desktop, mac = desktop, onUpdat
     const key = input.dataset.preference;
     if (input.dataset.chromeSolid !== undefined) {
       setSolidChrome(input.checked);
+      ctx.solidChrome = input.checked;
     } else if (key) {
-      const original = state.preferences[key];
+      const original = ctx.state.preferences[key];
       const value = typeof original === "boolean" ? input.type === "checkbox" ? input.checked : input.value === "true" :
         typeof original === "number" ? Number(input.value) : input.value;
-      save(key, value);
+      // Vue patches a control only when its saved value changes, so a refused save would leave
+      // the control showing the value the user picked.
+      save(key, value).then(() => {
+        if (ctx.state.preferences[key] === value) return;
+        if (input.type === "checkbox") input.checked = Boolean(ctx.state.preferences[key]);
+        else input.value = String(ctx.state.preferences[key]);
+      });
     } else if (input.dataset.account !== undefined) {
       run(input, async () => {
         try { await update("toggleAccount", { id: input.dataset.account, enabled: input.checked }); }
@@ -503,12 +448,6 @@ export function createSettings({ dialog, engine, desktop, mac = desktop, onUpdat
   dialog.addEventListener("input", (event) => {
     const input = event.target;
     const form = input.form;
-    if (input.dataset.preference === "diffFontSize") {
-      const sample = input.closest(".settings-code-size").querySelector("code");
-      input.style.setProperty("--settings-range-progress", `${codeSizeProgress(input.valueAsNumber)}%`);
-      sample.style.fontSize = `${input.value}px`;
-      sample.textContent = `let sample = "the quick brown fox"  // ${input.value} pt`;
-    }
     if (["account", "linear"].includes(form?.dataset.settingsForm)) {
       updateCredentialSubmit(form);
       return;
@@ -537,26 +476,22 @@ export function createSettings({ dialog, engine, desktop, mac = desktop, onUpdat
         case "back": cancelDevice(); route("main"); break;
         case "start": finishOnboarding(); break;
         case "skipLinear": finishLinearStep(); break;
-        case "pane":
-          pane = value;
-          article.querySelector(".settings-content").scrollTop = 0;
-          render();
-          break;
-        case "concepts": cancelDevice(); flow = "concepts"; render(); break;
-        case "continue": flow = "signIn"; render(); break;
-        case "welcome": cancelDevice(); flow = "welcome"; render(); break;
+        case "pane": selectPane(value); break;
+        case "concepts": cancelDevice(); ctx.flow = "concepts"; break;
+        case "continue": ctx.flow = "signIn"; break;
+        case "welcome": cancelDevice(); ctx.flow = "welcome"; break;
         case "addAccount": route("addAccount"); break;
-        case "openList": list = value; route("list"); break;
+        case "openList": ctx.list = value; route("list"); break;
         case "layout": await save("diffLayout", value); break;
         case "removeToken":
           await save(value, items => items.filter(item => item !== control.dataset.item));
           break;
         case "removeAccount": {
-          const account = state.accounts.find((item) => item.id === value);
+          const account = ctx.state.accounts.find((item) => item.id === value);
           if (!account) break;
           const active = generation;
           const isCurrent = () => dialog.open && !dialog.hidden && generation === active &&
-            control.isConnected && state.accounts.includes(account);
+            control.isConnected && ctx.state.accounts.includes(account);
           try {
             if (await confirmAccountRemoval(account, control, isCurrent) && isCurrent()) {
               await update("removeAccount", { id: value });
@@ -569,19 +504,23 @@ export function createSettings({ dialog, engine, desktop, mac = desktop, onUpdat
           }
           break;
         }
-        case "replaceLinear": replaceLinear = true; render(); article.querySelector('form[data-settings-form="linear"] input')?.focus(); break;
-        case "removeLinear": replaceLinear = false; await update("configureLinear", { token: "" }); break;
+        case "replaceLinear":
+          ctx.replaceLinear = true;
+          await ui.flush();
+          article.querySelector('form[data-settings-form="linear"] input')?.focus();
+          break;
+        case "removeLinear": ctx.replaceLinear = false; await update("configureLinear", { token: "" }); break;
         case "notificationSettings": await engine("notificationSettings"); break;
         case "requestNotifications": await requestOnboardingConsent(true); break;
         case "deviceCode": await requestCode(); break;
         case "chooseToken":
           cancelDevice();
-          usingToken = true;
-          render();
+          ctx.usingToken = true;
+          await ui.flush();
           article.querySelector("#settings-personal-token")?.focus();
           break;
-        case "cancelDevice": cancelDevice(); render(); break;
-        case "copyCode": if (device) await engine("copyText", { text: device.userCode }); break;
+        case "cancelDevice": cancelDevice(); break;
+        case "copyCode": if (ctx.device) await engine("copyText", { text: ctx.device.userCode }); break;
         case "pasteToken": {
           const input = control.closest("form")?.elements.token;
           if (!input) break;
@@ -610,21 +549,22 @@ export function createSettings({ dialog, engine, desktop, mac = desktop, onUpdat
       const key = form.dataset.list;
       const value = cleanEntry(key, fields.entry);
       if (!value) return;
-      if (state.preferences[key].includes(value)) {
-        if (desktop) {
-          form.reset();
-          submit.disabled = true;
-        }
+      const resetForm = () => {
+        form.reset();
+        submit.disabled = true;
+      };
+      if (ctx.state.preferences[key].includes(value)) {
+        if (desktop) resetForm();
         return;
       }
-      run(submit, () => save(key, items => items.includes(value) ? items : [...items, value]));
+      run(submit, () => save(key, items => items.includes(value) ? items : [...items, value])).then(resetForm);
       return;
     }
     if (form.dataset.settingsForm === "account") {
       if (!submit || submit.disabled) return;
       const paste = form.querySelector('[data-settings="pasteToken"]');
       const back = form.querySelector('[data-settings="cancelDevice"]');
-      const session = { view, generation, methodGeneration: deviceGeneration };
+      const session = { view: ctx.view, generation, methodGeneration: deviceGeneration };
       form.setAttribute("aria-busy", "true");
       if (paste) paste.disabled = true;
       if (back) back.disabled = true;
@@ -643,7 +583,7 @@ export function createSettings({ dialog, engine, desktop, mac = desktop, onUpdat
     } else if (form.dataset.settingsForm === "linear") {
       const token = fields.token.trim();
       if (!submit || submit.disabled || !token) return;
-      const onboarding = view === "onboarding";
+      const onboarding = ctx.view === "onboarding";
       const skip = form.querySelector('[data-settings="skipLinear"]');
       const paste = form.querySelector('[data-settings="pasteToken"]');
       form.setAttribute("aria-busy", "true");
@@ -655,7 +595,7 @@ export function createSettings({ dialog, engine, desktop, mac = desktop, onUpdat
           if (form.isConnected) finishLinearStep();
           await onUpdate();
         } else {
-          replaceLinear = false;
+          ctx.replaceLinear = false;
           await update("configureLinear", { token });
         }
       }).finally(() => {
@@ -670,7 +610,7 @@ export function createSettings({ dialog, engine, desktop, mac = desktop, onUpdat
   if (!desktop) {
     article.addEventListener?.("scroll", updateTitlePosition, { passive: true });
     document.addEventListener("click", (event) => {
-      if (!dialog.open || dialog.hidden || !["main", "list"].includes(view) ||
+      if (!dialog.open || dialog.hidden || !["main", "list"].includes(ctx.view) ||
           !event.target.closest(".bottom-tabs [data-bucket]")) return;
       tabScroll = article.scrollTop;
       dialog.hidden = true;

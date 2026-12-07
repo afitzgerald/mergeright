@@ -39,3 +39,19 @@ export function tierTone(row) {
   if ([3, 6, 8].includes(row.tier) && row.bucket === "needsMyReview") return "blue";
   return "neutral";
 }
+
+// The notices above an inbox: what the search left out, being offline, and the engine's own
+// warnings. Desktop shows them in the banners strip, the phone at the top of the list.
+export function inboxNotices(snapshot, bucket) {
+  const review = bucket === "needsMyReview";
+  const omitted = review ? snapshot?.reviewOmitted : bucket === "mine" ? snapshot?.authoredOmitted : 0;
+  const count = omitted ? `About ${omitted} more search result${omitted === 1 ? "" : "s"} on GitHub.` : "";
+  const team = review && snapshot?.teamSearchLimited ? "Some team review requests may be missing." : "";
+  const time = Number.isFinite(snapshot?.syncedAt)
+    ? new Date(snapshot.syncedAt * 1000).toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" }) : "";
+  return {
+    limit: count || team ? ["Inbox results limited.", count, team].filter(Boolean).join(" ") : "",
+    offline: !snapshot?.offline ? "" : time ? `Offline — showing data from ${time}. Sync is paused.` : "Offline — sync is paused and no data has been fetched yet.",
+    pending: [...new Set(snapshot?.banner)],
+  };
+}

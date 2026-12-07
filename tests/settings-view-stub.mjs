@@ -1,12 +1,10 @@
 // Stands in for ui/settings-view.js in Node, which cannot load the Vue components.
-// It records what Settings asked the view to draw; `ctx` is the latest snapshot.
+// `ctx` is the Settings state object that createSettings owns; tests assert on it.
 export function stubView() {
   const view = {
-    renders: [],
-    get ctx() { return this.renders.at(-1)?.ctx; },
-    mount: () => view,
-    render(ctx, remount = true) { this.renders.push({ ctx, remount }); },
-    clear() {},
+    ctx: undefined,
+    mount: ({ ctx }) => { view.ctx = ctx; return view; },
+    flush: () => Promise.resolve(),
     releaseSheet() {},
   };
   return view;

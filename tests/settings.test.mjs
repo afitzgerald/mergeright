@@ -104,8 +104,6 @@ test("iPhone Settings replaces the account monogram when sync finds its avatar",
   assert.equal(avatarLetter(view.ctx.state.accounts[0]), "E");
   const avatarUrl = "https://avatars.example.test/account.png";
   settings.observeAccounts(1, undefined, [{ ...account, avatarUrl }]);
-  // The view patches in place, so a swiped row and typed entries survive.
-  assert.equal(view.renders.at(-1).remount, false);
   assert.equal(avatarSource(view.ctx.state.accounts[0]), avatarUrl);
 });
 
@@ -161,9 +159,8 @@ test("Mac Launch at Login restores a refused checkbox and clears the error on re
   globalThis.window = { addEventListener() {} };
   const handlers = new Map();
   const body = { querySelector: () => null };
-  const message = {};
   const elements = new Map([
-    [".settings-body", body], [".settings-header", {}], [".settings-message", message],
+    [".settings-body", body], [".settings-header", {}], [".settings-message", {}],
   ]);
   const dialog = {
     open: false,
@@ -184,23 +181,23 @@ test("Mac Launch at Login restores a refused checkbox and clears the error on re
   const view = stubView();
   const settings = createSettings({ dialog, engine, desktop: true, standalone: true, onUpdate: async () => {}, mountView: view.mount });
   await settings.open();
+  const checkbox = {type: "checkbox", checked: true, dataset: {preference: "launchAtLogin"}};
   const enable = async () => {
-    handlers.get("change")({
-      target: {type: "checkbox", checked: true, dataset: {preference: "launchAtLogin"}},
-    });
+    checkbox.checked = true;
+    handlers.get("change")({ target: checkbox });
     await new Promise(resolve => setImmediate(resolve));
   };
   await enable();
   assert.equal(preferences.launchAtLogin, false);
-  // The refusal reloads the saved values, and the remount restores the checkbox.
-  assert.equal(view.renders.at(-1).remount, true);
+  // The refusal reloads the saved values and puts the checkbox back.
   assert.equal(view.ctx.state.preferences.launchAtLogin, false);
-  assert.equal(message.textContent, "The system refused login item registration.");
+  assert.equal(checkbox.checked, false);
+  assert.equal(view.ctx.notice, "The system refused login item registration.");
   deny = false;
   await enable();
   assert.equal(preferences.launchAtLogin, true);
   assert.equal(view.ctx.state.preferences.launchAtLogin, true);
-  assert.equal(message.hidden, true);
+  assert.equal(view.ctx.notice, "");
 });
 
 test("queued Settings edits use the preceding saved preference", async () => {
@@ -336,6 +333,7 @@ test("switching away from iPhone Settings preserves its list and scroll", async 
   assert.match(dialog.className, /settings-list/);
   assert.equal(body.scrollTop, 18);
   click({ settings: "back" });
+  await new Promise(resolve => setImmediate(resolve));
   assert.match(dialog.className, /settings-main/);
   assert.equal(body.scrollTop, 240);
   assert.deepEqual(visibility, [true, false, true]);
