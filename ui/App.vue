@@ -5,6 +5,7 @@ import Toast from "./components/Toast.vue";
 import SyncErrorDialog from "./components/SyncErrorDialog.vue";
 import KeyboardShortcutsDialog from "./components/KeyboardShortcutsDialog.vue";
 import Toolbar from "./components/Toolbar.vue";
+import InboxList from "./components/InboxList.vue";
 // Vue owns the page. app.js still renders most regions into this markup by id;
 // each converted region replaces its part with a component that reads `store`.
 import Sidebar from "./components/Sidebar.vue";
@@ -17,10 +18,7 @@ import Sidebar from "./components/Sidebar.vue";
     <Sidebar />
 
     <section class="inbox" aria-label="Pull requests">
-      <div id="filter-notice" class="filter-notice" hidden></div>
-      <div id="rows" class="rows" aria-label="Ranked pull requests" tabindex="0">
-        <div class="placeholder">Loading your inbox…</div>
-      </div>
+      <InboxList />
       <div class="pane-resize" data-pane-resize="list" aria-label="Resize pull request list" role="separator" aria-orientation="vertical" tabindex="0" title="Drag to resize · Double-click to reset"></div>
     </section>
 

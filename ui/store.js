@@ -11,6 +11,12 @@ export const store = shallowReactive({
   query: "",
   // { syncing, error } for the toolbar status and Refresh button, published by app.js renderStatus().
   sync: { syncing: false, error: undefined },
+  // Rows opened since their last update: { [pullRequestId]: epoch seconds }. Replace, do not mutate.
+  readMarks: {},
+  // app.js error text shown in the list while no snapshot has loaded yet.
+  loadError: undefined,
+  // createInboxActions() result (canApprove, refresh, close), set by app.js.
+  rowActions: undefined,
   // app.js's action handler, set once it starts; regions call store.dispatch("action").
   dispatch: undefined,
   // Last error app.js reported (a failed command, not the engine's sync error).
