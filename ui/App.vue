@@ -1,6 +1,7 @@
 <script setup>
 // Vue owns the page. app.js still renders most regions into this markup by id;
 // each converted region replaces its part with a component that reads `store`.
+import Sidebar from "./components/Sidebar.vue";
 </script>
 
 <template>
@@ -39,29 +40,7 @@
   </header>
   <div id="banners" class="banners" aria-live="polite"></div>
   <main class="workspace">
-    <aside class="sidebar">
-      <div class="sidebar-content">
-      <section class="sidebar-group">
-        <h2>Inbox</h2>
-        <nav id="buckets" aria-label="Inbox"></nav>
-      </section>
-      <section class="sidebar-group" aria-label="Saved filters">
-        <h2>Filters</h2>
-        <div id="filters"></div>
-        <button type="button" id="manage-filters" class="nav-button" data-action="savedFilters"
-          title="Manage filters" aria-haspopup="dialog" disabled></button>
-      </section>
-      <section class="sidebar-group" id="accounts-group" hidden>
-        <h2>Accounts</h2>
-        <div id="account-rows"></div>
-      </section>
-      <footer class="sidebar-footer">
-        <button data-action="settings" class="nav-button" title="Settings" id="desktop-settings"></button>
-        <button data-action="compactSidebar" class="tool-button" title="Toggle compact sidebar" aria-label="Toggle compact sidebar" id="compact-toggle"></button>
-      </footer>
-      </div>
-      <div class="pane-resize" data-pane-resize="sidebar" aria-label="Resize sidebar" role="separator" aria-orientation="vertical" tabindex="0" title="Drag to resize · Double-click to reset"></div>
-    </aside>
+    <Sidebar />
 
     <section class="inbox" aria-label="Pull requests">
       <div id="filter-notice" class="filter-notice" hidden></div>

@@ -5,16 +5,14 @@ import { icon, stackBadge, tierIcon } from "./icons.js";
 import { createInboxActions } from "./inbox-actions.js";
 import { installPaneResizing } from "./pane-resize.js";
 import { pushedPRChange } from "./phone-push.js";
-import { accountBudget } from "./account-budget.js";
 import { installMacTitlebar } from "./mac-titlebar.js";
 import { prLabelChip } from "./pr-labels.js";
-import { savedFilterIcon } from "./saved-filters.js";
 import { mountSavedFilters } from "./screens/saved-filters-entry.js";
 import { createInboxSearch } from "./inbox-search.js";
 import { loadControls } from "./controls.js";
 import { store } from "./store.js";
 import { desktop, mac } from "./platform.js";
-import { avatar, hostname, numberBadge, relativeTime, tierTone } from "./inbox-format.js";
+import { avatar, relativeTime, tierTone } from "./inbox-format.js";
 
 document.body.classList.toggle("mobile", !desktop);
 document.body.classList.toggle("desktop", desktop);
@@ -156,9 +154,6 @@ void loadControls().then(pilot => {
 $("search-icon").innerHTML = icon("search");
 $("search-syntax").innerHTML = icon("question");
 $("scope-icon").innerHTML = icon("scope");
-$("desktop-settings").innerHTML = `<span class="glyph">${icon("gear")}</span><span class="nav-label">Settings</span>`;
-$("compact-toggle").innerHTML = icon("sidebar");
-$("manage-filters").innerHTML = `<span class="glyph">${icon("gear")}</span><span class="nav-label">Manage filters</span>`;
 $("phone-saved-filters").innerHTML = icon("bookmark");
 const searchClear = !desktop ? document.createElement("button") : null;
 if (searchClear) {
@@ -346,36 +341,10 @@ function render(openTicket = false) {
     document.body.classList.remove("shelf-open");
   }
   syncPaneBounds();
-  setHTML("buckets", store.snapshot.buckets.map((item) => `<button class="nav-button ${item.id === "needsMyReview" ? "review-count" : ""}"
-    title="${escape(item.title)}" data-bucket="${item.id}" aria-current="${item.id === store.bucket ? "page" : "false"}">
-    <span class="glyph">${icon(icons[item.id])}</span>
-    <span class="nav-label">${escape(item.title)}</span>
-    <span class="count" title="${item.shown} of ${item.total}">${numberBadge(item)}</span>
-    <span class="count compact-count" title="${item.shown} of ${item.total}" aria-hidden="true">${item.shown || ""}</span>
-  </button>`).join(""));
-  setHTML("filters", store.snapshot.filters.filter(filter => !filter.hidden).map(filter => `<button type="button" class="nav-button" title="${escape(filter.name)}"
-    data-filter="${escape(filter.id)}" aria-pressed="${filter.active}">
-    <span class="glyph">${savedFilterIcon(filter)}</span>
-    <span class="nav-label">${escape(filter.name)}</span>
-  </button>`).join(""));
-  $("manage-filters").disabled = $("phone-saved-filters").disabled = false;
+  $("phone-saved-filters").disabled = false;
   savedFilters.setFilters(store.snapshot.filters);
   renderPhoneTabs();
   const accountRows = store.snapshot.accountRows ?? [];
-  $("accounts-group").hidden = !accountRows.length;
-  setHTML("account-rows", accountRows.map((account) => {
-    const host = hostname(account.host);
-    const limit = account.rateLimit;
-    const budget = desktop ? accountBudget(limit) : undefined;
-    const meter = budget && budget.fraction < 0.25
-      ? `<meter class="account-rate-limit${budget.fraction < 0.1 ? " is-low" : ""}" min="0" max="${limit.limit}" value="${limit.remaining}"
-          aria-label="API budget for ${escape(account.login)}" title="${escape(`${limit.remaining} of ${limit.limit} API points left, resets ${budget.reset}`)}"></meter>`
-      : "";
-    return `<div class="account-row" ${account.enabled ? "" : 'aria-disabled="true"'} title="${escape(`${account.login} · ${host}`)}">
-      ${avatar(account.avatarUrl, account.displayName || account.login)}
-      <span class="account-name">${escape(account.login)}<small>${escape(host)}</small></span>${meter}
-    </div>`;
-  }).join(""));
   const personal = (owner) => accountRows.some((account) => account.login.toLowerCase() === owner.toLowerCase());
   const organization = (owner) => personal(owner) ? `Personal (${owner})` : owner;
   setHTML("scope", scopeChoice("all", "All organizations") + store.snapshot.owners.map(owner => scopeChoice(`only:${owner}`, organization(owner))).join(""));
