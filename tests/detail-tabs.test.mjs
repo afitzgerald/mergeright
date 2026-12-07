@@ -664,6 +664,32 @@ for (const platform of ["desktop", "mobile"]) {
     assert.doesNotMatch(open.html(), /data-check-started-at/);
   });
 
+  test(platform + " Checks shows a queued Actions job waiting for a runner", async (t) => {
+    const startedAt = "2026-01-01T00:00:00Z";
+    const started = Date.parse(startedAt);
+    let now = started + 61_000;
+    t.mock.method(Date, "now", () => now);
+    const pr = { id: "pr", state: "open" };
+    const checks = [
+      { id: "native", name: "native", state: "queued", actionsJob: true, startedAt },
+      { id: "app", name: "App", state: "queued", startedAt },
+      { id: "lint", name: "Lint", state: "success", startedAt, completedAt: "2026-01-01T00:00:10Z" },
+    ];
+    const open = detailScreen(platform, "conversation", false, async action => action === "detail" ? { pr, checks } : null);
+    await open(pr.id);
+    const panel = await open.click("tab", "checks");
+    assert.match(panel, />Waiting for a runner · 1m(?: 1s)?</);
+    assert.equal([...panel.matchAll(/Waiting for a runner/g)].length, 1);
+    assert.match(panel, />1m(?: 1s elapsed)?</);
+    if (platform === "desktop") assert.match(panel, /1 passing · 1 running · 1 waiting for a runner/);
+
+    const duration = {dataset: {checkStartedAt: String(started), checkWaiting: ""}, textContent: ""};
+    open.queryAll(selector => selector === "[data-check-started-at]" ? [duration] : []);
+    now += 2000;
+    open.refreshCheckDurations();
+    assert.equal(duration.textContent, "Waiting for a runner · 1m 3s");
+  });
+
   test(platform + " Checks warns when the provider has additional results", async () => {
     const fixture = {
       pr: { id: "pr", state: "open" },
