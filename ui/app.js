@@ -808,6 +808,7 @@ function applyScrollRestoration() {
   restoreScroll = undefined;
 }
 
+store.dispatch = dispatch;
 async function dispatch(action) {
   if (action.startsWith("bucket:")) return selectBucket(action.slice(7));
   if (action.startsWith("open:")) {

@@ -3,7 +3,7 @@ import { discussion } from "../../tests/fixtures/ticket.mjs";
 
 const origin = "http://ticket.test";
 // The Vite dev server (see playwright.config.js) serves the unbundled sources.
-const dev = "http://127.0.0.1:4173";
+const dev = process.env.CONTRACT_ORIGIN;
 const fixture = `
 <link rel="stylesheet" href="/app.css">
 <link rel="stylesheet" href="/review.css">
