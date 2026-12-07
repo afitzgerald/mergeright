@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { createSettings } from "../ui/settings.js";
+import { avatarLetter, avatarSource } from "../ui/settings-model.js";
+import { stubView } from "./settings-view-stub.mjs";
 
 for (const desktop of [true, false]) test(`${desktop ? "desktop" : "mobile"} account removal confirms within Settings and rejects a stale answer`, async () => {
   globalThis.document = { addEventListener() {} };
@@ -21,7 +23,7 @@ for (const desktop of [true, false]) test(`${desktop ? "desktop" : "mobile"} acc
   const prompts = [];
   let answer;
   const settings = createSettings({
-    dialog, desktop, standalone: desktop, onUpdate: async () => {},
+    dialog, desktop, standalone: desktop, onUpdate: async () => {}, mountView: stubView().mount,
     async engine(action, payload) {
       if (action === "removeAccount") removals.push(payload);
       if (action === "settings") return {
@@ -84,10 +86,7 @@ test("iPhone Settings replaces the account monogram when sync finds its avatar",
   globalThis.window = { addEventListener() {} };
   globalThis.CSS = { escape: value => value };
   const account = { id: "account", host: "https://github.com", login: "example", avatarUrl: "" };
-  const avatar = {};
-  const body = {
-    querySelector: selector => selector === '[data-settings-account="account"] .settings-avatar' ? avatar : null,
-  };
+  const body = { querySelector: () => null };
   const elements = new Map([
     [".settings-body", body], [".settings-header", {}], [".settings-message", {}],
   ]);
@@ -98,12 +97,16 @@ test("iPhone Settings replaces the account monogram when sync finds its avatar",
     addEventListener() {},
   };
   const engine = async action => action === "settings" ? { accounts: [account], preferences: {} } : undefined;
-  const settings = createSettings({ dialog, engine, desktop: false, onUpdate: async () => {} });
+  const view = stubView();
+  const settings = createSettings({ dialog, engine, desktop: false, onUpdate: async () => {}, mountView: view.mount });
   await settings.open();
-  assert.match(body.innerHTML, /<span class="settings-avatar" aria-hidden="true">E<\/span>/);
+  assert.equal(avatarSource(view.ctx.state.accounts[0]), undefined);
+  assert.equal(avatarLetter(view.ctx.state.accounts[0]), "E");
   const avatarUrl = "https://avatars.example.test/account.png";
   settings.observeAccounts(1, undefined, [{ ...account, avatarUrl }]);
-  assert.equal(avatar.outerHTML, `<img class="settings-avatar" alt="" src="${avatarUrl}">`);
+  // The view patches in place, so a swiped row and typed entries survive.
+  assert.equal(view.renders.at(-1).remount, false);
+  assert.equal(avatarSource(view.ctx.state.accounts[0]), avatarUrl);
 });
 
 for (const desktop of [true, false]) {
@@ -133,22 +136,21 @@ for (const desktop of [true, false]) {
       }
       return {accounts:[], preferences};
     };
-    const settings = createSettings({dialog, engine, desktop, standalone:desktop, onUpdate:async () => {}});
+    const view = stubView();
+    const settings = createSettings({dialog, engine, desktop, standalone:desktop, onUpdate:async () => {}, mountView: view.mount});
     await settings.open();
     if (desktop) handlers.get("click")({
       target:{closest:() => ({dataset:{settings:"pane", value:"notifications"}})},
     });
-    assert.match(body.innerHTML, /data-preference="notifyOnCiFailure" checked/);
+    if (desktop) assert.equal(view.ctx.pane, "notifications");
+    assert.equal(view.ctx.state.preferences.notifyOnCiFailure, true);
     for (const checked of [false, true]) {
       handlers.get("change")({
         target:{type:"checkbox", checked, dataset:{preference:"notifyOnCiFailure"}},
       });
       await new Promise(resolve => setImmediate(resolve));
       assert.equal(preferences.notifyOnNewComment, true);
-      assert.equal(
-        /data-preference="notifyOnCiFailure" checked/.test(body.innerHTML),
-        checked,
-      );
+      assert.equal(view.ctx.state.preferences.notifyOnCiFailure, checked);
     }
     assert.deepEqual(changes, [{notifyOnCiFailure:false}, {notifyOnCiFailure:true}]);
   });
@@ -179,7 +181,8 @@ test("Mac Launch at Login restores a refused checkbox and clears the error on re
     }
     return { accounts: [], preferences };
   };
-  const settings = createSettings({ dialog, engine, desktop: true, standalone: true, onUpdate: async () => {} });
+  const view = stubView();
+  const settings = createSettings({ dialog, engine, desktop: true, standalone: true, onUpdate: async () => {}, mountView: view.mount });
   await settings.open();
   const enable = async () => {
     handlers.get("change")({
@@ -189,12 +192,14 @@ test("Mac Launch at Login restores a refused checkbox and clears the error on re
   };
   await enable();
   assert.equal(preferences.launchAtLogin, false);
-  assert.doesNotMatch(body.innerHTML, /data-preference="launchAtLogin" checked/);
+  // The refusal reloads the saved values, and the remount restores the checkbox.
+  assert.equal(view.renders.at(-1).remount, true);
+  assert.equal(view.ctx.state.preferences.launchAtLogin, false);
   assert.equal(message.textContent, "The system refused login item registration.");
   deny = false;
   await enable();
   assert.equal(preferences.launchAtLogin, true);
-  assert.match(body.innerHTML, /data-preference="launchAtLogin" checked/);
+  assert.equal(view.ctx.state.preferences.launchAtLogin, true);
   assert.equal(message.hidden, true);
 });
 
@@ -228,7 +233,7 @@ test("queued Settings edits use the preceding saved preference", async () => {
     }
     return { accounts: [], preferences };
   };
-  const settings = createSettings({ dialog, engine, desktop: false, onUpdate: async () => {} });
+  const settings = createSettings({ dialog, engine, desktop: false, onUpdate: async () => {}, mountView: stubView().mount });
   await settings.open();
 
   const click = dataset => handlers.get("click")({
@@ -280,7 +285,7 @@ test("a list edit in Settings keeps entries saved elsewhere since it opened", as
     }
     return { accounts: [], preferences };
   };
-  const settings = createSettings({ dialog, engine, desktop: false, onUpdate: async () => {} });
+  const settings = createSettings({ dialog, engine, desktop: false, onUpdate: async () => {}, mountView: stubView().mount });
   await settings.open();
   // The main window mutes another repository while Settings is open.
   preferences = { mutedRepos: ["acme/old", "acme/new"] };
@@ -315,7 +320,7 @@ test("switching away from iPhone Settings preserves its list and scroll", async 
     : undefined;
   const visibility = [];
   const settings = createSettings({
-    dialog, engine, desktop: false, onUpdate: async () => {},
+    dialog, engine, desktop: false, onUpdate: async () => {}, mountView: stubView().mount,
     onTabVisibilityChange: () => visibility.push(settings.tabIsVisible()),
   });
   const click = dataset => handlers.get("click")({ target: { closest: () => ({ dataset }) } });

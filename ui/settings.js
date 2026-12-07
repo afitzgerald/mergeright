@@ -1,345 +1,12 @@
-import { escape, externalLink, inlineMarkdownWithoutLinks } from "./markup.js";
-import { icon } from "./icons.js";
-import { accountBudget } from "./account-budget.js";
 import { confirmWithControls, loadControls } from "./controls.js";
+import { setSolidChrome, solidChrome } from "./chrome-pref.js";
+import { android, cleanEntry, codeSizeProgress, desktopPanes, hostname } from "./settings-model.js";
 
-const desktopPanes = [
-  ["general", "General", "gear"], ["accounts", "Accounts", "people"], ["sync", "Sync", "refresh"],
-  ["triage", "Triage", "numberList"], ["filters", "Filters", "scope"],
-  ["notifications", "Notifications", "bell"], ["diff", "Diff", "plusMinus"],
-];
+// The Settings screens are Vue components (components/Settings.vue). Node tests cannot load
+// .vue files, so the view loads on demand and tests pass their own `mountView`.
+const loadView = (parts) => import("./settings-view.js").then(({ mountSettings }) => mountSettings(parts));
 
-const tokenLists = {
-  mutedRepos: ["Muted repositories", "owner/name"],
-  mutedAuthors: ["Muted authors", "login"],
-  mutedLabels: ["Muted labels", "label"],
-  watchedRepos: ["Watched repositories", "owner/name"],
-  followedRepos: ["Followed repositories", "owner/name or owner/*"],
-  urgentLabels: ["Urgent labels", "label"],
-  deprioritizedLabels: ["Deprioritized labels", "label"],
-};
-
-const mergeOptions = [
-  ["merge", "Create a merge commit"], ["squash", "Squash and merge"], ["rebase", "Rebase and merge"],
-];
-// Android shares the phone layout but has no background refresh or notifications yet.
-const android = typeof navigator !== "undefined" && /Android/.test(navigator.userAgent);
-const phoneName = android ? "phone" : "iPhone";
-const macDiffFontSize = { min: 9, max: 20 };
-const codeSizeProgress = (size) => 100 * (size - macDiffFontSize.min) / (macDiffFontSize.max - macDiffFontSize.min);
-const notificationLabels = [
-  ["notifyOnNewReviewRequest", "A review is requested from me", "Review requested"],
-  ["notifyOnNewComment", "Someone comments on my pull request", "New comment"],
-  ["notifyOnCiFailure", "CI fails on my pull request", "CI failure"],
-  ["notifyOnApproval", "My pull request is approved", "Approved"],
-  ["notifyOnMergeable", "My pull request becomes mergeable", "Mergeable"],
-];
-
-function action(title, command, payload = "", style = "", disabled = false) {
-  return `<button type="button" class="settings-button ${style}" data-settings="${command}" data-value="${escape(payload)}"${disabled ? " disabled" : ""}>${escape(title)}</button>`;
-}
-
-function row(content, attributes = "") {
-  return `<div class="settings-row" ${attributes}>${content}</div>`;
-}
-
-function group(title, rows, footer = "") {
-  return `<section class="settings-group${title ? "" : " settings-group-bare"}">
-    ${title ? `<h3>${escape(title)}</h3>` : ""}
-    <div class="settings-card">${rows}</div>
-    ${footer ? `<p class="settings-footnote">${escape(footer)}</p>` : ""}
-  </section>`;
-}
-
-function toggle(title, key, prefs, disabled = false) {
-  return row(`<label class="settings-control"><span>${escape(title)}</span>
-    <input class="settings-switch" type="checkbox" role="switch" data-preference="${key}" ${prefs[key] ? "checked" : ""} ${disabled ? "disabled" : ""}>
-    </label>`);
-}
-
-function picker(title, key, values, prefs, disabled = false) {
-  const options = values.map(([value, text]) =>
-    `<option value="${escape(value)}" ${prefs[key] === value ? "selected" : ""}>${escape(text)}</option>`);
-  return row(`<label class="settings-control"><span>${escape(title)}</span>
-    <span class="settings-picker"><select data-preference="${key}" ${disabled ? "disabled" : ""}>${options.join("")}</select>
-    <span class="settings-picker-glyph">${icon("selector")}</span></span>
-    </label>`);
-}
-
-function stepper(title, key, prefs, min, max, step, suffix, desktop) {
-  const current = prefs[key];
-  const number = Math.trunc(current);
-  const down = `<button type="button" data-settings="step" data-value="${key}" data-step="-${step}" aria-label="Decrease ${escape(title)}" ${current <= min ? "disabled" : ""}>${desktop ? "" : "−"}</button>`;
-  const up = `<button type="button" data-settings="step" data-value="${key}" data-step="${step}" aria-label="Increase ${escape(title)}" ${current >= max ? "disabled" : ""}>${desktop ? "" : "+"}</button>`;
-  // Mac stepper: the label and value sit together, one chevron pair sits at the end.
-  if (desktop) return row(`<div class="settings-control">
-    <span>${escape(title)}<span class="settings-stepper-value">${number}${suffix}</span></span>
-    <span class="settings-stepper settings-stepper-mac" role="group" aria-label="${escape(title)}" data-min="${min}" data-max="${max}">
-      <span class="settings-picker-glyph">${icon("selector")}</span>${up}${down}</span>
-  </div>`);
-  return row(`<div class="settings-control">
-    <span>${escape(title)} ${number}${suffix}</span>
-    <div class="settings-counter">
-      <span class="settings-stepper" role="group" aria-label="${escape(title)}" data-min="${min}" data-max="${max}">
-        ${down}${up}
-      </span>
-    </div>
-  </div>`);
-}
-
-function valueRow(title, value) {
-  return row(`<div class="settings-control"><span>${escape(title)}</span><span class="settings-value">${escape(value)}</span></div>`);
-}
-
-function navigationRow(title, destination) {
-  return row(`<button type="button" class="settings-button settings-navigation" data-settings="openList"
-    data-value="${escape(destination)}"><span>${escape(title)}</span>${icon("chevron")}</button>`);
-}
-
-function tokenInput(key, placeholder, desktop = false) {
-  const id = `settings-token-${key}`;
-  const entry = `<input id="${id}" type="text" name="entry" ${desktop ? "" : `placeholder="${escape(placeholder)}"`}
-    aria-label="${escape(tokenLists[key][0])}" autocorrect="off" autocapitalize="off" spellcheck="false" required>
-    <button class="settings-button" type="submit" disabled>Add</button>`;
-  return `<form class="settings-token-form${desktop ? " settings-control" : ""}" data-settings-form="token" data-list="${key}">
-    ${desktop ? `<label for="${id}">${escape(placeholder)}</label><span class="settings-token-entry">${entry}</span>` : entry}
-  </form>`;
-}
-
-function tokenEditor(key, title, prefs, tone = "") {
-  return row(`<div class="settings-token-editor"><strong>${escape(title)}</strong>
-    ${prefs[key]?.length ? `<div class="settings-chips ${tone}">${prefs[key].map((item) =>
-      `<span>${escape(item)}<button type="button" data-settings="removeToken" data-value="${key}" data-item="${escape(item)}" aria-label="Remove ${escape(item)}">${icon("closeFilled")}</button></span>`).join("")}</div>` : ""}
-    ${tokenInput(key, tokenLists[key][1], true)}
-  </div>`);
-}
-
-function hostname(value) {
-  try { return new URL(value).host; }
-  catch { return value; }
-}
-
-function budgetMarkup(limit, desktop) {
-  const budget = accountBudget(limit);
-  if (!budget) {
-    return desktop ? '<span class="settings-small">No rate-limit data yet</span>' : "";
-  }
-  const { fraction, reset } = budget;
-  if (!desktop) {
-    const tone = fraction < 0.1 ? " settings-budget-warning settings-destructive" : fraction < 0.25 ? " settings-budget-warning" : "";
-    return `<span class="settings-small${tone}">API ${Math.floor(fraction * 100)}% left</span>`;
-  }
-  const label = `${limit.remaining} of ${limit.limit} API requests left`;
-  return `<span class="settings-budget${fraction < 0.15 ? " is-low" : ""}">
-    <meter aria-label="${escape(label)}" min="0" max="${limit.limit}" value="${limit.remaining}"></meter>
-    <span>${limit.remaining.toLocaleString()}/${limit.limit.toLocaleString()}&nbsp;·&nbsp;resets ${escape(reset)}</span></span>`;
-}
-
-
-function avatar(account) {
-  try {
-    const url = new URL(account.avatarUrl);
-    if (url.protocol === "https:" && !url.username && !url.password) {
-      return `<img class="settings-avatar" alt="" src="${escape(url.href)}">`;
-    }
-  } catch {
-    // The demo and accounts without an avatar use a monogram.
-  }
-  const letters = (account.login || account.displayName || "?").slice(0, 1);
-  return `<span class="settings-avatar" aria-hidden="true">${escape(letters.toUpperCase())}</span>`;
-}
-
-function accountRow(account, state, desktop) {
-  const host = hostname(account.host);
-  const unsupported = !state.demo && !["github.com", "api.github.com"].includes(host);
-  const missing = !unsupported && state.credentialMissing?.includes(account.id);
-  const description = unsupported ? `${host} · Unsupported host` : missing
-    ? desktop ? "Signed out — add the account again to replace its token" : "Signed out — tap to sign in again"
-    : desktop ? `${account.login} · ${host}${account.enabled ? "" : " · paused"}` : host;
-  const controls = desktop ? `${unsupported ? "" : `<label><span class="sr-only">Sync ${escape(account.login)}</span>
-    <input class="settings-switch" type="checkbox" role="switch" data-account="${escape(account.id)}" ${account.enabled ? "checked" : ""}></label>`}
-    ${action("Remove", "removeAccount", account.id)}` : "";
-  const identity = `${avatar(account)}<span class="settings-account-name"><span>${escape(account.displayName || account.login)}</span>
-    <small class="${missing ? "settings-destructive" : ""}">${escape(description)}</small></span>`;
-  const budget = missing ? "" : budgetMarkup(state.rateLimits?.[account.id], desktop);
-  const content = missing && !desktop
-    ? `<button type="button" class="settings-account settings-account-reauth" data-settings="addAccount" data-value="${escape(account.host)}">
-        ${identity}<span class="settings-destructive" aria-hidden="true">${icon("warning")}</span>
-      </button>`
-    : `<div class="settings-account">${identity}${budget}
-        ${missing ? action("Sign In…", "addAccount", account.host) : ""}${controls}
-      </div>`;
-  // The demo shows the swipe too; the engine refuses account changes in demo mode.
-  if (desktop) return row(content);
-  return row(`<div class="settings-swipe-content">${content}</div>
-    ${action("Sign out", "removeAccount", account.id, "settings-swipe-action")}`,
-    `data-settings-swipe="account" data-settings-account="${escape(account.id)}"`);
-}
-
-const linearKeyURL = "https://linear.app/settings/account/security";
-
-function linear(state, replace, desktop) {
-  const footnote = desktop ? "" :
-    "A personal API key shows the issue Linear's GitHub integration links to each pull request. Create one at linear.app under Settings → Account → Security & access.";
-  const explanation = desktop ? row('<span class="settings-small">Pull requests that Linear’s GitHub integration links to an issue show that issue on a Linear tab.</span>') : "";
-  if (state.linearConfigured && !replace) {
-    return group("Linear", row(`<div class="settings-control">
-      <span class="settings-connected"><span aria-hidden="true">✓</span> ${desktop ? "Personal API key saved" : "Connected"}</span>
-      <span class="settings-actions">${desktop ? action("Replace", "replaceLinear") : ""}
-        ${action(desktop ? "Remove" : "Disconnect", "removeLinear", "", desktop ? "" : "settings-destructive")}</span>
-      </div>`) + explanation, footnote);
-  }
-  return group("Linear", `<form class="settings-linear-form" data-settings-form="linear">
-    ${row(desktop ? `<label class="settings-control"><span>Personal API key</span>
-        <input type="password" name="token" class="settings-field" aria-label="Linear key" autocomplete="new-password" required></label>`
-      : `<input type="password" name="token" class="settings-field" aria-label="Linear key" placeholder="Linear key" autocomplete="new-password" required>`)}
-    ${row(`<div class="settings-control">${desktop ? `<span class="settings-small">${externalLink("Create one in Linear", linearKeyURL)}</span>` : ""}
-      <button class="settings-button" type="submit" disabled>${desktop ? "Save" : "Connect Linear"}</button></div>`)}
-  </form>${explanation}`, footnote);
-}
-
-function visibilityPermission(state) {
-  const slot = "data-notification-permission";
-  if (["authorized", "provisional", "ephemeral"].includes(state.notificationStatus)) {
-    return row('<div class="settings-control"><span>Notifications</span><span class="settings-connected">Allowed</span></div>', slot);
-  }
-  if (state.notificationStatus === "denied") {
-    return row(`<div class="settings-permission"><span>Turned off in iOS Settings</span>
-      ${action("Open Settings", "notificationSettings", "", "settings-text")}</div>`, slot);
-  }
-  // The row shows only while permission is undetermined. Demo mode counts as granted.
-  return state.notificationStatus === "notDetermined" && !state.demo
-    ? row(action("Allow notifications", "requestNotifications", "", "settings-text"), slot)
-    : row("", `${slot} hidden`);
-}
-
-function formatSync(epoch, desktop) {
-  if (!epoch) return "never";
-  if (desktop) return new Date(epoch * 1000).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "medium" });
-  const seconds = Math.max(0, Math.floor(Date.now() / 1000 - epoch));
-  if (seconds < 60) return `${seconds}s`;
-  if (seconds < 3600) return `${Math.floor(seconds / 60)}m`;
-  if (seconds < 86400) return `${Math.floor(seconds / 3600)}h`;
-  return `${Math.floor(seconds / 86400)}d`;
-}
-
-function desktopPane(pane, state, replaceLinear, mac) {
-  const prefs = state.preferences;
-  switch (pane) {
-    case "accounts":
-      return group("Signed in", state.accounts.map((account) => accountRow(account, state, true)).join("") ||
-        row('<span class="settings-value">No accounts yet.</span>')) +
-        group("", row(action("Add Account…", "addAccount"))) + linear(state, replaceLinear, true);
-    case "sync": {
-      const options = (items) => items.map((value) => [value, value < 60 ? `${value} seconds` : `${Math.trunc(value / 60)} minutes`]);
-      return group("Polling", picker("While active", "pollIntervalSeconds", options([30, 60, 90, 180, 300]), prefs) +
-        picker("While idle", "idlePollIntervalSeconds", options([300, 600, 900, 1800]), prefs)) +
-        group("", valueRow("Last sync", formatSync(state.syncedAt, true)) +
-          (state.syncError ? row(`<span class="settings-destructive">${escape(state.syncError)}</span>`) : ""));
-    }
-    case "triage":
-      return group("Thresholds", stepper("Review overdue after", "firstReviewOverdueHours", prefs, 1, 72, 1, " hours", true) +
-        stepper("Overdue after", "overdueHours", prefs, 2, 240, 2, " hours", true)) +
-        group("Labels", tokenEditor("urgentLabels", "Urgent", prefs, "is-urgent") + tokenEditor("deprioritizedLabels", "Deprioritized", prefs));
-    case "filters":
-      return group("Hide", toggle("Pull requests opened by bots", "hideBotAuthors", prefs) + toggle("Drafts", "hideDrafts", prefs)) +
-        group("Muted", tokenEditor("mutedRepos", "Repositories", prefs) + tokenEditor("mutedAuthors", "Authors", prefs) +
-          tokenEditor("mutedLabels", "Labels", prefs)) +
-        group("Watching", tokenEditor("watchedRepos", "Repositories", prefs, "is-watching") +
-          row('<span class="settings-small">Watched repositories appear in the Watching bucket even when you are neither the author nor a reviewer.</span>')) +
-        group("Following", tokenEditor("followedRepos", "Repositories", prefs, "is-following") +
-          row('<span class="settings-small">Every open pull request here that you are not involved in appears in the Following bucket. Use owner/* for a whole organization.</span>'));
-    case "notifications":
-      return (state.notificationStatus === "denied" ? group("", row(`<div class="settings-control"><span class="settings-destructive">Notifications are turned off for MergeRight.</span>
-        ${action("Open System Settings", "notificationSettings")}</div>`)) : "") +
-        group("Notify me when", notificationLabels.map(([key, title]) => toggle(title, key, prefs)).join(""));
-    case "diff":
-      return group("Layout", row(`<div class="settings-control"><span>Layout</span>
-        <span class="settings-segments">${[["unified", "Unified"], ["split", "Split"]].map(([key, text]) =>
-          `<button type="button" data-settings="layout" data-value="${key}" aria-pressed="${prefs.diffLayout === key}">${text}</button>`).join("")}</span></div>`) +
-        toggle("Wrap long lines", "wrapLongLines", prefs)) +
-        group("Text", row(`<div class="settings-code-size"><label class="settings-control"><span>Font size</span>
-          <span class="settings-code-scale"><span aria-hidden="true">${macDiffFontSize.min}</span>
-            <input type="range" min="${macDiffFontSize.min}" max="${macDiffFontSize.max}" step="1" value="${prefs.diffFontSize}"
-              data-preference="diffFontSize" style="--settings-range-progress:${codeSizeProgress(prefs.diffFontSize)}%">
-            <span aria-hidden="true">${macDiffFontSize.max}</span></span></label>
-          <code style="font-size:${prefs.diffFontSize}px">let sample = "the quick brown fox"  // ${prefs.diffFontSize} pt</code></div>`) +
-          toggle("Syntax highlighting", "syntaxHighlightingEnabled", prefs)) +
-        group("Contents", toggle("Show whitespace-only changes", "showWhitespaceChanges", prefs));
-    default:
-      return group("Appearance", picker("Appearance", "appearance",
-        [["system", "System"], ["light", "Light"], ["dark", "Dark"]], prefs)) +
-        group("Sidebar",
-        picker("Sidebar", "compactSidebar", [[true, "Icons"], [false, "Full list"]], prefs) +
-        toggle("Show the full list on hover", "sidebarShelf", prefs, !prefs.compactSidebar) +
-        picker("Hover delay", "shelfDelayMs", [[0, "None"], [150, "150 ms"], [300, "300 ms"], [600, "600 ms"]],
-          prefs, !prefs.compactSidebar || !prefs.sidebarShelf)) +
-        (mac ? group("Menu bar", toggle("Show menu bar item", "showMenuBarExtra", prefs) +
-          toggle("Show waiting count", "menuBarShowsCount", prefs, !prefs.showMenuBarExtra)) +
-          group("Startup", toggle("Launch at login", "launchAtLogin", prefs)) : "") +
-        group("Pull requests", picker("Open on", "firstDetailTab",
-          [["conversation", "Conversation"], ["ticket", "Linear"], ["files", "Files"], ["checks", "Checks"]], prefs)) +
-        group("Merging", picker("Default method", "defaultMergeMethod", mergeOptions, prefs) +
-          toggle("Ask before merging", "confirmBeforeMerge", prefs)) +
-        group("Reviews", toggle("Re-request stale reviews on my pull requests", "reRequestStaleReviews", prefs));
-  }
-}
-
-function mobileSettings(state, replaceLinear) {
-  const prefs = state.preferences;
-  return group("Accounts", state.accounts.map((account) => accountRow(account, state, false)).join("") +
-    row(action("Add or replace an account", "addAccount", "", "settings-text"))) +
-    linear(state, replaceLinear, false) +
-    group("Filters", toggle("Hide pull requests opened by bots", "hideBotAuthors", prefs) +
-      toggle("Hide drafts", "hideDrafts", prefs) +
-      ["mutedRepos", "mutedAuthors", "mutedLabels", "watchedRepos", "followedRepos"].map((key) => navigationRow(tokenLists[key][0], key)).join("")) +
-    group("Triage", stepper("Review overdue after", "firstReviewOverdueHours", prefs, 1, 72, 1, " h", false) +
-      stepper("Overdue after", "overdueHours", prefs, 2, 240, 2, " h", false) +
-      ["urgentLabels", "deprioritizedLabels"].map((key) => navigationRow(tokenLists[key][0], key)).join(""),
-      `These settings are kept on this ${phoneName}. The Mac has its own, so set them on both if you tuned them there.`) +
-    group("Merging", picker("Default method", "defaultMergeMethod", mergeOptions, prefs) +
-      toggle("Ask before merging", "confirmBeforeMerge", prefs)) +
-    group("Reviews", toggle("Re-request stale reviews", "reRequestStaleReviews", prefs)) +
-    (android ? "" : group("Notifications", visibilityPermission(state) + notificationLabels.map(([key, , title]) => toggle(title, key, prefs)).join(""),
-      "The iPhone checks when iOS lets it, often tens of minutes apart. A notification found late says when the change could have happened, and one the Mac already showed you may arrive here too.")) +
-    group("Diff", stepper("Code size", "diffFontSize", prefs, 8, 18, 1, "pt", false) +
-      toggle("Wrap long lines", "wrapLongLines", prefs) + toggle("Syntax highlighting", "syntaxHighlightingEnabled", prefs) +
-      toggle("Show whitespace-only changes", "showWhitespaceChanges", prefs)) +
-    group("", valueRow("Last synced", formatSync(state.syncedAt, false)) +
-      row(action("Refresh now", "refresh", "", "settings-text")),
-      "Background refresh on iOS is scheduled by the system and can be tens of minutes apart. Pull to refresh when you need it now.") +
-    group("", row(action("What's New", "whatsNew", "", "settings-text", !state.whatsNewAvailable)) +
-      row(action("Acknowledgements", "acknowledgements", "", "settings-text")));
-}
-
-function releaseLabel(release) {
-  return release.version ? `Version ${release.version}` : `Build ${release.build}`;
-}
-
-function releaseNotesTitle(releases) {
-  return releases.length === 1 ? `What's New in ${releaseLabel(releases[0])}` : "What's New";
-}
-
-function releaseNotes(releases) {
-  const multiple = releases.length > 1;
-  const category = multiple ? "h4" : "h3";
-  return releases.map(release => `<article class="settings-release">
-    ${multiple ? `<h3>${escape(releaseLabel(release))}</h3>` : ""}
-    ${release.sections.map(section => `<section>
-      ${section.title ? `<${category}>${escape(section.title)}</${category}>` : ""}
-      <ul>${section.items.map(item => `<li>${inlineMarkdownWithoutLinks(item)}</li>`).join("")}</ul>
-    </section>`).join("")}
-  </article>`).join("");
-}
-
-function tokenCreationURL(desktop) {
-  const target = new URL("https://github.com/settings/tokens/new");
-  target.searchParams.set("scopes", "repo,read:org,read:user");
-  target.searchParams.set("description", desktop ? "MergeRight" : android ? "MergeRight on Android" : "MergeRight on iPhone");
-  return target.href;
-}
-
-export function createSettings({ dialog, engine, desktop, mac = desktop, onUpdate, onTabVisibilityChange, standalone = false, loadPilot = loadControls }) {
+export function createSettings({ dialog, engine, desktop, mac = desktop, onUpdate, onTabVisibilityChange, standalone = false, loadPilot = loadControls, mountView = loadView }) {
   const panes = mac ? desktopPanes : desktopPanes.filter(([id]) => id !== "notifications");
   const credentialStore = mac ? "Keychain" : android ? "app's private storage" : "system credential store";
   let state;
@@ -369,6 +36,23 @@ export function createSettings({ dialog, engine, desktop, mac = desktop, onUpdat
   const article = dialog.querySelector(".settings-body");
   const header = dialog.querySelector(".settings-header");
   const message = dialog.querySelector(".settings-message");
+  let ui;
+  const viewReady = Promise.resolve(mountView({ header, article })).then(mounted => { ui = mounted; });
+
+  // What the components draw: a snapshot of the state above. The state is copied so that
+  // an in-place patch sees a changed value even when a field was edited on the original.
+  function context(extra) {
+    return {
+      state: state && { ...state }, view, pane, flow, list, docs, desktop, mac, standalone, replaceLinear, device, usingToken,
+      justSignedIn, credentialStore, panes, solidChrome: solidChrome(), onSheetCancel,
+      ...extra,
+    };
+  }
+
+  function onSheetCancel() {
+    cancelDevice();
+    route("main");
+  }
 
   function tabIsVisible() {
     return !desktop && dialog.open && !dialog.hidden && view !== "onboarding";
@@ -377,18 +61,14 @@ export function createSettings({ dialog, engine, desktop, mac = desktop, onUpdat
   async function presentLaunchNotes(show) {
     const releases = await engine("takeWhatsNew");
     if (!show || !Array.isArray(releases) || !releases.length) return;
-    const sheet = document.createElement("dialog");
-    sheet.className = "release-notes-sheet";
-    sheet.setAttribute("aria-labelledby", "launch-release-notes-title");
-    sheet.innerHTML = `<h2 id="launch-release-notes-title">${escape(releaseNotesTitle(releases))}</h2>
-      <div class="settings-document">${releaseNotes(releases)}</div>
-      <form method="dialog"><button type="submit" class="primary" autofocus>Done</button></form>`;
+    await viewReady;
+    const sheet = ui.releaseSheet(releases);
     dialog.after(sheet);
-    sheet.addEventListener("close", () => sheet.remove(), { once: true });
     sheet.showModal();
   }
 
   async function open(onboarding = false, section) {
+    await viewReady;
     if (desktop && !standalone && !onboarding && !section) {
       await window.__TAURI__.core.invoke("open_settings_window");
       return;
@@ -429,7 +109,7 @@ export function createSettings({ dialog, engine, desktop, mac = desktop, onUpdat
     if (!desktop && view === "main") dialog.show();
     else dialog.showModal();
     onTabVisibilityChange?.();
-    article.innerHTML = '<p class="settings-loading">Loading settings…</p>';
+    ui.render(context({ loading: true }));
     showMessage("");
     await load();
     if (section === "acknowledgements") await loadDocument("acknowledgements");
@@ -461,10 +141,7 @@ export function createSettings({ dialog, engine, desktop, mac = desktop, onUpdat
       state.notificationStatus = status;
       if (view !== "main") return;
       if (desktop && pane === "notifications") render();
-      if (!desktop) {
-        const permission = article.querySelector("[data-notification-permission]");
-        if (permission) permission.outerHTML = visibilityPermission(state);
-      }
+      if (!desktop) ui.render(context(), false);
     }
   }
 
@@ -492,13 +169,15 @@ export function createSettings({ dialog, engine, desktop, mac = desktop, onUpdat
 
   function observeAccounts(count, syncedAt, accounts = []) {
     if (!desktop && state) {
+      let changed = false;
       for (const account of state.accounts) {
         const current = accounts.find(item => item.id === account.id);
         if (!current || current.avatarUrl === account.avatarUrl) continue;
         account.avatarUrl = current.avatarUrl;
-        const image = article.querySelector(`[data-settings-account="${CSS.escape(account.id)}"] .settings-avatar`);
-        if (image) image.outerHTML = avatar(account);
+        changed = true;
       }
+      // Patch in place: a remount would drop a swiped row and unsent entries.
+      if (changed && ui && view === "main") ui.render(context(), false);
     }
     const ready = Boolean(count && syncedAt);
     const firstSuccessfulSync = ready && !firstSyncReady;
@@ -520,19 +199,8 @@ export function createSettings({ dialog, engine, desktop, mac = desktop, onUpdat
     if (sheetMessage) message.hidden = true;
   }
 
-  function heading(title, right = "", left = "") {
-    return `${left}<h2 id="settings-title">${escape(title)}</h2>${right}`;
-  }
-
   function updateTitlePosition() {
     if (!desktop) dialog.toggleAttribute?.("data-settings-scrolled", view === "main" && article.scrollTop >= 64);
-  }
-
-  function macSettingsPanes() {
-    return `<aside class="settings-sidebar"><nav aria-label="Settings panes">${panes.map(([id, title, symbol]) =>
-      `<button type="button" data-settings="pane" data-value="${id}" aria-current="${pane === id ? "page" : "false"}">
-        <span class="settings-pane-icon" aria-hidden="true">${icon(symbol)}</span>${title}</button>`).join("")}</nav></aside>
-      <div class="settings-content">${desktopPane(pane, state, replaceLinear, mac)}</div>`;
   }
 
   function render(preserveListEntry = false) {
@@ -541,32 +209,15 @@ export function createSettings({ dialog, engine, desktop, mac = desktop, onUpdat
     const oldTop = article.querySelector(".settings-content")?.scrollTop ?? article.scrollTop;
     const active = document.activeElement;
     const activeKey = active?.dataset.preference || active?.dataset.value;
-    if (view === "onboarding" || view === "addAccount") {
-      renderAccountForm();
-    } else if (view === "list") {
-      const entry = preserveListEntry ? article.querySelector('input[name="entry"]')?.value : "";
-      renderList();
-      if (entry) {
-        const field = article.querySelector('input[name="entry"]');
-        field.value = entry;
-        field.dispatchEvent(new Event("input", { bubbles: true }));
-      }
-    } else if (view === "acknowledgements" || view === "whatsNew") {
-      const notes = view === "whatsNew";
-      const title = notes ? releaseNotesTitle(docs) : "Acknowledgements";
-      const contents = notes ? releaseNotes(docs) : docs ? `<pre>${escape(docs)}</pre>` : "";
-      const done = action("Done", desktop ? "close" : "back", "", "settings-text");
-      const phoneAcknowledgements = !desktop && !notes;
-      header.innerHTML = heading(title, phoneAcknowledgements ? "" : done);
-      article.innerHTML = `<div class="settings-document">${contents}</div>${phoneAcknowledgements
-        ? `<footer class="settings-document-footer">${done}</footer>` : ""}`;
-      if (desktop) header.querySelector('[data-settings="close"]')?.focus({ preventScroll: true });
-    } else if (desktop) {
-      header.innerHTML = heading("Settings", standalone ? "" : action("Done", "close"));
-      article.innerHTML = macSettingsPanes();
-    } else {
-      header.innerHTML = heading("Settings");
-      article.innerHTML = '<div class="settings-large-title" aria-hidden="true">Settings</div>' + mobileSettings(state, replaceLinear);
+    const entry = view === "list" && preserveListEntry ? article.querySelector('input[name="entry"]')?.value : "";
+    ui.render(context());
+    if (entry) {
+      const field = article.querySelector('input[name="entry"]');
+      field.value = entry;
+      field.dispatchEvent(new Event("input", { bubbles: true }));
+    }
+    if (desktop && ["acknowledgements", "whatsNew"].includes(view)) {
+      header.querySelector('[data-settings="close"]')?.focus({ preventScroll: true });
     }
     const scroll = article.querySelector(".settings-content") ?? article;
     scroll.scrollTop = oldTop;
@@ -583,147 +234,6 @@ export function createSettings({ dialog, engine, desktop, mac = desktop, onUpdat
       article.querySelector(".settings-form-footer .settings-primary")?.focus({ preventScroll: true });
     }
     showMessage(notice);
-  }
-
-  const steps = n => `<span class="settings-steps" role="img" aria-label="Step ${n} of 4">${
-    [1, 2, 3, 4].map(i => `<i${i === n ? " class=\"on\"" : ""}></i>`).join("")}</span>`;
-
-  function renderLinearOnboarding() {
-    const title = "Connect Linear";
-    const description = "Add a personal API key to see linked Linear issues on pull requests. You can also connect Linear later in Settings.";
-    const input = `<input class="settings-field" type="password" name="token" aria-label="Linear personal API key"
-      placeholder="Linear personal API key" autocomplete="new-password" autocorrect="off" autocapitalize="off" required>`;
-    const link = externalLink("Create a key in Linear", linearKeyURL);
-    const skip = action("Skip", "skipLinear", "", desktop ? "" : "settings-text");
-    const submit = `<button type="submit" class="settings-button ${desktop ? "settings-primary" : "settings-text settings-bold"}" disabled>Connect Linear</button>`;
-    header.innerHTML = desktop ? "" : heading(title);
-    article.innerHTML = `<form class="settings-account-form" data-settings-form="linear">
-      ${desktop ? `<h2 id="settings-title">${title}</h2>
-        <p class="settings-welcome-subtitle">${description}</p>
-        ${input}${link}
-        <footer class="settings-form-footer">${steps(4)}${skip}${submit}</footer>` :
-      group("", row(`<div class="settings-signin-intro"><p>${description}</p></div>`)) +
-      group("Personal API key", row(`<span class="settings-token-link">${icon("external")}${link}</span>`) +
-        row(input) + row(action("Paste", "pasteToken", "", "settings-text")) + row(submit) + row(skip))}
-    </form>`;
-  }
-
-  function renderAccountForm() {
-    const onboarding = view === "onboarding";
-    const button = (title, cmd, style = "") => action(title, cmd, "", style);
-    if (onboarding && flow === "linear") {
-      renderLinearOnboarding();
-      return;
-    }
-    if (desktop) {
-      header.innerHTML = "";
-      if (onboarding && flow === "welcome") {
-        article.innerHTML = `<div class="settings-welcome settings-hero">
-          <img src="settings-app-icon.png" alt="" width="56" height="56"><h2 id="settings-title">Welcome to MergeRight</h2>
-          <p class="settings-welcome-subtitle">One inbox for every pull request across your GitHub accounts.</p>
-          <ul class="settings-cards">
-            <li>${icon("eye")}<span>Ranks what is blocked on you, and tells you why.</span></li>
-            <li>${icon("numberList", "", "checklist")}<span>Shows the CI lines that actually failed.</span></li>
-            <li>${icon("stack", "", "square.stack.3d.up")}<span>Detects stacked pull requests and orders them.</span></li>
-            <li>${icon("lock")}<span>Tokens stay in the ${credentialStore}. No servers of ours in the path.</span></li></ul>
-        </div><footer class="settings-form-footer">${steps(1)}${button("Skip", "close")}${button("Continue", "concepts", "settings-primary")}</footer>`;
-        return;
-      }
-      if (onboarding && flow === "concepts") {
-        article.innerHTML = `<div class="settings-welcome">
-          <h2 id="settings-title">Where your pull requests land</h2>
-          <p class="settings-welcome-subtitle">Every pull request goes in exactly one bucket, so nothing shows twice.</p>
-          <ul class="settings-cards">
-            <li>${icon("eye")}<span><b>Needs my review</b>Waiting on your review. Ones the author is fixing sink lower.</span></li>
-            <li>${icon("person")}<span><b>My pull requests</b>You opened them. Each shows what still blocks the merge.</span></li>
-            <li>${icon("binoculars")}<span><b>Watching</b>Everything else open on repositories you watch.</span></li>
-            <li>${icon("buildings")}<span><b>Following</b>Repositories you follow, kept apart from your own work.</span></li>
-            <li>${icon("pencil")}<span><b>Drafts</b>Draft pull requests, kept out of the way.</span></li></ul>
-        </div><footer class="settings-form-footer">${steps(2)}${button("Back", "welcome")}${button("Continue", "continue", "settings-primary")}</footer>`;
-        return;
-      }
-      if (onboarding && flow === "done") {
-        const [refresh, buckets, open] = mac ? ["⌘R", "⌘1–⌘5", "⌘↩"] : ["Ctrl+R", "Ctrl+1–5", "Ctrl+Enter"];
-        article.innerHTML = `<div class="settings-welcome settings-hero">
-          <span class="settings-badge" aria-hidden="true">${icon("check")}</span>
-          <h2 id="settings-title">You're in, ${escape(justSignedIn)}</h2>
-          <p class="settings-welcome-subtitle">The first sync pulls every open pull request you author, review or watch. Add more accounts any time in Settings → Accounts.</p>
-          <ul class="settings-keys">
-            <li><kbd>${refresh}</kbd>Refresh</li>
-            <li><kbd>${buckets}</kbd>Switch bucket</li>
-            <li><kbd>${open}</kbd>Open the pull request in a browser</li></ul>
-        </div><footer class="settings-form-footer">${button("Start", "start", "settings-primary")}</footer>`;
-        return;
-      }
-      const form = `<div class="settings-account-form">
-        <h2 id="${onboarding ? "settings-title" : "settings-account-sheet-title"}">${onboarding ? "Connect GitHub" : "Add Account"}</h2>
-        <p class="settings-welcome-subtitle">Choose how to connect your GitHub.com account.</p>
-        ${signInContent()}
-        <footer class="settings-form-footer">
-          ${onboarding ? steps(3) : ""}${button(onboarding ? "Back" : "Cancel", onboarding ? "concepts" : "back")}
-        </footer></div>`;
-      if (onboarding) {
-        article.innerHTML = form;
-      } else {
-        header.innerHTML = heading("Settings", standalone ? "" : action("Done", "close"));
-        article.innerHTML = `${macSettingsPanes()}<dialog class="settings-account-sheet" aria-labelledby="settings-account-sheet-title">
-          ${form}<p class="settings-account-sheet-message" role="status" hidden></p></dialog>`;
-        const sheet = article.querySelector(".settings-account-sheet");
-        sheet.addEventListener("cancel", event => {
-          event.preventDefault();
-          cancelDevice();
-          route("main");
-        });
-        sheet.showModal();
-      }
-      return;
-    }
-    header.innerHTML = heading("MergeRight", "", !onboarding ? button("Cancel", "back", "settings-sheet-cancel") : "");
-    article.innerHTML = group("", row(`<div class="settings-signin-intro"><strong>Connect GitHub</strong>
-      <p>Choose how to connect your GitHub.com account. MergeRight stores your credential in
-        ${android ? "its private storage on this phone" : "the iPhone Keychain"} and talks to GitHub directly.</p>
-      ${signInContent()}</div>`));
-  }
-
-  function signInContent() {
-    if (device) return devicePanel(device, desktop);
-    if (usingToken) {
-      return `<form class="settings-signin-token" data-settings-form="account">
-        <label for="settings-personal-token">Personal access token</label>
-        <input id="settings-personal-token" class="settings-field" type="password" name="token"
-          placeholder="Personal access token" autocomplete="new-password" autocorrect="off" autocapitalize="off" required>
-        ${externalLink("Create a token with the right scopes", tokenCreationURL(desktop))}
-        <div class="settings-control">${action("Sign-in choices", "cancelDevice")}
-          ${desktop ? "" : action("Paste", "pasteToken", "", "settings-text")}
-          <button class="settings-button settings-primary" type="submit" disabled>Add account</button>
-        </div>
-      </form>`;
-    }
-    return `<div class="settings-signin-choices" role="group" aria-label="GitHub sign-in choices">
-      ${action("Sign in with GitHub", "deviceCode", "", "settings-primary", !state.oauthAvailable)}
-      ${action("Use a personal access token", "chooseToken", "", "settings-primary")}
-      ${state.oauthAvailable ? "" : `<p class="settings-small">Sign in with GitHub is unavailable in this build.
-        The build needs a GitHub OAuth app with device flow enabled and its public client ID configured as
-        <code>MERGERIGHT_GITHUB_CLIENT_ID</code>.</p>`}
-    </div>`;
-  }
-
-  function renderList() {
-    const [title, placeholder] = tokenLists[list];
-    header.innerHTML = heading(title, "", `<button type="button" class="settings-button settings-back" data-settings="back">
-      ${icon("back")}<span class="sr-only">‹ Settings</span></button>`);
-    const entries = (state.preferences[list] ?? []).map((item) =>
-      row(`<div class="settings-swipe-content">${escape(item)}</div><button class="settings-button settings-swipe-action" type="button"
-        data-settings="removeToken" data-value="${list}" data-item="${escape(item)}">Delete</button>`, 'data-settings-swipe="token"')).join("");
-    article.innerHTML = (entries ? group("", entries) : "") + group("", row(tokenInput(list, placeholder)));
-  }
-
-  function devicePanel(attempt, mac) {
-    return `<div class="settings-device"><div>Enter this code on ${escape(hostname(attempt.verificationUri))}:</div>
-      <div class="settings-device-code"><code>${escape(attempt.userCode)}</code>${action("Copy", "copyCode")}</div>
-      ${externalLink(mac ? "Open GitHub" : "Open github.com/login/device", attempt.verificationUri)}
-      <div class="settings-small">Waiting for you to authorize… ${action("Cancel", "cancelDevice", "", "settings-text")}</div>
-    </div>`;
   }
 
   function route(next) {
@@ -933,18 +443,6 @@ export function createSettings({ dialog, engine, desktop, mac = desktop, onUpdat
     render();
   }
 
-  function cleanEntry(key, value) {
-    const token = value.trim().toLowerCase();
-    if (!key.endsWith("Repos")) return token;
-    const separator = token.indexOf("://");
-    const parts = token.slice(separator < 0 ? 0 : separator + 3).split("/").filter(Boolean);
-    const segments = separator < 0 ? parts : parts.slice(1, 3);
-    if (segments.length !== 2) return "";
-    const [owner, repo] = segments;
-    const segment = /^[\p{L}\p{N}_.-]+$/u;
-    return segment.test(owner) && (repo === "*" || segment.test(repo)) ? `${owner}/${repo}` : "";
-  }
-
   dialog.addEventListener("close", () => {
     generation++;
     dialog.hidden = false;
@@ -953,7 +451,7 @@ export function createSettings({ dialog, engine, desktop, mac = desktop, onUpdat
     replaceLinear = false;
     docs = undefined;
     pane = "general";
-    article.replaceChildren();
+    ui?.clear();
     onTabVisibilityChange?.();
   });
 
@@ -987,7 +485,9 @@ export function createSettings({ dialog, engine, desktop, mac = desktop, onUpdat
   dialog.addEventListener("change", (event) => {
     const input = event.target;
     const key = input.dataset.preference;
-    if (key) {
+    if (input.dataset.chromeSolid !== undefined) {
+      setSolidChrome(input.checked);
+    } else if (key) {
       const original = state.preferences[key];
       const value = typeof original === "boolean" ? input.type === "checkbox" ? input.checked : input.value === "true" :
         typeof original === "number" ? Number(input.value) : input.value;

@@ -7,6 +7,9 @@
   font-display: swap;
 }
 
+/* Reduce transparency (Settings > Appearance): chrome surfaces turn opaque and drop their blur. */
+:root[data-chrome="solid"] { --chrome-nofilter: none; --chrome-mix: 100%; }
+
 :root {
   color-scheme: light dark;
   /* iOS WebKit otherwise enlarges long text blocks after layout. reading-zoom.js scales text instead. */
