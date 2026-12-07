@@ -144,7 +144,9 @@ rustup target add x86_64-pc-windows-msvc aarch64-pc-windows-msvc
 ```
 
 Start a local Docker engine with Buildx support for `linux/amd64` and `linux/arm64`.
-On Apple Silicon, an engine with Rosetta support speeds up the amd64 build.
+On Apple Silicon, turn on Rosetta for the amd64 build (Colima: `rosetta: true` with
+`vmType: vz` in `~/.colima/default/colima.yaml`). Under QEMU the build is slow and crashes:
+esbuild segfaults (exit 139) or rustc is killed while compiling `gtk`.
 The first build downloads the Ubuntu toolchains. Later releases reuse Docker and Cargo caches.
 
 ```sh
