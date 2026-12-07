@@ -45,8 +45,8 @@
   --phone-material-stroke: var(--chrome-edge, #8885);
   --phone-material-shadow: 0 8px 25px #0004, inset 0 1px 2px #fff2;
   --phone-navigation-inset: 16px;
-  --phone-navigation-control-size: 44px;
-  --phone-navigation-text-size: 17px;
+  --phone-navigation-control-size: var(--chrome-hit-target);
+  --phone-navigation-text-size: var(--chrome-font-nav);
   --phone-navigation-title-weight: 620;
   --phone-search-fill: light-dark(#efeff0, #1c1c1e);
   --phone-tab-height: 62px;
@@ -132,7 +132,7 @@ body.focus-mode:not(.mobile) { --toolbar-offset: 0px; --list-edge: 0px; }
 }
 .toolbar-actions, .layout-picker, .toolbar-center {
   display: flex; align-items: center; background: var(--tool-fill); border-radius: 100px;
-  height: 36px; min-width: 0; border: .5px solid #8883;
+  height: var(--chrome-toolbar-height); min-width: 0; border: .5px solid #8883;
 }
 .toolbar-actions, .layout-picker { padding: 2px; }
 .tool-button {
@@ -724,7 +724,7 @@ button.saved-filter-choice:hover { background: var(--hover); }
 .mobile .org-options:has(#scope-hide[open]) .org-options-main { opacity: .55; transform: scale(.97); transform-origin: top left; }
 .mobile .org-options-main p {
   height: 31px; margin: 0; padding: 3px 0 0 19px;
-  color: var(--muted); font-size: 13px; font-weight: 590;
+  color: var(--muted); font-size: var(--chrome-font-label); font-weight: 590;
 }
 .mobile #scope, .mobile #scope-hidden-owners {
   max-height: var(--org-menu-list-height); overflow: auto; padding-inline-start: 0;
@@ -737,7 +737,7 @@ button.saved-filter-choice:hover { background: var(--hover); }
 }
 .mobile .org-options button span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .mobile .org-options button .org-check { position: absolute; inset-inline-start: -2px; font-size: 13px; }
-.mobile .org-options :is(button, summary):active { background: color-mix(in srgb, var(--text) 10%, transparent); }
+.mobile .org-options :is(button, summary):active { background: var(--chrome-pressed); }
 .mobile #scope-hide { position: absolute; margin: 0; pointer-events: auto; }
 .mobile #scope-hide:not([open]) {
   inset: auto var(--org-menu-gutter) 10px; padding: 9px 0 0; border-top: 1px solid #8884;
@@ -921,7 +921,7 @@ button.saved-filter-choice:hover { background: var(--hover); }
 .mobile .row-menu .ui-icon { font-size: 22px; }
 .mobile .row-menu button:is(:hover, :focus-visible) { outline: none; color: inherit; background: none; }
 .mobile .row-menu button:active, .mobile .row-menu.keyboard-navigation button:focus-visible {
-  color: inherit; background: color-mix(in srgb, var(--text) 10%, transparent);
+  color: inherit; background: var(--chrome-pressed);
 }
 .mobile .swipe-row { position: relative; overflow: hidden; touch-action: pan-y; }
 .mobile .swipe-row > .row { transform: translateX(var(--swipe-offset, 0px)); transition: transform var(--chrome-duration) var(--chrome-ease); background: var(--surface); touch-action: pan-y; }

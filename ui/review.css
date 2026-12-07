@@ -176,7 +176,7 @@
 .detail.has-selection {
   display: flex; flex-direction: column; align-items: stretch; overflow: hidden; min-height: 0;
   background: var(--detail); --review-panel: color-mix(in srgb, var(--detail), var(--text) 7%);
-  --review-rule: color-mix(in srgb, var(--text) 12%, transparent);
+  --review-rule: var(--chrome-hairline);
 }
 .detail .ui-icon { width: 15px; height: 15px; flex-shrink: 0; vertical-align: middle; }
 .detail .review-content { flex: 1; min-width: 0; min-height: 0; overflow: auto; overscroll-behavior: contain; padding: 12px 14px 22px; }
@@ -693,7 +693,7 @@ button.reviewer-chip:hover { color: var(--accent); }
   white-space: normal; overflow-wrap: anywhere; text-align: start;
 }
 .mobile .detail .phone-actions .review-menu :is(.review-control, .merge-methods > summary):active {
-  background: color-mix(in srgb, var(--text) 10%, transparent);
+  background: var(--chrome-pressed);
 }
 .mobile .detail .phone-actions .review-menu .review-control.negative { color: var(--danger); }
 .phone-actions .review-menu > hr { width: 100%; margin: 10px 0; border: 0; border-top: 1px solid #8884; }
@@ -1707,7 +1707,7 @@ body:not(.mobile) .detail .diff-row:has(.diff-comment) .diff-number { cursor: po
 }
 .diff-thread-reply button { min-height: 22px; padding: 2px 6px; border: 0; background: var(--review-panel); }
 .desktop .detail .diff-thread-reply button { min-height: 24px; padding-inline: 12px; }
-.desktop .detail .diff-thread-reply textarea { background: color-mix(in srgb, var(--patch-surface), #000 25%); border-color: color-mix(in srgb, var(--text) 10%, transparent); }
+.desktop .detail .diff-thread-reply textarea { background: color-mix(in srgb, var(--patch-surface), #000 25%); border-color: var(--chrome-pressed); }
 /* Diff thread: the collapsed resolved row is callout (12pt); the status label is caption semibold. */
 .desktop .detail details.diff-thread.resolved:not([open]) > summary { font-size: 12px; gap: 6px; }
 .desktop .detail .diff-thread > header { gap: 7px; }
