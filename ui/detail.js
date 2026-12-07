@@ -2,10 +2,11 @@ import {createRebuiltPatch} from "./rebuilt-patch.js";
 import { createFilePreview, filePreviewKind, renderFilePreview } from "./file-preview.js";
 import { escape, externalLink, markdown, dateLabel, label, login, quoteReply } from "./markup.js";
 import { icon } from "./icons.js";
-import { createDetailLabelPicker, prLabelChip } from "./pr-labels.js";
+import { createDetailLabelPicker } from "./pr-labels.js";
 import { createDetailState } from "./detail-state.js";
 import * as model from "./detail-model.js";
-import { activityDate, avatar, checkState, diffStats, failingCheck, failureTitles, outstandingChangeRequests, runningCheck } from "./detail-model.js";
+import { avatar, checkState, diffStats, failingCheck, failureTitles, outstandingChangeRequests, runningCheck } from "./detail-model.js";
+import { conversationControl as conversationControlModel } from "./detail-model-conversation.js";
 import { confirmWithControls, loadControls } from "./controls.js";
 import {
   changeGroups, commentAnchor, contextColumns, contextSections, createDiffContext, createDiffSearch,
@@ -112,31 +113,6 @@ function activity(item, {inline = false, canQuote = false, formatTime, displayNa
 
 const graphemes = new Intl.Segmenter();
 
-function isLongDescription(body) {
-  if (body.split("\n").filter(Boolean).length > 6) return true;
-  if (body.length <= 320) return false;
-  let count = 0;
-  for (const _ of graphemes.segment(body)) {
-    if (++count > 320) return true;
-  }
-  return false;
-}
-
-
-function pinnedReplies(review, comments) {
-  const plain = text => (text ?? "").replace(/[*_`]/g, "").trim().replace(/\s+/g, " ");
-  const answers = [plain(review.body)];
-  if (!answers[0]) return [];
-  return comments.filter(comment => {
-    if (activityDate(comment) <= activityDate(review)) return false;
-    const quote = (comment.body ?? "").match(/^>[^\r\n]*(?:\r?\n>[^\r\n]*)*/m)?.[0];
-    const quoted = plain(quote?.replace(/^[> ]+/gm, ""));
-    if (!quoted || !answers.some(answer => answer.includes(quoted))) return false;
-    answers.push(plain(comment.body));
-    return true;
-  });
-}
-
 function fileMark(file) {
   if (file.status === "removed" || file.status === "deleted") return "D";
   if (file.status === "changed") return "M";
@@ -234,7 +210,7 @@ export function createDetail({ element, host = element, state: shared = createDe
   let split;
   let wrap = true;
   let hideWhitespace = false;
-  const expandedThreads = new Set();
+  const { expandedThreads } = shared;
   const outdatedExpanded = new Map();
   let outdatedSheetPath;
   let lastCommentAnchor;
@@ -254,6 +230,10 @@ export function createDetail({ element, host = element, state: shared = createDe
   const reviewScopeTitle = "Changes since my last review";
 
   shared.canJumpAnnotation = item => Boolean(annotationTarget(item));
+  shared.replyDraft = thread => drafts.get(shared.selected)?.replies.get(thread);
+  shared.commentDraft = () => drafts.get(shared.selected)?.comment ?? "";
+  shared.phoneFailureCard = () => phoneFailureCard();
+  shared.threadMarkup = thread => renderThread(thread);
 
   function reviewRange() {
     const {lastReviewedSha, updatedSha} = source();
@@ -276,8 +256,6 @@ export function createDetail({ element, host = element, state: shared = createDe
   let changeLanding;
   const changeGroupCache = new Map();
   let diffPreferences;
-  let descriptionExpanded = false;
-  let showingResolved = false;
   let quietStatus = false;
   let previousPage = "conversation";
   const rememberedTabs = new Map();
@@ -526,8 +504,8 @@ export function createDetail({ element, host = element, state: shared = createDe
     diffMenuVisible = false;
     diffSearch.setQuery("");
     quietStatus = false;
-    descriptionExpanded = false;
-    showingResolved = false;
+    shared.descriptionExpanded = false;
+    shared.showingResolved = false;
     shared.focusFolded = true;
     previousPage = "conversation";
     scrollPages.clear();
@@ -576,7 +554,7 @@ export function createDetail({ element, host = element, state: shared = createDe
       shared.tab = route.tab;
       previousPage = route.previousPage;
       bookmarkFilter = route.bookmarkFilter;
-      descriptionExpanded = route.descriptionExpanded;
+      shared.descriptionExpanded = route.descriptionExpanded;
       quietStatus = route.quietStatus;
       if (sameRevision) {
         commit = route.commit;
@@ -852,48 +830,6 @@ export function createDetail({ element, host = element, state: shared = createDe
       displayNames: !mobile && options?.inDiff});
   }
 
-  // Mac thread card: a disclosure row ("Line 12", status, comment count, and the first
-  // comment while closed) over the diff hunk, the comments and an inline Reply/Resolve row.
-  function threadCard(thread, expanded) {
-    const comments = thread.comments ?? [];
-    const first = comments[0];
-    const count = `${comments.length} ${comments.length === 1 ? "comment" : "comments"}`;
-    const status = thread.resolved
-      ? `<span class="thread-card-status resolved">${icon("done", "", "checkmark.circle.fill")}Resolved</span>`
-      : `<span class="thread-card-status">${icon("bubble", "", "bubble.left.fill")}Unresolved</span>`;
-    const draft = drafts.get(shared.selected)?.replies.get(thread.id);
-    const hunk = first?.diffHunk ? `<pre class="thread-card-hunk">${escape(first.diffHunk)}</pre>` : "";
-    const comment = item => `<div class="thread-card-comment"><header>
-      ${avatar(login(item.author), undefined, item.authorAvatar ?? item.author?.avatarUrl)}
-      <strong>${escape(login(item.author))}</strong><small>${relativeAge(item.createdAt)}</small></header>
-      <div class="markdown">${markdown(item.body)}</div></div>`;
-    return `<details class="thread-card ${thread.resolved ? "resolved" : "unresolved"}" ${expanded ? "open" : ""}>
-      <summary>${icon("chevron", "", "chevron.right")}<span class="thread-card-line">${thread.subjectType === "FILE" ? "File comment" : thread.line ? `Line ${escape(lineLabel(thread))}` : "Thread"}</span>
-        ${status}${thread.outdated ? '<span class="muted thread-card-outdated">Outdated</span>' : ""}<small>${count}</small>
-        ${first ? `<span class="thread-card-preview">${escape((first.body ?? "").replace(/[*_`]/g, "").replace(/\s+/g, " "))}</span>` : ""}</summary>
-      <div class="thread-card-body">${hunk}${comments.map(comment).join("")}${threadPageControl(thread)}
-        ${thread.viewerCanReply !== false ? `<form class="diff-thread-reply thread-card-reply" data-write="reply" data-thread="${escape(thread.id)}">
-          <textarea name="body" rows="1" aria-label="Reply" placeholder="Reply…" required>${escape(draft?.body ?? "")}</textarea>
-          <button class="secondary" type="submit" ${draft?.body?.trim() ? "" : "disabled"}>Reply</button>
-          </form>` : ""}
-        ${canResolveThread(thread) ? button(thread.resolved ? "Unresolve" : "Resolve", thread.resolved ? "unresolveThread" : "resolveThread", thread.id) : ""}</div>
-    </details>`;
-  }
-
-  // Unresolved threads: pinned above the timeline, grouped by file in path order.
-  function unresolvedSection(threads) {
-    const files = new Map();
-    for (const thread of threads) {
-      const file = thread.path || "General";
-      files.set(file, [...files.get(file) ?? [], thread]);
-    }
-    const groups = [...files].sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0).map(([file, list]) =>
-      `<div class="thread-group"><p class="thread-group-path">${escape(file)}</p>
-        ${list.sort((a, b) => (a.line ?? 0) - (b.line ?? 0)).map(thread => threadCard(thread, threads.length === 1 || expandedThreads.has(thread.id))).join("")}</div>`).join("");
-    return `<section class="unresolved-threads"><h3>${icon("bubble", "", "exclamationmark.bubble.fill")}
-      ${threads.length} unresolved ${threads.length === 1 ? "thread" : "threads"}</h3>${groups}</section>`;
-  }
-
   const hasTicket = () => model.hasTicket(shared);
 
   const visibleTab = () => model.visibleTab(shared);
@@ -1157,7 +1093,7 @@ export function createDetail({ element, host = element, state: shared = createDe
       </div>
       ${mobile && onDetail ? actionBar(pr) : ""}
       ${mobile && visible && shared.tab === "files" ? fileStepper() : ""}
-      ${!mobile && visible && visibleTab() === "conversation" && !/merged|closed/i.test(shared.data.state ?? pr.state ?? "") ? desktopComment() : ""}
+      ${!mobile && visible && visibleTab() === "conversation" && !/merged|closed/i.test(shared.data.state ?? pr.state ?? "") ? '<div data-island="commentForm"></div>' : ""}
       ${mergeVisible ? mergeConfirmation(pr) : mobile && shared.composer ? '<div data-island="reviewComposer"></div>' : ""}
       ${mobile && shared.tab === "files" && path === outdatedSheetPath && outdatedSheetPath ? outdatedSheet() : ""}
     `, showingTicket);
@@ -1418,197 +1354,11 @@ export function createDetail({ element, host = element, state: shared = createDe
     </div>`;
   }
 
-  function desktopComment() {
-    const value = drafts.get(shared.selected)?.comment ?? "";
-    return `<form class="desktop-comment" data-write="comment">
-      <label><span class="sr-only">Leave a comment</span><textarea name="body" placeholder="Leave a comment…" required>${escape(value)}</textarea></label>
-      <div><small>${mac ? "⌥⌘↵" : "Ctrl+Alt+Enter"} to send</small><button ${value.trim() ? "" : "disabled"}>Comment</button></div></form>`;
-  }
-
-  // Mac draws the gutter symbol on an opaque disc; the icon's own background is its mask.
-  const glyph = name => mobile ? icon(name) : `<span class="timeline-glyph">${icon(name)}</span>`;
-
-  function timelineEvent(item) {
-    const actor = mobile ? login(item.actor) : item.actor?.name || login(item.actor);
-    const age = relativeAge(item.createdAt);
-    const kind = item.__typename ?? item.kind ?? item.type ?? "";
-    if (/ReadyForReview/i.test(kind)) {
-      return `<div class="timeline-event">${glyph("eye")}${avatar(actor, undefined, item.actor?.avatarUrl)}<strong>${escape(actor)}</strong><span>marked this pull request as ready for review</span><small>${age}</small></div>`;
-    }
-    if (kind === "ConvertToDraftEvent") {
-      return `<div class="timeline-event">${glyph("pencil")}${avatar(actor, undefined, item.actor?.avatarUrl)}<strong>${escape(actor)}</strong><span>converted this pull request to draft</span><small>${age}</small></div>`;
-    }
-    if (/LabeledEvent|UnlabeledEvent/i.test(kind) && item.label?.name) {
-      return `<div class="timeline-event">${glyph("tag")}${avatar(actor, undefined, item.actor?.avatarUrl)}<strong>${escape(actor)}</strong><span>${/Unlabeled/i.test(kind) ? "removed" : "added"}</span>
-        ${prLabelChip(item.label)}${mobile ? "" : "<span>label</span>"}<small>${age}</small></div>`;
-    }
-    return "";
-  }
-
-  function commitEvent(commits) {
-    const first = commits[0];
-    const author = typeof first.author === "string" ? first.author
-      : (!mobile && first.author?.name) || first.author?.user?.login || first.author?.login || first.author?.name;
-    const byline = author ? `${avatar(author, undefined, first.author?.avatarUrl ?? first.author?.user?.avatarUrl)}<strong>${escape(author)}</strong>` : "";
-    const age = `<small>${relativeAge(first.createdAt)}</small>`;
-    const shortSha = commit => escape((commit.sha ?? commit.oid ?? "").slice(0, 7));
-    const subject = commit => escape(String(commit.messageHeadline ?? commit.message ?? "").split("\n")[0]);
-    if (commits.length === 1) {
-      return `<div class="timeline-event commit-line">${glyph("branch")}${byline}<span>pushed <code>${shortSha(first)}</code></span>${mobile ? age : ""}
-        <p>${subject(first)}</p>${mobile ? "" : age}</div>`;
-    }
-    return `<details class="timeline-event commit-line"><summary>${glyph("branch")}${byline}<span>pushed ${commits.length} commits</span>${age}</summary>
-      ${commits.map(commit => `<p><code>${shortSha(commit)}</code> ${subject(commit)}</p>`).join("")}</details>`;
-  }
-
-  // Mac review event: a review with no text is one timeline line,
-  // a tinted state symbol, avatar, name and a sentence, not a comment card.
-  function reviewEventRow(item) {
-    const state = String(item.state ?? "").toLowerCase();
-    const [name, symbol, tone, sentence] = {
-      approved: ["doneFilled", "checkmark.circle.fill", "good", "approved these changes"],
-      changes_requested: ["cross", "xmark.circle.fill", "danger", "requested changes"],
-      dismissed: ["back", "arrow.uturn.backward.circle", "neutral", "had a review dismissed"],
-      pending: ["clock", "clock", "orange", "has a pending review"],
-    }[state] ?? ["bubble", "bubble.left", "neutral", "reviewed"];
-    const author = login(item.author);
-    const shown = item.authorName || author.charAt(0).toUpperCase() + author.slice(1);
-    return `<div class="timeline-event review-event"><span class="timeline-glyph tone-${tone}">${icon(name, "", symbol)}</span>${avatar(author, undefined, item.authorAvatar)}<strong>${escape(shown)}</strong><span>${sentence}</span><small>${relativeAge(item.createdAt)}</small></div>`;
-  }
-
-  // iPhone timeline comment: comments, reviews, pinned requests and quote replies.
-  function timelineComment(item, { canQuote = false, reply = false } = {}) {
-    const author = login(item.author);
-    const state = String(item.state ?? "").toLowerCase();
-    const verdict = {approved:"approved", changes_requested:"requested changes", commented:"reviewed", dismissed:"review dismissed"}[state];
-    const bot = item.authorIsBot || item.author?.isBot || author.endsWith("[bot]");
-    const quote = canQuote && item.body?.trim() ? reviewButton("Quote reply", "quoteComment", "reply", {
-      value: item.body, kind: "activity-quote", hiddenTitle: true, symbol: "arrowshape.turn.up.left",
-    }) : "";
-    return `<article class="timeline-comment${reply ? " quote-reply" : ""}">
-      <header>${avatar(author, undefined, item.authorAvatar)}<strong>${escape(author)}</strong>${bot ? '<span class="bot-tag">bot</span>' : ""}${verdict
-        ? `<span class="verdict${state === "changes_requested" ? " negative" : ""}">${verdict}</span>` : ""}<small>${relativeAge(item.createdAt)}</small>${quote}</header>
-      ${item.body?.trim() ? `<div class="markdown">${markdown(item.body)}</div>` : ""}
-    </article>`;
-  }
-
-  // iPhone thread: path link, status label, plain comment rows, Reply and Resolve.
-  function phoneThread(thread) {
-    const draft = drafts.get(shared.selected)?.replies.get(thread.id);
-    const path = thread.path ? `<button type="button" class="thread-path" data-detail="file" data-value="${escape(thread.path)}">
-      <span>${escape(thread.path)}${thread.line ? `:${escape(lineLabel(thread))}` : ""}</span>${icon("chevron")}</button>` : "";
-    const status = thread.resolved
-      ? `<span class="thread-label resolved">${icon("doneFilled", "", "checkmark.circle.fill")}<span class="thread-status">Resolved</span></span>`
-      : `<span class="thread-label unresolved">${icon("bubble", "", "bubble.left.fill")}<span class="thread-status">Unresolved</span></span>`;
-    const outdated = thread.outdated ? '<span class="muted">Outdated</span>' : "";
-    const comments = (thread.comments ?? []).map(item => `<div class="thread-comment">
-      <header>${avatar(login(item.author), undefined, item.authorAvatar)}<strong>${escape(login(item.author))}</strong><small>${relativeAge(item.createdAt)}</small></header>
-      <div class="markdown">${markdown(item.body)}</div></div>`).join("");
-    return `<article class="thread phone-thread ${thread.resolved ? "resolved" : "unresolved"}">
-      ${path}<div class="thread-labels">${status}${outdated}</div>
-      <div class="thread-comments">${comments}${threadPageControl(thread)}</div>
-      <div class="thread-actions">${thread.viewerCanReply !== false ? button("Reply", "replyForm", thread.id) : ""}
-        ${canResolveThread(thread) ? button(thread.resolved ? "Unresolve" : "Resolve",
-          thread.resolved ? "unresolveThread" : "resolveThread", thread.id) : ""}</div>
-      ${thread.viewerCanReply !== false ? `<div data-reply="${escape(thread.id)}" ${draft?.open ? "" : "hidden"}>
-        ${form("reply", "Reply", `data-thread="${escape(thread.id)}"`, "Write a reply…", draft?.body)}</div>` : ""}
-    </article>`;
-  }
-
-
-  function conversation() {
-    const pr = source();
-    const reviews = [...(shared.data.reviews ?? [])].sort((a,b) => activityDate(a) - activityDate(b));
-    const comments = [...(shared.data.comments ?? [])].sort((a,b) => activityDate(a) - activityDate(b));
-    const requests = outstandingChangeRequests(reviews);
-    const requestIds = new Set(requests.map(review => review.id).filter(Boolean));
-    const threads = shared.data.threads ?? [];
-    const unpinned = threads.filter(thread => !requestIds.has(thread.comments?.[0]?.reviewId));
-    const pending = unpinned.filter(thread => !thread.resolved).sort(mobile
-      ? (a,b) => activityDate(a.comments?.[0]) - activityDate(b.comments?.[0])
-      : (a,b) => String(a.path ?? "General").localeCompare(b.path ?? "General") || (a.line ?? 0) - (b.line ?? 0));
-    const settled = unpinned.filter(thread => thread.resolved);
-    const commits = shared.data.commits ?? [];
-    const canQuote = mobile || !/merged|closed/i.test(shared.data.state ?? pr.state ?? "");
-    const renderedReplies = new Set();
-    const pinned = requests.map(review => {
-      const own = review.id ? threads.filter(thread => thread.comments?.[0]?.reviewId === review.id) : [];
-      const submittedAt = activityDate(review);
-      const answered = (submittedAt && pr.headCommittedAt > submittedAt / 1000)
-        || (own.length && own.every(thread => thread.resolved));
-      const note = answered ? `<p class="muted">Answered since — stands until ${escape(login(review.author))} reviews again</p>` : "";
-      const noSummary = !review.body?.trim() && !own.length ? '<p class="muted">No summary.</p>' : "";
-      const replies = pinnedReplies(review, comments).filter(reply => {
-        if (renderedReplies.has(reply)) return false;
-        renderedReplies.add(reply);
-        return true;
-      });
-      if (mobile) return note + timelineComment(review, {canQuote}) + noSummary
-        + own.map(phoneThread).join("") + replies.map(reply => timelineComment(reply, {canQuote, reply: true})).join("");
-      return note + activity(review, {canQuote}) + noSummary
-        + own.map(thread => threadCard(thread, true)).join("")
-        + replies.map(reply => activity(reply, {canQuote})).join("");
-    }).join("");
-    const failed = (shared.data.checks ?? []).filter((item) => failingCheck.test(checkState(item)));
-    const section = (title, contents, extra = "") => `<section class="review-block conversation-card ${extra}"><h3>${title}</h3>${contents}</section>`;
-    const blockers =
-      (mobile && hasFailingChecks(pr) ? phoneFailureCard() : failed.length ? section("Checks failing", failed.map((item) => reviewButton(item.name, "tab", "check", {value:"checks",kind:"negative"})).join("")) : "") +
-      (requests.length ? section("Changes requested", pinned) : "") +
-      (pending.length ? mobile ? section(`Unresolved threads (${pending.length})`, pending.map(phoneThread).join("")) : unresolvedSection(pending) : "") +
-      (pr.conflicted ? section("Conflicts", `<p class="muted">Conflicts with ${escape(pr.baseRef ?? "the base branch")}</p>`) : "");
-    const author = login(shared.data.author ?? pr.author);
-    const displayAuthor = mobile ? author : pr.authorDisplayName || author.charAt(0).toUpperCase() + author.slice(1);
-    // Mac timeline row: the author's 24pt avatar in the gutter beside each comment card.
-    const timelineEntry = item => mobile ? timelineComment(item, {canQuote})
-      : item.state && !item.body?.trim() ? reviewEventRow(item)
-      : `<div class="opening-event">${avatar(login(item.author), undefined, item.authorAvatar)}${activity(item, {canQuote})}</div>`;
-    const timelineReviews = reviews.filter(review => !requests.includes(review) && !requestIds.has(review.id)
-      && (review.body?.trim() || /^(approved|changes_requested)$/i.test(review.state)));
-    const entries = [
-      ...comments.filter(comment => !renderedReplies.has(comment)).map(comment => ({date: activityDate(comment), html: timelineEntry(comment)})),
-      ...timelineReviews.map(review => ({date: activityDate(review), html: timelineEntry(review)})),
-      ...(shared.data.timeline ?? []).map(event => ({date: activityDate(event), html: timelineEvent(event)})),
-      ...commits.map(commit => ({date: activityDate(commit), commits: [commit]})),
-    ].filter(entry => entry.html || entry.commits).sort((a,b) => a.date - b.date);
-    const chronological = [];
-    for (const entry of entries) {
-      const previous = chronological.at(-1);
-      if (entry.commits && previous?.commits) previous.commits.push(...entry.commits);
-      else chronological.push(entry);
-    }
-    const timeline = chronological.map(entry => entry.html ?? commitEvent(entry.commits)).join("");
-    const resolvedLabel = `${settled.length} resolved ${settled.length === 1 ? "thread" : "threads"}`;
-    const resolved = settled.length ? (mobile
-      ? `<button type="button" class="description-toggle" data-detail="resolvedConversation" aria-expanded="${showingResolved}">${showingResolved ? "Hide resolved threads" : resolvedLabel}</button>
-        ${showingResolved ? settled.map(phoneThread).join("") : ""}`
-      : `<details class="settled-threads"><summary>${resolvedLabel}</summary>
-      ${settled.map(thread => renderThread(thread)).join("")}</details>`) : "";
-    const body = shared.data.body || pr.body;
-    const bodyMarkup = markdown(body);
-    const count = chronological.length;
-    const pages = Object.keys(shared.data.conversationPages ?? {}).map(section => conversationControl(section)).join("");
-    const pageControls = pages ? `<div class="activity-actions conversation-pages">${pages}</div>` : "";
-    const panelErrors = Object.entries(shared.data.errors ?? {}).filter(([section]) => section !== "securityAlerts").map(([, failure]) => failure);
-    if (shared.data.linearError && !hasTicket()) panelErrors.push(shared.data.linearError);
-    const errors = panelErrors.map((item) => `<p class="muted">${escape(item.message ?? item)}</p>`).join("");
-    if (mobile) {
-      const history = count || settled.length ? section(`Conversation (${count})`, timeline + resolved, "conversation-history") : "";
-      const longBody = body && isLongDescription(body);
-      const toggle = longBody ? `<button type="button" class="description-toggle" data-detail="description" aria-expanded="${descriptionExpanded}">${descriptionExpanded ? "Less" : "More"}</button>` : "";
-      const description = body ? section("Description", `<div class="markdown${longBody && !descriptionExpanded ? " truncated" : ""}">${bodyMarkup}</div>${toggle}`, "description-card") : "";
-      return blockers + history + pageControls + description + errors;
-    }
-    const opening = `<div class="opening-event">${avatar(displayAuthor, undefined, pr.authorAvatarUrl ?? shared.data?.authorAvatar)}<article><header><strong>${escape(displayAuthor)}</strong> opened this pull request <small>${relativeAge(pr.created)}</small></header>
-      ${body ? `<div class="markdown">${bodyMarkup}</div>` : ""}</article></div>`;
-    return `${blockers}<section class="timeline-panel">${opening}${timeline}${resolved}${pageControls}</section>${errors}`;
-  }
-
+  // The reviewers page (phone chrome) still draws its own "Load more" as a string.
   function conversationControl(section) {
-    const page = shared.data?.conversationPages?.[section];
-    if (!page || page.complete) return "";
-    const name = section === "timeline" ? "timeline events" : section === "threads" ? "review threads" : section;
-    return page.cursor ? button(`Load more ${name}`, "conversationPage", section)
-      : `<small class="muted">Some ${escape(name)} are unavailable.</small>`;
+    const control = conversationControlModel(shared, section);
+    return !control ? "" : control.cursor ? button(`Load more ${control.name}`, "conversationPage", section)
+      : `<small class="muted">Some ${escape(control.name)} are unavailable.</small>`;
   }
 
   async function loadConversationPage(section, threadId) {
@@ -2686,7 +2436,7 @@ ${escape(text)}</pre>` : "";
       case "reviewers": return reviewersPanel();
       case "ticket": return ticketSlot;
       case "stack": return stackSection();
-      default: return conversation();
+      default: return '<div data-island="conversation"></div>';
     }
   }
 
@@ -2792,7 +2542,7 @@ ${escape(text)}</pre>` : "";
     if (!mobile || !shared.selected || !shared.data) return;
     const {updatedSha: head, baseRef: base} = source();
     return {id: shared.selected, head, base, tab: shared.tab, previousPage, commit, commitFiles, path, bookmarkFilter,
-      descriptionExpanded, quietStatus, position: scrollPosition(), pages: [...scrollPages], folds: [...fileFolds]};
+      descriptionExpanded: shared.descriptionExpanded, quietStatus, position: scrollPosition(), pages: [...scrollPages], folds: [...fileFolds]};
   }
 
   function inlineKey(filePath) { return JSON.stringify([commit, filePath]); }
@@ -2912,8 +2662,8 @@ ${escape(text)}</pre>` : "";
         shared.composer = undefined;
         mergeVisible = false;
         break;
-      case "description": descriptionExpanded = !descriptionExpanded; break;
-      case "resolvedConversation": showingResolved = !showingResolved; break;
+      case "description": shared.descriptionExpanded = !shared.descriptionExpanded; break;
+      case "resolvedConversation": shared.showingResolved = !shared.showingResolved; break;
       case "quiet": quietStatus = !quietStatus; break;
       case "focusFold": shared.focusFolded = !shared.focusFolded; break;
       case "tab":

@@ -2,13 +2,15 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
 import { createDetail } from "../ui/detail.js";
+import { conversationView } from "../ui/detail-model-conversation.js";
 import { checksView, rankBadge, rankLines, relativeAge, source, tabEntries } from "../ui/detail-model.js";
 import { composerView } from "../ui/detail-model-drafts.js";
 import { reviewerRoster, reviewerStatuses } from "../ui/reviewer-picker.js";
 
-// The header, desktop tab strip and checks list are Vue sections (ui/components), which Node cannot
+// The header, tab strip, checks list and conversation are Vue sections (ui/components), which Node cannot
 // load. These read what they render from the shared detail state through ui/detail-model.js.
 const selectedTab = open => tabEntries(open.state).find(tab => tab.selected)?.id;
+const conversation = open => conversationView(open.state);
 const checkRows = open => checksView(open.state).groups.flatMap(([, rows]) => rows);
 
 function detailScreen(platform, firstDetailTab, focused = false, engineOverride, onSelect, gestures) {
@@ -245,8 +247,8 @@ for (const platform of ["desktop", "mobile"]) {
     const unlinked = await open("unlinked");
     assert.doesNotMatch(unlinked, /data-ticket-view|data-value="ticket"/);
     assert.ok(!tabEntries(open.state).some(tab => tab.id === "ticket"));
-    assert.match(unlinked, /A pull request description/);
-    if (platform === "desktop") assert.match(unlinked, /class="desktop-comment"/);
+    assert.equal(conversation(open).body, "A pull request description");
+    if (platform === "desktop") assert.match(unlinked, /data-island="commentForm"/);
   });
 }
 
@@ -489,10 +491,10 @@ test("iPhone detail times out in place and ignores the superseded response after
   assert.match(await open.click("reload"), /Loading conversation/);
   requests[0]("Stale description");
   await initial;
-  assert.doesNotMatch(open.html(), /Stale description/);
+  assert.equal(open.state.data, undefined, "the superseded response paints nothing");
   requests[1]("Current description");
   await new Promise(resolve => setImmediate(resolve));
-  assert.match(open.html(), /Current description/);
+  assert.equal(conversation(open).body, "Current description");
   assert.doesNotMatch(open.html(), /Could not load|Loading conversation/);
 });
 
@@ -507,7 +509,8 @@ test("iPhone detail offers retry after a failed request and keeps the PR selecte
     return { pr: { id, title: "Current PR" }, body: "The description is back." };
   });
   assert.match(await open("review", { title: "Current PR" }), /Current PR[\s\S]*The account is offline\.[\s\S]*Try again/);
-  assert.match(await open.click("reload"), /The description is back\./);
+  await open.click("reload");
+  assert.equal(conversation(open).body, "The description is back.");
 });
 
 test("iPhone restores the tab's file route only for the captured PR revision", async () => {
@@ -660,11 +663,12 @@ for (const platform of ["desktop", "mobile"]) {
     await open("late");
     open.linkIssue("late");
     assert.match(await open.click("reload"), /data-ticket-view/);
-    assert.match(await open.click("tab", "conversation"), /A pull request description/);
+    await open.click("tab", "conversation");
+    assert.equal(conversation(open).body, "A pull request description");
     assert.doesNotMatch(await open.click("reload"), /data-ticket-view/);
     await open("other");
     const reopened = await open("late");
-    if (platform === "desktop") assert.match(reopened, /A pull request description/);
+    if (platform === "desktop") assert.equal(conversation(open).body, "A pull request description");
     else assert.match(reopened, /data-ticket-view/);
   });
 }
@@ -677,15 +681,14 @@ test("a cache hit paints before the network settles; a previous request cannot r
   const first = open("one");
   pending.get("cachedDetailone")(row("one", "First cached response"));
   await new Promise(resolve => setImmediate(resolve));
-  assert.match(open.html(), /First cached response/);
+  assert.equal(conversation(open).body, "First cached response");
   const second = open("two");
   pending.get("detailtwo")(row("two", "Second live response"));
   await second;
   pending.get("cachedDetailtwo")(row("two", "Second late cache"));
   pending.get("detailone")(row("one", "First late response"));
   await first;
-  assert.match(open.html(), /Second live response/);
-  assert.doesNotMatch(open.html(), /Second late cache|First late response/);
+  assert.equal(conversation(open).body, "Second live response");
 });
 
 test("selected CI repaints the existing check panel and a late detail cannot restore old checks", async () => {
@@ -719,7 +722,8 @@ test("selected CI repaints the existing check panel and a late detail cannot res
   await pending;
   assert.equal(liveRequests, 1);
   assert.deepEqual(names(), ["Completed work"]);
-  assert.match(await open.click("tab", "conversation"), /Original conversation remains/);
+  await open.click("tab", "conversation");
+  assert.match(conversation(open).body, /Original conversation remains/);
 });
 
 for (const platform of ["desktop", "mobile"]) {
@@ -902,13 +906,16 @@ test("a selected PR reloads when its head or base changes", async () => {
     };
   });
   revision = { updatedSha: "head-one", baseRef: "main" };
-  assert.match(await open("selected", revision), /head-one on main/);
+  await open("selected", revision);
+  assert.match(conversation(open).body, /head-one on main/);
   await open("selected", revision);
   assert.equal(loads, 1);
   revision = { updatedSha: "head-one", baseRef: "release" };
-  assert.match(await open("selected", revision), /head-one on release/);
+  await open("selected", revision);
+  assert.match(conversation(open).body, /head-one on release/);
   revision = { updatedSha: "head-two", baseRef: "release" };
-  assert.match(await open("selected", revision), /head-two on release/);
+  await open("selected", revision);
+  assert.match(conversation(open).body, /head-two on release/);
   assert.equal(loads, 3);
 });
 
@@ -1025,10 +1032,15 @@ test("preview Retry only reissues a matching current file error", async () => {
 test("only long iPhone descriptions start folded and opening another PR resets More", async () => {
   const open = detailScreen("mobile", "ticket", false, async (action, {id}) =>
     action === "cachedDetail" ? null : {pr: { id, author: "person" }, body: id === "brief" ? "Short." : "Long text. ".repeat(36)});
-  assert.match(await open("long"), /data-detail="description" aria-expanded="false">More/);
-  assert.match(await open.click("description"), /data-detail="description" aria-expanded="true">Less/);
-  assert.doesNotMatch(await open("brief"), /data-detail="description"/);
-  assert.match(await open("long"), /data-detail="description" aria-expanded="false">More/);
+  const folded = () => [conversation(open).longBody, conversation(open).descriptionExpanded];
+  await open("long");
+  assert.deepEqual(folded(), [true, false]);
+  await open.click("description");
+  assert.deepEqual(folded(), [true, true]);
+  await open("brief");
+  assert.deepEqual(folded(), [false, false]);
+  await open("long");
+  assert.deepEqual(folded(), [true, false]);
 });
 
 test("iPhone uses the ranked action for watched and requested PRs", async () => {
@@ -1099,8 +1111,8 @@ for (const platform of ["desktop", "mobile"]) {
     open.applyChecks({...update, revision:2, rollup:"failure",
       checks:[...checks, {name:"integration", state:"failure"}]}, {...pr, mergeStatus:denied});
     const failure = open.html();
-    if (platform === "mobile") assert.match(failure, /Why it failed/);
-    else assert.match(failure, /Checks failing/);
+    if (platform === "mobile") assert.equal(conversation(open).phoneFailures, true);
+    else assert.deepEqual(conversation(open).failedChecks.map(item => item.name), ["integration"]);
     assert.doesNotMatch(failure, /merge-confirmation-title|data-detail="mergeWithUnfinishedChecks"|merge-prominent/);
     await submit();
     assert.equal(writes.length, 1);
@@ -1782,12 +1794,14 @@ for (const [platform, index] of [["desktop", 0], ["mobile", 1]]) {
       calls.push([action, payload]);
       return [{checkId: "run", checkName: name, headline, category, excerpt, stepName, logUrl: url}];
     });
-    const waiting = await open("failure");
+    await open("failure");
     const phone = platform === "mobile";
-    if (phone) assert.match(waiting, /Reading logs/);
+    if (phone) assert.match(open.state.phoneFailureCard(), /Reading logs/);
     else assert.equal(checksView(open.state).groups[0][1][0].pending, true);
     await new Promise(resolve => setImmediate(resolve));
-    const seen = await open.click("tab", phone ? "conversation" : "checks");
+    const tabbed = await open.click("tab", phone ? "conversation" : "checks");
+    // The phone failure card is still a string; the Conversation tab embeds it.
+    const seen = phone ? open.state.phoneFailureCard() : tabbed;
     if (phone) {
       assert.ok(seen.includes(headline));
       assert.ok(seen.includes(`data-category="${category}"`));
@@ -1798,7 +1812,8 @@ for (const [platform, index] of [["desktop", 0], ["mobile", 1]]) {
         [headline, category, url, false, true]);
     }
     if (phone) {
-      assert.ok(seen.indexOf("Why it failed") < seen.indexOf("Changes requested"));
+      assert.ok(seen.includes("Why it failed"));
+      assert.deepEqual([conversation(open).phoneFailures, conversation(open).pinned.length], [true, 1]);
       assert.match(seen, /All checks · 1 failing, 1 passed/);
       assert.doesNotMatch(seen, /<pre class="check-log">/);
     } else {
@@ -1809,7 +1824,7 @@ for (const [platform, index] of [["desktop", 0], ["mobile", 1]]) {
       assert.deepEqual([row.report.stepName, row.duration.text, row.excerpt], [stepName, "1m 0s", excerpt.join("\n")]);
     }
     const toggled = await open.click("toggleFailure", "run");
-    assert.equal(toggled.includes('<pre class="check-log">'), phone);
+    assert.equal((phone ? open.state.phoneFailureCard() : toggled).includes('<pre class="check-log">'), phone);
     if (!phone) assert.equal(checkRows(open).find(item => item.item.id === "run").shown, false);
     await open.click("copyFailure", "run");
     if (phone) assert.match(await open.click("tab", "checks"), /data-check-panel/);
@@ -1845,33 +1860,32 @@ for (const platform of ["desktop", "mobile"]) {
   test(platform + " pins a standing request and its replies ahead of the chronological Conversation", async () => {
     const fixture = JSON.parse(readFileSync(new URL("./fixtures/conversation.json", import.meta.url), "utf8"));
     const open = detailScreen(platform, "conversation", false, async action => action === "detail" ? fixture : null);
-    const html = await open(fixture.pr.id, fixture.pr);
-    const pinned = html.indexOf("<h3>Changes requested</h3>");
-    const unresolved = platform === "mobile" ? html.indexOf("<h3>Unresolved threads (1)</h3>")
-      : html.indexOf('class="unresolved-threads"');
-    const history = html.indexOf(platform === "mobile" ? "<h3>Conversation (10)</h3>" : 'class="timeline-panel"');
-    assert.ok(pinned >= 0 && pinned < unresolved && unresolved < history);
-    const pinnedHtml = html.slice(pinned, unresolved);
-    assert.match(pinnedHtml, /<strong>Dana<\/strong>[\s\S]*?<strong>input marker<\/strong>/);
-    assert.equal((pinnedHtml.match(/class="thread(?:-card)? (?:phone-thread )?(?:un)?resolved"/g) ?? []).length, 2);
-    if (platform === "desktop") assert.match(html.slice(unresolved, history), /1 unresolved thread<\/h3>[\s\S]*Line 6[\s\S]*2 comments/);
-    assert.match(pinnedHtml, /<p>Request thread marker\.<\/p>[\s\S]*?<p>Request resolved thread marker\.<\/p>[\s\S]*?<p>First answer marker\.<\/p>[\s\S]*?<p>Second answer marker\.<\/p>/);
-    assert.match(html.slice(unresolved, history), /Other unresolved marker\.[\s\S]*Reply in another review/);
+    await open(fixture.pr.id, fixture.pr);
+    const view = conversation(open);
+    // The Conversation section renders these in order (blockers, then the timeline); the browser
+    // contract checks the markup.
+    const [request] = view.pinned;
+    assert.equal(view.pinned.length, 1);
+    assert.match(request.review.body, /input marker/);
+    assert.deepEqual(request.own.map(thread => [thread.id, thread.resolved]), [["own-open", false], ["own-closed", true]]);
+    assert.deepEqual(request.replies.map(reply => reply.body.split("\n\n").at(-1)), ["First answer marker.", "Second answer marker."]);
+    assert.deepEqual(view.pending.map(thread => thread.id), ["independent"]);
+    assert.deepEqual(view.groups.map(([file, list]) => [file, list.map(thread => thread.id)]), [["other.ts", ["independent"]]]);
+    assert.equal(view.settled.length, 0, "a pinned request's resolved thread stays out of the timeline");
 
-    const timeline = html.slice(history);
-    assert.doesNotMatch(timeline, /(?:Request thread marker|Request resolved thread marker|First answer marker|Second answer marker|resolved thread[s<])|>Pending<\//);
-    const markers = ["Earlier quote stays chronological.", "Bot verdict marker.", "pushed 2 commits", "First commit marker.",
-      "Second commit marker.", "Unrelated comment marker.", "label-marker", "Withdrawn request marker.",
-      "converted this pull request to draft", "99aaff0", "Later commit marker.",
-      // iPhone TimelineCommentView says the verdict as a lowercase phrase; Mac ReviewEventRow
-      // draws a review with no text as one line, "approved these changes".
-      platform === "mobile" ? ">approved</span>" : ">approved these changes</span>", "Later neutral review marker."];
-    let previous = -1;
-    for (const marker of markers) {
-      const current = timeline.indexOf(marker);
-      assert.ok(current > previous, marker);
-      previous = current;
-    }
+    const kinds = platform === "mobile" ? "comment" : "opening";
+    const shown = view.timeline.map(({ kind, item, row }) => kind === "commits" ? row.commits.map(commit => commit.subject).join("|")
+      : kind === "event" ? row.text : kind === "review" ? "review:approved" : item.body.split("\n\n").at(-1));
+    assert.equal(view.timeline.length, 10);
+    assert.deepEqual(shown, ["Earlier quote stays chronological.", "Bot verdict marker.", "First commit marker.|Second commit marker.",
+      "Unrelated comment marker.", "added", "Withdrawn request marker.", "converted this pull request to draft", "Later commit marker.",
+      // iPhone shows a textless review as a comment row with a verdict phrase; Mac draws one
+      // line, "approved these changes".
+      platform === "mobile" ? "" : "review:approved", "Later neutral review marker."]);
+    assert.equal(view.timeline[0].kind, kinds);
+    assert.equal(view.timeline[4].row.label.name, "label-marker");
+    assert.equal(view.timeline[7].row.commits[0].sha, "99aaff0");
+    assert.equal(view.timeline[2].row.commits.length, 2);
   });
 }
 
@@ -2238,7 +2252,7 @@ test("a moved pull request loads its new revision without a sync, and retries a 
   assert.deepEqual(moved.calls(), ["detailFiles", "detail", "detailFiles"]);
   assert.deepEqual(moved.files().map(({ headSha, onlyMissing }) => [headSha, onlyMissing]), [["old", true], ["new", undefined]],
     "the second request names the revision the view shows, so the engine syncs first");
-  assert.match(moved.html(), /Body at new/);
+  assert.equal(conversation(moved).body, "Body at new");
   await moved("selected", { updatedSha: "new", baseRef: "main" });
   assert.deepEqual(moved.calls(), ["detailFiles", "detail", "detailFiles"], "the list's newer row does not reload the view");
 
