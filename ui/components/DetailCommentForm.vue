@@ -1,5 +1,5 @@
 <script setup>
-import { computed } from "vue";
+import { computed } from "./detail-computed.js";
 
 // The Mac "Leave a comment" box under the conversation. Typing is tracked by detail.js's input
 // handler, which keeps the draft and the button state; this only paints the starting value.

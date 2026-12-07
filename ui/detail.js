@@ -1,111 +1,38 @@
 import {createRebuiltPatch} from "./rebuilt-patch.js";
-import { createFilePreview, filePreviewKind, renderFilePreview } from "./file-preview.js";
-import { escape, externalLink, markdown, dateLabel, label, login, quoteReply } from "./markup.js";
-import { icon } from "./icons.js";
+import { createFilePreview, filePreviewKind } from "./file-preview.js";
+import { escape, externalLink } from "./markup.js";
 import { createDetailLabelPicker } from "./pr-labels.js";
 import { createDetailState } from "./detail-state.js";
 import * as model from "./detail-model.js";
 import * as fileModel from "./detail-model-files.js";
-import { startsFolded } from "./detail-model-files.js";
 import * as mergeModel from "./detail-model-merge.js";
-import { activityDate, avatar, checkState, diffStats, failingCheck, outstandingChangeRequests } from "./detail-model.js";
-import { failureText } from "./detail-model-phone.js";
-import { confirmWithControls, loadControls } from "./controls.js";
+import { checkState, failingCheck } from "./detail-model.js";
+import { paneLayout } from "./detail-model-layout.js";
+import { loadControls } from "./controls.js";
 import {
-  changeGroups, commentAnchor, contextColumns, contextSections, createDiffContext, createDiffSearch,
-  createDiffStream, edgeStep, fileOrder, filesConflictingWithBase, fileTreeRows, headerKey,
-  highlightFile, lineAnchor, observePreviewImages, patchColumns, patchRows, patchState,
-  renderPatch, revealLabel, rowsPerChunk, stepFile, walkChange,
+  changeGroups, contextColumns, createDiffContext, createDiffSearch, createDiffStream,
+  observePreviewImages, patchColumns, patchRows, walkChange,
 } from "./vendor/hunkwork/index.js";
 import { createMentionSuggestions } from "./mentions.js";
-import { canReview as canReviewPr, clearSentDraft, hasQueuedDraft as hasDraftLines, isOpen, resetDraft, selectDraft } from "./detail-model-drafts.js";
+import { canReview as canReviewPr, hasQueuedDraft as hasDraftLines, isOpen, selectDraft } from "./detail-model-drafts.js";
 import { createFileIndicators } from "./file-indicators.js";
-import { createReviewerPicker, reviewerRoster, reviewerStatuses } from "./reviewer-picker.js";
-import { countFileThreads, fileScopes, filesNamedByChecks, filterFileList, newFileListMemory } from "./file-tree.js";
+import { createReviewerPicker, reviewerRoster } from "./reviewer-picker.js";
+import { newFileListMemory } from "./file-tree.js";
 import { observeAttachments } from "./attachment.js";
-import { createReadingZoom, zoomKeyStep } from "./reading-zoom.js";
-import { fileListDivider, installFileListResizing } from "./pane-resize.js";
-import { mountSplitScroll, splitScrollbars } from "./split-scroll.js";
-
-import {lineTarget, lineLabel} from "./diff-comment.js";
+import { createReadingZoom } from "./reading-zoom.js";
+import { installFileListResizing } from "./pane-resize.js";
+import { mountSplitScroll } from "./split-scroll.js";
 import * as diffModel from "./detail-model-diff.js";
-import { button, createDiffStreamMarkup, reviewButton } from "./detail-diff-stream.js";
-import {captureIphoneInlineSheet, openIphoneInlineSheet} from "./iphone-inline.js";
+import { createDiffStreamMarkup } from "./detail-diff-stream.js";
+import { captureIphoneInlineSheet, openIphoneInlineSheet } from "./iphone-inline.js";
+import { threadMarkup } from "./detail-thread-markup.js";
+import { createCommands } from "./detail-commands.js";
+import { createDetailMenu } from "./detail-menu.js";
+import { installEvents } from "./detail-events.js";
+import { installPhoneGestures } from "./detail-gestures.js";
 
 // Matches github::REVISION_CHANGED: the pull request moved while it was loading.
 const revisionChanged = "The pull request revision changed. Sync the inbox and try again.";
-
-
-function commentAuthor(item, displayNames) {
-  return (displayNames && (item.authorName || item.author?.displayName || item.author?.name)) || login(item.author);
-}
-
-function authorMonogram(name) {
-  return name.split(/[ _-]+/).filter(Boolean).slice(0, 2)
-    .map(word => graphemes.segment(word).containing(0).segment).join("").toUpperCase() || "?";
-}
-
-function form(kind, title, attributes = "", placeholder = "Write a comment…", body = "") {
-  return `<form data-write="${kind}" ${attributes}>
-    <label><span class="sr-only">${escape(placeholder)}</span><textarea name="body" placeholder="${escape(placeholder)}" required>${escape(body)}</textarea></label>
-    <div class="activity-actions"><button class="primary">${escape(title)}</button></div>
-  </form>`;
-}
-
-function threadPageControl(thread) {
-  const page = thread.commentsPage;
-  if (!page || page.complete) return "";
-  return page.cursor ? button("Load more replies", "threadComments", thread.id)
-    : '<small class="muted">Some replies are unavailable.</small>';
-}
-
-function canResolveThread(thread) {
-  return (thread.resolved ? thread.viewerCanUnresolve : thread.viewerCanResolve) !== false;
-}
-
-function threadMarkup(thread, { reply = true, inDiff = false, inSheet = false, showOutdated = true, expanded = false, fixed = false, anchor, draftReply, inlineReply = false, formatTime, displayNames = false } = {}) {
-  reply &&= thread.viewerCanReply !== false;
-  const first = thread.comments?.[0];
-  const resolvedSummary = first ? `Resolved — ${commentAuthor(first, displayNames)}: ${Array.from((first.body ?? "").replace(/\s+/g, " ")).slice(0,80).join("")}` : "Resolved thread";
-  const pathLabel = `${thread.path || "Review thread"}${thread.line ? `:${lineLabel(thread)}` : ""}`;
-  const fixedCard = fixed || inDiff && (!thread.resolved || inSheet);
-  const card = fixedCard ? "article" : "details";
-  const heading = fixedCard ? "header" : "summary";
-  const resolve = canResolveThread(thread) ? button(thread.resolved ? inDiff ? "Unresolve" : "Reopen thread" : inDiff ? "Resolve" : "Resolve thread",
-    thread.resolved ? "unresolveThread" : "resolveThread", thread.id) : "";
-  const replyControl = reply ? button("Reply", "replyForm", thread.id) : "";
-  const inlineComposer = `<form class="diff-thread-reply" data-write="reply" data-thread="${escape(thread.id)}">
-    <textarea name="body" rows="1" aria-label="Reply" placeholder="Reply…" required>${escape(draftReply?.body ?? "")}</textarea>
-    <button class="secondary" type="submit" ${draftReply?.body?.trim() ? "" : "disabled"}>Reply</button>${resolve}</form>`;
-  return `<${card} ${anchor ? `data-thread-anchor="${escape(anchor)}"` : ""} class="thread ${inDiff ? "diff-thread " : ""}${thread.resolved ? "resolved" : "unresolved"}" ${inDiff && !fixedCard ? `data-resolved-thread="${escape(thread.id)}"` : ""} ${!fixedCard && (!thread.resolved || expanded) ? "open" : ""}>
-    <${heading}>${inDiff ? icon(thread.resolved ? "done" : "bubble", "", thread.resolved ? "checkmark.circle.fill" : "bubble.left.fill") : ""}
-      ${inDiff && !fixedCard ? `<span class="resolved-summary">${escape(resolvedSummary)}</span>` : ""}
-      ${inDiff ? "" : `<span>${escape(pathLabel)}</span>`}
-      ${inDiff && thread.subjectType === "FILE" ? '<span>File comment</span>' : ""}
-      <span class="thread-status">${thread.resolved ? "Resolved" : "Unresolved"}</span>${showOutdated && thread.outdated ? ' <span class="muted">Outdated</span>' : ""}</${heading}>
-    <div class="thread-body">${(thread.comments ?? []).map(item => activity(item, {inline: inDiff, formatTime, displayNames})).join("")}${threadPageControl(thread)}
-      ${inlineReply && reply ? inlineComposer : `<div class="activity-actions">${inDiff ? replyControl + resolve : resolve + replyControl}</div>
-        ${reply ? `<div data-reply="${escape(thread.id)}" ${draftReply?.open ? "" : "hidden"}>
-          ${form("reply", "Reply", `data-thread="${escape(thread.id)}"`, "Write a reply…", draftReply?.body)}</div>` : ""}`}
-    </div>
-  </${card}>`;
-}
-
-function activity(item, {inline = false, canQuote = false, formatTime, displayNames = false} = {}) {
-  const author = commentAuthor(item, displayNames);
-  const quote = canQuote && item.body?.trim() ? reviewButton("Quote reply", "quoteComment", "back", {
-    value: item.body, kind: "activity-quote", hiddenTitle: true,
-  }) : "";
-  return `<article class="activity">
-    <header>${inline ? avatar(author, displayNames ? authorMonogram(author) : undefined, item.authorAvatar ?? item.author?.avatarUrl) : ""}<strong>${escape(author)}</strong>
-      ${item.state ? `<span class="tag">${escape(label(item.state))}</span>` : ""}
-      <small>${formatTime ? formatTime(item) : externalLink(dateLabel(item.createdAt), item.url)}</small>${quote}
-    </header><div class="markdown">${markdown(item.body)}</div>
-  </article>`;
-}
-
-const graphemes = new Intl.Segmenter();
-
 
 function annotationLine(lines, annotation) {
   let start = 0;
@@ -118,22 +45,25 @@ function annotationLine(lines, annotation) {
   return lines[start]?.right <= annotation.endLine ? lines[start] : undefined;
 }
 
-export function createDetail({ element, host = element, state: shared = createDetailState(), mountIslands, engine, onClose, onUpdate, onSelect, onSwipePR, rowFor, onApprovalHeld, onApprovalUndone,
-  loadPilot = loadControls, getDesktopMenu,
-  loadTicketView = () => import("./screens/ticket-view-entry.js") }) {
+// The load layer of the detail pane. DetailPane.vue draws whatever `state` holds; this opens a pull
+// request, loads its detail, files and ticket, and publishes them into the state. Commands, the
+// delegated listeners, the context menus and the phone gestures live in ./detail-*.js and share
+// this closure through `ctx`. repaint() resolves once the pane has patched, so callers can focus
+// or scroll the new DOM; `flush` (Vue's nextTick in the app) says when that is.
+export function createDetail({ element, state: shared = createDetailState(), flush = () => Promise.resolve(), engine, onClose, onUpdate, onSelect, onSwipePR, rowFor, onApprovalHeld, onApprovalUndone,
+  loadPilot = loadControls, getDesktopMenu }) {
+
   let loadedSummary;
   let loadTimer;
-  let retryRoute;
-  let request = 0;
-  let resynced;
   const fileListMemories = new Map();
+  // What the load layer, the commands and the listeners share besides the state.
+  const session = { request: 0, resynced: undefined, retryRoute: undefined, lastCommentAnchor: undefined,
+    changeLanding: undefined, scopeRequest: 0, previousPage: "conversation", contextRenderPending: false,
+    suppressedFileSwipe: undefined, copiedTimer: undefined };
   const { expandedThreads } = shared;
-  let lastCommentAnchor;
-  let message = "";
   let mergeInfoRequest = 0;
   const { diagnostics, expandedCheckDetails, toggledFailures, drafts, inlineDrafts } = shared;
   const annotationRows = new WeakMap();
-  let scopeRequest = 0;
 
   shared.canJumpAnnotation = item => Boolean(annotationTarget(item));
   shared.replyDraft = thread => drafts.get(shared.selected)?.replies.get(thread);
@@ -148,10 +78,8 @@ export function createDetail({ element, host = element, state: shared = createDe
   let selectedChecks;
   let failureRevision;
   const diffSearch = createDiffSearch();
-  let changeLanding;
   const changeGroupCache = new Map();
   let diffPreferences;
-  let previousPage = "conversation";
   const rememberedTabs = new Map();
   const scrollPages = new Map();
   const scopePaths = new Map();
@@ -173,11 +101,7 @@ export function createDetail({ element, host = element, state: shared = createDe
   let plainDiff = "";
   let splitScroll;
   let splitScope;
-  let contextRenderPending = false;
   const contextInteraction = "form :focus, dialog[open], .pull-diff-options[open]";
-  let detailMenu;
-  let suppressedFileSwipe;
-  const copiedTimers = new WeakMap();
   const mentions = createMentionSuggestions({
     context: () => ({id: shared.selected, viewers: shared.viewerLogins, people: [
       {login: source().author, name: source().authorDisplayName},
@@ -197,33 +121,29 @@ export function createDetail({ element, host = element, state: shared = createDe
   const diffContext = createDiffContext({
     readText: request => engine("fileText", request),
     onReady() {
-      if (element.querySelector(contextInteraction)) contextRenderPending = true;
-      else render();
+      if (element.querySelector(contextInteraction)) session.contextRenderPending = true;
+      else void repaint();
     },
   });
   const fileIndicators = createFileIndicators({engine, onChange: refreshFailureAndFileIndicators});
   const rebuilt = createRebuiltPatch({ engine, onChange() {
-    if (changeLanding?.path === shared.path && shared.tab === "files") {
-      const { direction, arriving } = changeLanding;
-      changeLanding = undefined;
+    if (session.changeLanding?.path === shared.path && shared.tab === "files") {
+      const { direction, arriving } = session.changeLanding;
+      session.changeLanding = undefined;
       if (stepChange(direction, arriving)) return;
     }
-    const position = scrollPosition();
-    render();
-    restoreScroll(position);
+    void repaint(scrollPosition());
   } });
   const filePreview = createFilePreview({ engine, onChange({id, path: filePath, headSha, baseRef}) {
     const pr = source();
     if (id !== shared.selected || pr.updatedSha !== headSha || pr.baseRef !== baseRef || shared.tab !== "files" || shared.commit) return;
     if (stream.refreshItem(JSON.stringify([filePath, "body"]))) return;
     if (filePath !== shared.path) return;
-    const position = scrollPosition();
-    render();
-    restoreScroll(position);
+    void repaint(scrollPosition());
   } });
   const diffMarkup = createDiffStreamMarkup({
     state: shared, rebuilt, filePreview, diffContext, renderThread, annotationsFor, inlineKey,
-    message: () => message, streamScope: () => streamScope(),
+    message: () => shared.message, streamScope: () => streamScope(),
     streamFiles,
   });
   const { buildStreamItems, prepareStreamFile, effectiveFile, searchableFiles, filePanel } = diffMarkup;
@@ -248,87 +168,138 @@ export function createDetail({ element, host = element, state: shared = createDe
     trigger: reviewerTrigger,
   });
 
-  let ticketHost, ticketView, ticketMount;
-  const ticketSlot = '<div class="ticket-view" data-ticket-view></div>';
-  const currentTicket = () => shared.data?.linear?.issue ?? shared.data?.linear;
 
-  function updateTicketView(visible) {
-    const snapshot = {
-      visible, issue: currentTicket(), error: shared.data?.linearError ?? (!shared.data ? shared.error : undefined),
-      pending: Boolean(shared.data?.ticketPending ?? (!shared.data && shared.loading)),
-      url: source().ticketUrl ?? source().ticket?.url,
-    };
-    if (ticketView) return ticketView.update(snapshot);
-    if (!visible || ticketMount) return;
-    const host = ticketHost;
-    ticketMount = Promise.resolve().then(loadTicketView).then(({ mountTicketView }) => {
-      if (ticketHost !== host) return;
-      ticketView = mountTicketView(host, {
-        mac, mobile, loadPilot,
-        getIssue: currentTicket,
-        getPullRequest: () => shared.selected,
-        write: (kind, payload) => engine("write", { ...payload, kind }),
-        reload: () => load(undefined, true),
-      });
-      updateTicketView(host.isConnected);
-    }).catch(cause => {
-      if (ticketHost !== host) return;
-      host.textContent = "Could not load the Linear ticket view.";
-      console.warn(host.textContent, cause);
-    }).finally(() => {
-      if (ticketHost === host) ticketMount = undefined;
-    });
-  }
 
-  // Vue sections (header, tab strip, checks list) mount into [data-island] placeholders the markup
-  // leaves; each repaint replaces the placeholders, so mount the new ones and unmount the old.
-  const islandHosts = new Set();
-  function syncIslands() {
-    // What the action bar and merge sheet read that detail.js keeps in its closure.
-    shared.message = message;
-    shared.defaultMergeMethod = shared.settings.defaultMergeMethod;
-    shared.failures = fileIndicators.failureState();
-    if (!mountIslands) return;
-    for (const old of islandHosts) {
-      if (old.isConnected) continue;
-      islandHosts.delete(old);
-      mountIslands.unmount(old);
-    }
+  shared.ticket = {
+    mac, mobile, loadPilot,
+    getIssue: () => model.currentTicket(shared),
+    getPullRequest: () => shared.selected,
+    write: (kind, payload) => engine("write", { ...payload, kind }),
+    reload: () => load(undefined, true),
+  };
+
+  // Work that waits for the pane to patch: scroll to restore, the zoom key, the capture of the
+  // phone line-comment sheet (rebuilt with the diff stream), the menu whose origin gets focus.
+  const pending = { waiting: false, scroll: undefined, readingKey: undefined, inlineSheet: undefined, splitOffsets: undefined, restoreMenu: undefined };
+  let splitScrollEvents;
+
+  // What a repaint needs before the DOM patches: the file indicators and the diff's stream items.
+  function prepare() {
+    if (shared.data && (shared.tab === "checks" || !mobile && shared.tab === "files" || mobile && hasFailingChecks(source()) && visibleTab() === "conversation")) {
+      selectCheckIndicators(shared.tab === "files");
+    } else fileIndicators.select();
     publishIndicators();
-    for (const island of host.querySelectorAll("[data-island]")) {
-      islandHosts.add(island);
-      mountIslands.mount(island, island.dataset.island, { phone: "phone" in island.dataset });
+    session.contextRenderPending = false;
+    plainDiff = "";
+    const open = menu.current();
+    pending.restoreMenu = open?.id === shared.selected && open?.generation === session.request && open?.tab === shared.tab ? open : undefined;
+    menu.close();
+    mentions.clear();
+    pending.splitOffsets = splitScroll?.offsets();
+    splitScroll = undefined;
+    stream.suspend();
+    streamItems = [];
+    if (!shared.selected || shared.tab !== "files" || !shared.path) {
+      clearTimeout(streamTimer);
+      diffContext.select();
+    }
+    if (!shared.selected || shared.tab !== "files" || !shared.path || shared.fileContents !== undefined || isFolded(shared.path)) rebuilt.select(null);
+    if (!shared.selected || shared.tab !== "files" || !shared.path || shared.fileContents !== undefined || isFolded(shared.path) || !visiblePreviewKind()) filePreview.select(null);
+    pending.inlineSheet = mobile ? captureIphoneInlineSheet(element) : undefined;
+    document.body.classList.toggle("detail-open", Boolean(shared.selected));
+    if (!shared.selected) {
+      document.body.classList.remove("detail-destination");
+      return;
+    }
+    const pr = source();
+    const finalBlock = shared.mergeVisible && mergeConfirmationBlock(pr);
+    if (finalBlock) {
+      shared.mergeVisible = undefined;
+      shared.message = finalBlock;
+    }
+    const onDetail = shared.tab === "conversation" || shared.tab === "ticket";
+    publishPhone(pr, onDetail);
+    document.body.classList.toggle("detail-destination", mobile && !onDetail);
+    shared.comparing = shared.loading && followsComparison(session.retryRoute) && !shared.commit && !shared.scopeNotice;
+    pending.readingKey = paneLayout(shared).readingKey;
+    if (!shared.data || visibleTab() !== "files" || shared.comparing) return;
+    const files = scopedFiles();
+    const bookmarks = shared.data.bookmarks ?? [];
+    const chosen = files.find((file) => file.path === shared.path);
+    if (!chosen) return;
+    if (typeof document.createElement === "function") {
+      prepareStreamFile(chosen, 400);
+      streamItems = buildStreamItems(streamFiles(files), bookmarks);
+    } else {
+      // No browser (Node tests): draw the file as one string so its side effects still run.
+      plainDiff = diffMarkup.filePanel(chosen, bookmarks);
     }
   }
 
-  // Leave the already mounted ticket and its scroll container connected while
-  // refreshing the surrounding PR chrome. Moving a focused textarea through a
-  // detached fragment dismisses the keyboard on WebKit.
-  function paintDetail(markup, showingTicket) {
-    if (showingTicket && ticketHost?.parentElement && host.contains(ticketHost)) {
-      const next = document.createElement("template");
-      next.innerHTML = markup;
-      let old = ticketHost;
-      let replacement = next.content.querySelector("[data-ticket-view]");
-      while (old !== host) {
-        while (old.previousSibling) old.previousSibling.remove();
-        while (old.nextSibling) old.nextSibling.remove();
-        while (replacement.previousSibling) old.before(replacement.parentNode.firstChild);
-        while (replacement.nextSibling) old.parentNode.append(replacement.nextSibling);
-        old = old.parentElement;
-        replacement = replacement.parentNode;
-        if (old !== host && replacement.nodeType === 1) {
-          for (const { name, value } of replacement.attributes) old.setAttribute(name, value);
-        }
-      }
-    } else {
-      host.innerHTML = markup;
-      const slot = showingTicket ? host.querySelector("[data-ticket-view]") : null;
-      if (slot && ticketHost) slot.replaceWith(ticketHost);
-      else if (slot) ticketHost = slot;
+  function repaint(scroll) {
+    prepare();
+    if (scroll !== undefined) pending.scroll = scroll;
+    pending.waiting = true;
+    shared.paints++;
+    return flush();
+  }
+
+  // DetailPane calls this after each patch. `diff` is DetailDiff's scroller, when the pane has one.
+  shared.afterPaint = ({ diff }) => {
+    // A modal sheet (composer, merge confirmation, outdated comments) opens when it first appears.
+    for (const dialog of element.querySelectorAll("dialog.review-sheet:not([open])")) dialog.showModal();
+    if (!pending.waiting) return;
+    pending.waiting = false;
+    syncFileDivider?.();
+    const key = pending.readingKey;
+    readingZoom.mount(shared.selected ? element.querySelector(".review-content") : undefined, key, shared.settings[key]);
+    if (!shared.selected) return;
+    if (diff) attachStream(diff);
+    if (mobile && shared.inlineTarget) openIphoneInlineSheet(element, pending.inlineSheet);
+    labelPicker.position();
+    reviewerPicker.position();
+    const fileRows = element.querySelector(".mac-file-rows");
+    if (fileRows) fileRows.scrollTop = shared.fileListState.scroll;
+    applyDiffFind();
+    paintChangeWalk();
+    const origin = pending.restoreMenu;
+    pending.restoreMenu = undefined;
+    if (origin && document.activeElement === document.body) {
+      (origin.value ? menu.fileListButton(origin.value) : element.querySelector(".header-title h2"))?.focus({preventScroll:true});
     }
-    updateTicketView(Boolean(showingTicket && ticketHost));
-    syncIslands();
+    if (pending.scroll !== undefined) restoreScroll(pending.scroll);
+    pending.scroll = undefined;
+  };
+
+  // hunkwork draws into DetailDiff's scroller, which persists across patches: reset what a fresh
+  // scroller started with (sticky heading, page width, split scrollbars) before attaching.
+  function attachStream(host) {
+    const fontSize = Number(shared.settings.diffFontSize ?? 12);
+    const scope = streamScope();
+    const sticky = element.querySelector(".diff-stream-sticky");
+    if (sticky) {
+      sticky.innerHTML = "";
+      delete sticky.dataset.streamFile;
+      sticky.hidden = true;
+    }
+    host.style.removeProperty("--diff-page-width");
+    splitScrollEvents?.abort();
+    splitScrollEvents = new AbortController();
+    if (!shared.wrap && shared.split) {
+      splitScroll = mountSplitScroll(host, splitScope === scope ? pending.splitOffsets : undefined, splitScrollEvents.signal);
+      splitScope = scope;
+    } else if (!shared.wrap) {
+      const columns = searchableFiles().reduce((widest, file) =>
+        Math.max(widest, patchColumns(file, shared.hideWhitespace), contextColumns(diffContext.state(scope, file, shared.hideWhitespace)?.expansion)), 0);
+      const paneWidth = (columns + (mobile ? 6 : 10)) * fontSize * 0.61 + 32;
+      if (columns) host.style.setProperty("--diff-page-width", `${paneWidth}px`);
+    }
+    stream.attach(host, scope, streamItems, shared.path, JSON.stringify([host.clientWidth, shared.split, shared.wrap, shared.hideWhitespace, shared.settings.diffFontSize]));
+    updateStreamFile(shared.path, host.scrollLeft > 0);
+  }
+
+  function applyPendingContext() {
+    if (session.contextRenderPending && !element.querySelector(contextInteraction)) void repaint();
   }
 
   async function open(id, row, route) {
@@ -340,7 +311,7 @@ export function createDetail({ element, host = element, state: shared = createDe
       if (!changedHead && !changedBase) {
         if (route?.ticket) {
           changeTab("ticket");
-          render();
+          void repaint();
         }
         const changedTicket = row && row.ticketUrl !== loadedSummary?.ticketUrl;
         const changedBucket = mobile && row?.bucket && row.bucket !== loadedSummary?.bucket;
@@ -352,7 +323,7 @@ export function createDetail({ element, host = element, state: shared = createDe
           void loadMergeInfo({queueOnly: true});
         }
         if (changedConflict) {
-          if (!row.conflicted && message === finalMergeBlock(source())) message = "";
+          if (!row.conflicted && shared.message === finalMergeBlock(source())) shared.message = "";
           shared.summary = row;
           syncInboxConflict();
         }
@@ -364,7 +335,7 @@ export function createDetail({ element, host = element, state: shared = createDe
         return;
       }
       if (mobile && !route) {
-        if (followsComparison(retryRoute)) route = retryRoute;
+        if (followsComparison(session.retryRoute)) route = session.retryRoute;
         else if (shared.data) route = { ...phoneRoute(), followRevision: true, diffPosition: shared.commit ? undefined : stream.capturePosition() };
       }
     }
@@ -379,15 +350,13 @@ export function createDetail({ element, host = element, state: shared = createDe
     rebuilt.clear();
     filePreview.clear();
     shared.renderedMarkdown.clear();
-    ticketView?.unmount();
-    ticketHost = ticketView = ticketMount = undefined;
-    if (shared.selected !== id) resynced = undefined;
+    if (shared.selected !== id) session.resynced = undefined;
     shared.selected = id;
     shared.summary = row;
     shared.data = undefined;
     shared.error = undefined;
-    retryRoute = undefined;
-    message = "";
+    session.retryRoute = undefined;
+    shared.message = "";
     shared.tab = "ticket";
     shared.path = undefined;
     shared.fileListState = (mobile ? undefined : fileListMemories.get(id)) ?? newFileListMemory();
@@ -398,10 +367,10 @@ export function createDetail({ element, host = element, state: shared = createDe
     }
     shared.fileFolds.clear();
     shared.changePosition = undefined;
-    changeLanding = undefined;
+    session.changeLanding = undefined;
     changeGroupCache.clear();
     expandedThreads.clear();
-    lastCommentAnchor = undefined;
+    session.lastCommentAnchor = undefined;
     shared.outdatedExpanded.clear();
     shared.outdatedSheetPath = undefined;
     selectDraft(shared, id);
@@ -417,12 +386,12 @@ export function createDetail({ element, host = element, state: shared = createDe
     shared.descriptionExpanded = false;
     shared.showingResolved = false;
     shared.focusFolded = true;
-    previousPage = "conversation";
+    session.previousPage = "conversation";
     scrollPages.clear();
     scopePaths.clear();
     shared.commit = undefined;
     shared.commitFiles = undefined;
-    scopeRequest++;
+    session.scopeRequest++;
     shared.scopeNotice = "";
     selectedChecks = undefined;
     shared.bookmarkFilter = false;
@@ -436,8 +405,8 @@ export function createDetail({ element, host = element, state: shared = createDe
       shared.wrap = undefined;
       await load(route);
     } else {
-      request++;
-      render();
+      session.request++;
+      void repaint();
     }
   }
 
@@ -462,7 +431,7 @@ export function createDetail({ element, host = element, state: shared = createDe
         (!shared.summary?.updatedSha || route.head === shared.summary.updatedSha) && (!shared.summary?.baseRef || route.base === shared.summary.baseRef);
       if (!sameRevision && !route.followRevision) return false;
       shared.tab = route.tab;
-      previousPage = route.previousPage;
+      session.previousPage = route.previousPage;
       shared.bookmarkFilter = route.bookmarkFilter;
       shared.descriptionExpanded = route.descriptionExpanded;
       shared.quiet = route.quietStatus;
@@ -516,45 +485,42 @@ export function createDetail({ element, host = element, state: shared = createDe
   function renderStatusUpdate() {
     // Replacing a focused WebKit form would interrupt its keyboard and text selection.
     if (element.querySelector(contextInteraction) && !(shared.mergeVisible && mergeConfirmationBlock(source()))) {
-      contextRenderPending = true;
+      session.contextRenderPending = true;
       if (!mobile && shared.data && shared.tab === "files") {
         selectCheckIndicators();
         refreshMacFileIndicators();
       }
       return;
     }
-    const scroll = scrollPosition();
-    render();
-    restoreScroll(scroll);
+    void repaint(scrollPosition());
   }
 
-  async function load(route = shared.data ? undefined : retryRoute, waitForTicket = false) {
-    const generation = ++request;
+  async function load(route = shared.data ? undefined : session.retryRoute, waitForTicket = false) {
+    const generation = ++session.request;
     const id = shared.selected;
     // Swiping through the inbox keeps the overview available even on PRs awaiting re-review.
     const initialOpen = !shared.data && !route;
-    const initialScopeRequest = scopeRequest;
+    const initialScopeRequest = session.scopeRequest;
     loadedSummary = shared.summary;
     let scroll = route?.followRevision ? 0 : scrollPosition();
     clearTimeout(loadTimer);
     shared.loading = true;
     shared.error = undefined;
-    retryRoute = route;
-    render();
+    session.retryRoute = route;
+    void repaint();
     if (mobile && !shared.data) {
       loadTimer = setTimeout(() => {
-        if (generation !== request || shared.data) return;
+        if (generation !== session.request || shared.data) return;
         shared.error = "The request did not come back.";
         shared.loading = false;
-        render();
+        void repaint();
       }, 10_000);
     }
     if (!shared.data) {
       engine("cachedDetail", { id }).then((cached) => {
-        if (!cached || generation !== request || !shared.loading || shared.data) return;
+        if (!cached || generation !== session.request || !shared.loading || shared.data) return;
         const resumed = displayData(cached, route);
-        render();
-        if (resumed) restoreScroll(route.position);
+        void repaint(resumed ? route.position : undefined);
       }).catch(() => {}); // The network request handles cache misses and read failures.
     }
     // Files and the ticket don't depend on the conversation, so all three start together.
@@ -566,7 +532,7 @@ export function createDetail({ element, host = element, state: shared = createDe
       ticket: settle(engine("detailTicket", { id })) };
     try {
       const next = await engine("detail", { id });
-      if (generation !== request) return;
+      if (generation !== session.request) return;
       if (next === null) {
         await onUpdate();
         return;
@@ -591,7 +557,7 @@ export function createDetail({ element, host = element, state: shared = createDe
       if (moved) void onUpdate();
       const pr = source();
       const followComparison = mobile && followsComparison(route) &&
-        (route.head !== pr.updatedSha || route.base !== pr.baseRef) && initialScopeRequest === scopeRequest;
+        (route.head !== pr.updatedSha || route.base !== pr.baseRef) && initialScopeRequest === session.scopeRequest;
       if (followComparison) {
         if (reviewRange()) {
           await selectDiffScope(reviewRange(), route.path);
@@ -603,7 +569,7 @@ export function createDetail({ element, host = element, state: shared = createDe
         }
       } else if (reviewingChanges() && shared.commit !== reviewRange()) {
         await selectDiffScope("");
-      } else if (initialOpen && initialScopeRequest === scopeRequest && isOpen(pr) && !pr.mine &&
+      } else if (initialOpen && initialScopeRequest === session.scopeRequest && isOpen(pr) && !pr.mine &&
           pr.updatedSha && pr.updatedSha !== pr.lastReviewedSha &&
           (pr.tier === 3 || pr.rerequested || (pr.bucket === "needsMyReview" && pr.lastReviewedSha))) {
         shared.tab = "files";
@@ -614,17 +580,16 @@ export function createDetail({ element, host = element, state: shared = createDe
         }
       }
       if (waitForTicket) await ticketRefresh;
-      if (generation === request) retryRoute = undefined;
+      if (generation === session.request) session.retryRoute = undefined;
     } catch (cause) {
-      if (generation !== request) return;
+      if (generation !== session.request) return;
       shared.error = String(cause);
     } finally {
-      if (generation === request) {
+      if (generation === session.request) {
         clearTimeout(loadTimer);
         shared.loading = false;
         const latestScroll = waitForTicket && visibleTab() === "ticket" ? scrollPosition() : scroll;
-        render();
-        restoreScroll(latestScroll);
+        void repaint(latestScroll);
       }
     }
   }
@@ -660,8 +625,8 @@ export function createDetail({ element, host = element, state: shared = createDe
   async function resync(id) {
     const {updatedSha: head, baseRef: base} = source();
     const key = JSON.stringify([id, head, base]);
-    if (resynced === key) return false;
-    resynced = key;
+    if (session.resynced === key) return false;
+    session.resynced = key;
     await onUpdate(); // Local state only: a sync may already hold a newer row, which re-opens.
     if (shared.selected === id && source().updatedSha === head && source().baseRef === base) await load();
     return true;
@@ -679,13 +644,11 @@ export function createDetail({ element, host = element, state: shared = createDe
 
   // The engine returns the conversation first; files and the Linear ticket follow on their own.
   function loadPending(id, loaded, early, generation) {
-    const sameDetail = () => shared.selected === id && generation === request && shared.data === loaded;
+    const sameDetail = () => shared.selected === id && generation === session.request && shared.data === loaded;
     const fill = (apply) => {
       if (!sameDetail()) return;
       apply();
-      const scroll = scrollPosition();
-      render();
-      restoreScroll(scroll);
+      void repaint(scrollPosition());
     };
     // The early file request ran against the old row when the conversation moved it.
     // The early request is reused only for exactly the revision the conversation came back
@@ -775,22 +738,6 @@ export function createDetail({ element, host = element, state: shared = createDe
     return [...anchors.values()];
   }
 
-  // The phone overview is Vue: the header, banners and overview sections mount into these placeholders.
-  function phoneOverview() {
-    return `
-      <div data-island="header" data-phone></div>
-      <div data-island="banners"></div>
-      <div data-island="phoneOverview"></div>`;
-  }
-
-  function detailLoadStatus() {
-    // Keep the header and overview up and spin only where the conversation goes. The overview sits
-    // in .reading-content, at the reading zoom, so it does not grow when the detail lands.
-    if (!shared.loading && !shared.error) return "";
-    return `${shared.loading && mobile && ["conversation", "ticket"].includes(shared.tab)
-      ? `<div class="reading-content">${phoneOverview()}</div>` : ""}<div data-island="loadStatus"></div>`;
-  }
-
   // The closure-owned inputs the phone sections read through the shared state, published before
   // each paint: navigation context, merge status for the verdict, and the stack chain.
   function publishPhone(pr, onDetail) {
@@ -802,129 +749,6 @@ export function createDetail({ element, host = element, state: shared = createDe
       chain: stackItems().map(item => ({...item, ...rowFor?.(item.id)})),
     };
   }
-
-  function render() {
-    if (shared.data && (shared.tab === "checks" || !mobile && shared.tab === "files" || mobile && hasFailingChecks(source()) && visibleTab() === "conversation")) {
-      selectCheckIndicators(shared.tab === "files");
-    } else fileIndicators.select();
-    contextRenderPending = false;
-    plainDiff = "";
-    const menu = detailMenu;
-    const restoreMenuOrigin = menu?.id === shared.selected && menu?.generation === request && menu?.tab === shared.tab;
-    closeDetailMenu();
-    mentions.clear();
-    const splitOffsets = splitScroll?.offsets();
-    splitScroll = undefined;
-    stream.suspend();
-    streamItems = [];
-    if (!shared.selected || shared.tab !== "files" || !shared.path) {
-      clearTimeout(streamTimer);
-      diffContext.select();
-    }
-    if (!shared.selected || shared.tab !== "files" || !shared.path || shared.fileContents !== undefined || isFolded(shared.path)) rebuilt.select(null);
-    if (!shared.selected || shared.tab !== "files" || !shared.path || shared.fileContents !== undefined || isFolded(shared.path) || !visiblePreviewKind()) filePreview.select(null);
-    const focusedField = document.activeElement?.matches?.("[data-diff-find], [data-file-filter]") ? document.activeElement : undefined;
-    shared.expandedReview = element.querySelector(".phone-review-composer.expanded")?.getAttribute("aria-label");
-    const focusedDivider = document.activeElement?.matches?.(fileListDivider);
-    const focusedDiff = document.activeElement?.matches?.(".diff-stream-scroll") &&
-      element.contains(document.activeElement);
-    const inlineSheet = mobile ? captureIphoneInlineSheet(element) : undefined;
-    element.classList.toggle("files-view", Boolean(shared.selected) && shared.tab === "files");
-    element.classList.toggle("diff-view", Boolean(shared.selected && shared.path) && shared.tab === "files");
-    element.classList.toggle("has-selection", Boolean(shared.selected));
-    document.body.classList.toggle("detail-open", Boolean(shared.selected));
-    if (!shared.selected) {
-      document.body.classList.remove("detail-destination");
-      paintDetail("", false);
-      syncFileDivider?.();
-      readingZoom.mount();
-      return;
-    }
-    const pr = source();
-    const finalBlock = shared.mergeVisible && mergeConfirmationBlock(pr);
-    if (finalBlock) {
-      shared.mergeVisible = undefined;
-      message = finalBlock;
-    }
-    const onDetail = shared.tab === "conversation" || shared.tab === "ticket";
-    publishPhone(pr, onDetail);
-    document.body.classList.toggle("detail-destination", mobile && !onDetail);
-    const focused = !mobile && document.body.classList.contains("focus-mode");
-    const visible = Boolean(shared.data);
-    const phoneDiff = mobile && shared.tab === "files" && shared.path && visible;
-    const showingTicket = visibleTab() === "ticket";
-    const readingKey = (visible || mobile && shared.loading || showingTicket) && onDetail
-      ? mobile || visibleTab() === "conversation" ? "conversationZoom" : "ticketZoom"
-      : undefined;
-    paintDetail(`
-      ${mobile ? '<div data-island="phoneNavigation"></div>' : `
-        ${focused ? reviewButton(`#${pr.number ?? ""} ${pr.title ?? ""}`, "focusFold", shared.focusFolded ? "down" : "chevron", {kind:"focus-strip"}) : ""}
-        ${!focused || !shared.focusFolded ? `<div data-island="header"></div><div data-island="banners"></div><div data-island="actionBar"></div>${shared.composer && !shared.mergeVisible ? '<div data-island="reviewComposer"></div>' : ""}<div data-island="tabs"></div>` : ""}
-      `}
-      ${phoneDiff && shared.commit && !reviewingChanges() ? `<div class="phone-commit-banner">${icon("merge", "", "arrow.triangle.branch")}
-        <span>Commit ${escape(shared.commit.slice(0, 7))} only · comment on all commits</span></div>` : ""}
-      ${phoneDiff ? '<div data-island="diffFind" data-phone></div><div data-island="outdated"></div><div data-island="diffMenu"></div>' : ""}
-      <p class="review-message" role="status" ${message ? "" : "hidden"}>${escape(message)}</p>
-      <div class="review-content ${mobile && !onDetail ? "phone-destination" : ""}" aria-busy="${shared.loading}">
-        ${visible ? `${shared.error ? `<p class="error">${escape(shared.error)} ${button("Retry", "reload")}</p>` : ""}
-          ${readingKey ? '<div class="reading-content">' : ""}${mobile && onDetail ? phoneOverview() : ""}${panel()}${readingKey ? "</div>" : ""}` :
-          showingTicket ? `<div class="reading-content">${mobile ? phoneOverview() : ""}${ticketSlot}</div>` : detailLoadStatus()}
-      </div>
-      ${mobile && onDetail ? '<div data-island="actionBar"></div>' : ""}
-      ${mobile && visible && shared.tab === "files" ? '<div data-island="fileStepper"></div>' : ""}
-      ${!mobile && visible && visibleTab() === "conversation" && !/merged|closed/i.test(shared.data.state ?? pr.state ?? "") ? '<div data-island="commentForm"></div>' : ""}
-      ${shared.mergeVisible ? '<div data-island="mergeConfirmation"></div>' : mobile && shared.composer ? '<div data-island="reviewComposer"></div>' : ""}
-      ${mobile && shared.tab === "files" && shared.path === shared.outdatedSheetPath && shared.outdatedSheetPath ? '<div data-island="outdatedSheet"></div>' : ""}
-    `, showingTicket);
-    syncFileDivider?.();
-    if (focusedDivider) element.querySelector(fileListDivider)?.focus({ preventScroll: true });
-    readingZoom.mount(element.querySelector(".review-content"), readingKey, shared.settings[readingKey]);
-    const note = element.querySelector(".review-composer .composer-message");
-    if (note) {
-      note.textContent = message;
-      note.hidden = !message;
-    }
-    const dialog = element.querySelector("dialog.review-sheet");
-    if (dialog) {
-      dialog.showModal();
-    }
-    const host = element.querySelector(".diff-stream-scroll");
-    if (host) {
-      const fontSize = Number(shared.settings.diffFontSize ?? 12);
-      const scope = streamScope();
-      if (!shared.wrap && shared.split) {
-        splitScroll = mountSplitScroll(host, splitScope === scope ? splitOffsets : undefined);
-        splitScope = scope;
-      } else if (!shared.wrap) {
-        const columns = searchableFiles().reduce((widest, file) =>
-          Math.max(widest, patchColumns(file, shared.hideWhitespace), contextColumns(diffContext.state(scope, file, shared.hideWhitespace)?.expansion)), 0);
-        const paneWidth = (columns + (mobile ? 6 : 10)) * fontSize * 0.61 + 32;
-        if (columns) host.style.setProperty("--diff-page-width", `${paneWidth}px`);
-      }
-      stream.attach(host, scope, streamItems, shared.path, JSON.stringify([host.clientWidth, shared.split, shared.wrap, shared.hideWhitespace, shared.settings.diffFontSize]));
-      updateStreamFile(shared.path, host.scrollLeft > 0);
-      if (focusedDiff) host.focus({ preventScroll: true });
-    }
-    if (mobile && shared.inlineTarget) openIphoneInlineSheet(element, inlineSheet);
-    labelPicker.position();
-    reviewerPicker.position();
-    const fileRows = element.querySelector(".mac-file-rows");
-    if (fileRows) fileRows.scrollTop = shared.fileListState.scroll;
-    applyDiffFind();
-    paintChangeWalk();
-    if (focusedField) {
-      const field = element.querySelector(focusedField.matches("[data-file-filter]") ? "[data-file-filter]" : "[data-diff-find]");
-      field?.focus({ preventScroll: true });
-      if (focusedField.selectionStart != null) {
-        field?.setSelectionRange(focusedField.selectionStart, focusedField.selectionEnd, focusedField.selectionDirection);
-      }
-    }
-    if (restoreMenuOrigin && document.activeElement === document.body) {
-      const origin = menu.value ? fileListButton(menu.value) : element.querySelector(".header-title h2");
-      origin?.focus({preventScroll:true});
-    }
-  }
-
 
   const hasRunningChecks = (pr) => model.hasRunningChecks(shared, pr);
   const finishedMergeState = (pr) => mergeModel.finishedMergeState(shared, pr);
@@ -968,6 +792,8 @@ export function createDetail({ element, host = element, state: shared = createDe
   function publishIndicators() {
     const next = fileIndicators.state();
     if (next.failures !== shared.indicators.failures || next.basePaths !== shared.indicators.basePaths) shared.indicators = next;
+    const failures = fileIndicators.failureState();
+    if (failures !== shared.failures) shared.failures = failures;
   }
   const fileListInfo = fileFiles => { publishIndicators(); return fileModel.fileListInfo(shared, fileFiles); };
 
@@ -1046,125 +872,6 @@ export function createDetail({ element, host = element, state: shared = createDe
 
   const fileList = (fileFiles, info) => { publishIndicators(); return fileModel.fileList(shared, fileFiles, info); };
 
-  function fileListButton(filePath) {
-    return [...element.querySelectorAll(".mac-file-row [data-detail=file]")].find(row => row.dataset.value === filePath);
-  }
-
-  function showTitleMenu(origin, x, y, keyboard = false) {
-    void showDetailMenu("Pull request title actions", [["copyTitle", "Copy Title", "link"]], origin, x, y, keyboard);
-  }
-
-  function showFileMenu(row, x, y, keyboard) {
-    const value = row.dataset.fileRow;
-    const marked = (shared.data.bookmarks ?? []).includes(value);
-    void showDetailMenu("Changed file actions", [
-      ["copyFilePath", "Copy path"],
-      ["bookmark", marked ? "Remove bookmark" : "Bookmark"],
-      ["browseFiles", "Open in browser"],
-    ], row.querySelector("[data-detail=file]"), x, y, keyboard, value);
-  }
-
-  function closeDetailMenu(restoreFocus = false) {
-    detailMenu?.close(restoreFocus);
-  }
-
-  async function showDetailMenu(label, entries, origin, x, y, keyboard, value) {
-    if (!origin || !shared.selected || (mobile && detailMenu?.origin === origin)) return;
-    closeDetailMenu();
-    const id = shared.selected;
-    const generation = request;
-    const listeners = new AbortController();
-    let host;
-    let unmount;
-    const menu = detailMenu = { id, generation, tab: shared.tab, origin, value, close: finish };
-    function finish(restoreFocus) {
-      if (detailMenu !== menu) return;
-      detailMenu = undefined;
-      listeners.abort();
-      unmount?.();
-      host?.remove();
-      if (restoreFocus && origin.isConnected) origin.focus({preventScroll:true});
-    }
-    const isCurrent = () => detailMenu === menu && shared.selected === id && request === generation && origin.isConnected;
-    const items = entries.map(([action, label, glyph]) => ({
-      label,
-      ...(mobile && { glyph: icon(glyph) }),
-      onSelect() {
-        if (!isCurrent()) return menu.close(false);
-        menu.close(true);
-        void run(undefined, async () => {
-          await command(action, value);
-          // Bookmark reloads the file list; restore the row if focus was lost during that reload.
-          if (action === "bookmark" && shared.selected === id && request === generation + 1 && document.activeElement === document.body) {
-            fileListButton(value)?.focus({preventScroll:true});
-          }
-        });
-      },
-    }));
-    // Reka owns desktop dismissal after it mounts. The phone host also accepts
-    // outside taps without blocking the underlying detail controls.
-    const capture = { capture: true, signal: listeners.signal };
-    document.addEventListener("pointerdown", event => {
-      if (!host?.contains(event.target)) menu.close(false);
-    }, capture);
-    window.addEventListener("keydown", event => {
-      if (event.key !== "Escape" || host?.contains(event.target)) return;
-      event.preventDefault();
-      event.stopPropagation();
-      menu.close(true);
-    }, capture);
-    window.addEventListener("blur", () => menu.close(false), { signal: listeners.signal });
-    try {
-      if (mobile) {
-        const pilot = await loadPilot();
-        if (!isCurrent()) return finish(false);
-        host = document.createElement("div");
-        host.className = "row-menu phone-menu-surface detail-phone-menu";
-        host.classList.toggle("keyboard-navigation", keyboard);
-        host.addEventListener("keydown", event => {
-          if (event.key === "Tab" && !event.defaultPrevented) finish(true);
-        });
-        host.style.setProperty("--menu-x", `${x}px`);
-        host.style.setProperty("--menu-y", `${y}px`);
-        document.body.append(host);
-        unmount = pilot.mountPhoneRowMenu(host, {
-          label, items,
-          onClose: () => finish(true),
-          onReady() {
-            if (!isCurrent()) return finish(false);
-            host.style.setProperty("--menu-width", `${host.offsetWidth}px`);
-            host.style.setProperty("--menu-height", `${host.offsetHeight}px`);
-          },
-        });
-        return;
-      }
-      const desktopMenu = await getDesktopMenu();
-      if (!isCurrent()) return finish(false);
-      listeners.abort();
-      desktopMenu.open({ label, items: [items], anchor: () => new DOMRect(x, y, 0, 0), keyboard,
-        collisionPadding: 6, onClose: finish });
-      menu.close = restore => {
-        if (detailMenu === menu) desktopMenu.close(restore);
-      };
-    } catch (cause) {
-      finish(true);
-      console.warn("Could not open the detail context menu", cause);
-    }
-  }
-
-  function openDetailContext(event, keyboard = false) {
-    const title = event.target.closest(".header-title h2");
-    const row = !mobile && event.target.closest(".mac-file-row");
-    if (!row && !title) return false;
-    event.preventDefault();
-    keyboard ||= !event.clientX && !event.clientY;
-    const box = keyboard && (title ?? event.target).getBoundingClientRect();
-    const x = keyboard ? box.left : event.clientX;
-    const y = keyboard ? box.bottom : event.clientY;
-    if (title) showTitleMenu(title, x, y, keyboard);
-    else showFileMenu(row, x, y, keyboard);
-    return true;
-  }
 
   function updateCodeSize() {
     const size = Number(shared.settings.diffFontSize ?? 12);
@@ -1193,11 +900,7 @@ export function createDetail({ element, host = element, state: shared = createDe
     if (resize) syncFileDivider?.();
     if (!changed) return;
     applyReadingPreferences();
-    if (shared.selected && shared.data && shared.tab === "files") {
-      const position = scrollPosition();
-      render();
-      restoreScroll(position);
-    }
+    if (shared.selected && shared.data && shared.tab === "files") void repaint(scrollPosition());
   }
 
   async function saveReadingPreference(key, value) {
@@ -1231,32 +934,9 @@ export function createDetail({ element, host = element, state: shared = createDe
 
   // The file list island reads `indicators`; republish them and let it patch the rows in place.
   function refreshMacFileIndicators() {
-    if (detailMenu?.value) closeDetailMenu(true);
+    if (menu.current()?.value) menu.close(true);
     publishIndicators();
     shared.paints++;
-  }
-
-  function filesPanel() {
-    if (shared.loading && followsComparison(retryRoute) && !shared.commit && !shared.scopeNotice) {
-      return '<p class="muted detail-loading" role="status">Loading changes since your last review…</p>';
-    }
-    const files = scopedFiles();
-    const bookmarks = shared.data.bookmarks ?? [];
-    const chosen = files.find((file) => file.path === shared.path);
-    const continuous = chosen && typeof document.createElement === "function";
-    if (continuous) {
-      prepareStreamFile(chosen, 400);
-      streamItems = buildStreamItems(streamFiles(files), bookmarks);
-    } else if (chosen) {
-      // No browser (Node tests): draw the file as one string so its side effects still run.
-      plainDiff = diffMarkup.filePanel(chosen, bookmarks);
-    }
-    return `<div data-island="files"></div><div class="files-layout ${chosen ? "file-selected" : ""}${continuous ? " continuous-files" : ""}">
-      <div data-island="fileList"></div>
-      ${!mobile && chosen ? '<div class="pane-resize file-list-divider" data-pane-resize="files" role="separator" aria-label="File list width" aria-orientation="vertical" aria-controls="mac-files-pane" tabindex="0"></div>' : ""}
-      ${continuous ? '<div data-island="diff"></div>'
-        : files.length && !chosen ? '<p class="muted file-hint">Select a file to see its diff.</p>' : ""}
-    </div>`;
   }
 
   function streamScope() {
@@ -1271,7 +951,7 @@ export function createDetail({ element, host = element, state: shared = createDe
   }
 
   function revealFileRow() {
-    const fileRow = !mobile && fileListButton(shared.path);
+    const fileRow = !mobile && menu.fileListButton(shared.path);
     const rows = fileRow && fileRow.closest(".mac-file-rows");
     if (!rows) return;
     const row = fileRow.getBoundingClientRect();
@@ -1297,7 +977,7 @@ export function createDetail({ element, host = element, state: shared = createDe
         const beforePreview = filePreview.state(source(), file);
         prepareStreamFile(file, 0);
         if (beforeRebuild !== rebuilt.state(source(), file, {commit: shared.commit}) ||
-            beforePreview !== filePreview.state(source(), file)) render();
+            beforePreview !== filePreview.state(source(), file)) void repaint();
       }, 400);
     }
     const overlay = element.querySelector(".diff-stream-sticky");
@@ -1356,11 +1036,11 @@ export function createDetail({ element, host = element, state: shared = createDe
       diffSearch.clearPosition();
     } else if (position.ids || position.waiting) shared.fileContents = undefined;
     shared.changePosition = position;
-    changeLanding = position.waiting ? { path: shared.path, direction, arriving: crossed || arriving } : undefined;
-    render();
-    restoreScroll(crossed ? scrollPages.get(scrollKey()) ?? 0 : scroll);
-    if (crossed) revealFileRow();
-    paintChangeWalk(true);
+    session.changeLanding = position.waiting ? { path: shared.path, direction, arriving: crossed || arriving } : undefined;
+    void repaint(crossed ? scrollPages.get(scrollKey()) ?? 0 : scroll).then(() => {
+      if (crossed) revealFileRow();
+      paintChangeWalk(true);
+    });
     return true;
   }
 
@@ -1380,14 +1060,17 @@ export function createDetail({ element, host = element, state: shared = createDe
     const match = diffSearch.step(shared.path, direction);
     if (!match) return true;
     const previewed = !shared.commit && shared.renderedMarkdown.delete(match.path);
+    const reveal = () => {
+      if (!stream.jump(match.path, match.row)) element.querySelector(".diff-match.current-match")?.scrollIntoView({ block: "nearest", inline: "nearest" });
+    };
     if (match.path !== shared.path || isFolded(shared.path) || shared.fileContents !== undefined || previewed) {
       switchFile(match.path);
       shared.fileFolds.set(match.path, false);
-      render();
-      restoreScroll(scrollPages.get(scrollKey()) ?? 0);
-      revealFileRow();
-    } else applyDiffFind();
-    if (!stream.jump(match.path, match.row)) element.querySelector(".diff-match.current-match")?.scrollIntoView({ block: "nearest", inline: "nearest" });
+      void repaint(scrollPages.get(scrollKey()) ?? 0).then(() => { revealFileRow(); reveal(); });
+      return true;
+    }
+    applyDiffFind();
+    reveal();
     return true;
   }
 
@@ -1398,12 +1081,6 @@ export function createDetail({ element, host = element, state: shared = createDe
   }
 
   const hasFailingChecks = (pr) => model.hasFailingChecks(shared, pr);
-
-
-  function checksPanel() {
-    return `<p class="muted check-provenance">CI on the pull request head. GitHub may check a separate test merge revision.</p>
-      <div data-check-panel data-island="checks"></div>`;
-  }
 
   function refreshCheckDurations() {
     if (visibleTab() !== "checks") return;
@@ -1431,104 +1108,6 @@ export function createDetail({ element, host = element, state: shared = createDe
     }
   }
 
-  function panel() {
-    if (!shared.data) return "";
-    switch (visibleTab()) {
-      case "files": return filesPanel();
-      case "checks": return checksPanel();
-      case "reviewers": return '<div data-island="reviewers"></div>';
-      case "ticket": return ticketSlot;
-      case "stack": return '<div data-island="stack"></div>';
-      default: return '<div data-island="conversation"></div>';
-    }
-  }
-
-  async function write(kind, fields, { reload = true } = {}) {
-    const id = shared.selected;
-    if (kind === "review" && fields.comments) {
-      const pr = source();
-      if (fields.comments.some(({ revision }) => revision &&
-        (revision.head !== pr.updatedSha || revision.base !== pr.baseRef))) {
-        throw new Error("The pull request revision changed. Remove and re-add any queued comments on the previous diff.");
-      }
-      fields = { ...fields, comments: fields.comments.map(({ revision, ...comment }) => comment) };
-    }
-    if (kind === "review" || kind === "inlineComment") {
-      const pr = source();
-      if (pr.updatedSha) fields = { ...fields, head: pr.updatedSha, base: pr.baseRef };
-    }
-    const result = await engine("write", { id, kind, ...fields });
-    if (id !== shared.selected) return result;
-    if (reload) {
-      await onUpdate();
-      // Held approvals haven't changed the pull request yet; move on while Undo is available.
-      if (id === shared.selected && !result?.approval) await load();
-    }
-    return result;
-  }
-
-  async function confirmPullRequestAction(options, trigger) {
-    const id = shared.selected;
-    const generation = request;
-    const pr = source();
-    const isCurrent = () => {
-      const current = source();
-      return id === shared.selected && generation === request && trigger?.isConnected !== false &&
-        current.updatedSha === pr.updatedSha && current.baseRef === pr.baseRef &&
-        current.state === pr.state && current.draft === pr.draft;
-    };
-    if (!mobile) return confirmWithControls(loadPilot, { ...options, trigger }, isCurrent);
-
-    const anchor = element.querySelector(options.destructive ? ".pr-action-menu > summary" : ".phone-actions .review-actions-row")
-      ?? trigger;
-    const bounds = anchor?.getBoundingClientRect?.();
-    const phoneOptions = { ...options, trigger, presentation: "mobile", dismissOnOutside: true };
-    if (!bounds?.height) return confirmWithControls(loadPilot, phoneOptions, isCurrent);
-
-    // More actions has room to its left; other actions anchor above the action row.
-    const beside = options.destructive && bounds.left > 210;
-    const container = document.createElement("div");
-    container.className = beside ? "phone-pr-prompt phone-pr-prompt-beside" : "phone-pr-prompt";
-    container.style.setProperty("--pr-prompt-x", `${bounds.left}px`);
-    container.style.setProperty("--pr-prompt-y", `${beside ? bounds.top + bounds.height / 2 : bounds.top}px`);
-    document.body.append(container);
-    try {
-      return await confirmWithControls(loadPilot, { ...phoneOptions, container }, isCurrent);
-    } finally {
-      container.remove();
-    }
-  }
-
-  function showMessage(text) {
-    message = text;
-    const target = element.querySelector(".iphone-inline-sheet .iphone-inline-error")
-      ?? element.querySelector(".outdated-sheet[open] .review-message")
-      ?? element.querySelector(":is(.review-composer, .merge-confirmation) .composer-message")
-      ?? element.querySelector(".review-message");
-    if (target) {
-      target.textContent = text;
-      target.hidden = !text;
-    }
-  }
-
-  async function run(control, operation, restoreFocus = false) {
-    if (shared.busy) return;
-    shared.busy = true;
-    if (control) control.disabled = true;
-    showMessage("");
-    try {
-      await operation();
-    } catch (cause) {
-      showMessage(String(cause));
-    } finally {
-      if (control) control.disabled = false;
-      shared.busy = false;
-      if (restoreFocus && control.isConnected && document.activeElement === document.body) {
-        control.focus({preventScroll:true});
-      }
-    }
-  }
-
   function scrollPosition() { return element.querySelector(".review-content")?.scrollTop ?? 0; }
   function restoreScroll(position) {
     const content = element.querySelector(".review-content");
@@ -1539,7 +1118,7 @@ export function createDetail({ element, host = element, state: shared = createDe
   function phoneRoute() {
     if (!mobile || !shared.selected || !shared.data) return;
     const {updatedSha: head, baseRef: base} = source();
-    return {id: shared.selected, head, base, tab: shared.tab, previousPage, commit: shared.commit, commitFiles: shared.commitFiles, path: shared.path, bookmarkFilter: shared.bookmarkFilter,
+    return {id: shared.selected, head, base, tab: shared.tab, previousPage: session.previousPage, commit: shared.commit, commitFiles: shared.commitFiles, path: shared.path, bookmarkFilter: shared.bookmarkFilter,
       descriptionExpanded: shared.descriptionExpanded, quietStatus: shared.quiet, position: scrollPosition(), pages: [...scrollPages], folds: [...shared.fileFolds]};
   }
 
@@ -1558,8 +1137,8 @@ export function createDetail({ element, host = element, state: shared = createDe
     }
     shared.path = next;
     shared.changePosition = undefined;
-    changeLanding = undefined;
-    lastCommentAnchor = undefined;
+    session.changeLanding = undefined;
+    session.lastCommentAnchor = undefined;
     shared.outdatedSheetPath = undefined;
     if (shared.path) scopePaths.set(shared.commit ?? "", shared.path);
     shared.inlineTarget = next ? inlineDrafts.get(inlineKey(next)) : undefined;
@@ -1569,9 +1148,9 @@ export function createDetail({ element, host = element, state: shared = createDe
 
   function changeTab(next) {
     if (next !== shared.tab) reviewerPicker.close();
-    if (shared.loading) scopeRequest++;
+    if (shared.loading) session.scopeRequest++;
     scrollPages.set(scrollKey(), scrollPosition());
-    if (shared.tab === "conversation" || shared.tab === "ticket") previousPage = shared.tab;
+    if (shared.tab === "conversation" || shared.tab === "ticket") session.previousPage = shared.tab;
     shared.tab = next;
     if (!mobile) {
       rememberedTabs.set(shared.selected, shared.tab);
@@ -1579,1065 +1158,30 @@ export function createDetail({ element, host = element, state: shared = createDe
     }
   }
 
-  async function approve(text = drafts.get(shared.selected)?.summary) {
-    if (!canReview(source()) || !isOpen(source())) return;
-    const id = shared.selected;
-    const sent = { summary: text, lines: [...shared.queued] };
-    const result = await write("review", { event:"APPROVE", body:sent.summary, comments:sent.lines, head:source().updatedSha });
-    shared.composer = undefined;
-    if (!result?.approval) resetDraft(shared, id);
-    if (id === shared.selected) render();
-    // The approval waits behind Undo. Keep the draft until it is really sent, so Undo or a
-    // failed send leaves the summary and line comments in place.
-    // Move on while Undo shows; Undo brings the pull request back.
-    if (result?.approval) void onApprovalHeld?.(id);
-    if (result?.approval) void engine("awaitApproval", { approval: result.approval }).then(outcome => {
-      if (outcome === "cancelled") void onApprovalUndone?.(id);
-      if (outcome !== "sent") return;
-      clearSentDraft(shared, id, sent);
-      if (id === shared.selected) render();
-    }, () => {});
-  }
-
-  async function command(action, value, extend = false, trigger) {
-    const id = shared.selected;
-    const generation = request;
-    const position = scrollPosition();
-    let moved = false;
-    let jumpFile;
-    switch (action) {
-      case "back": return onClose();
-      case "reload":
-        resynced = undefined;
-        return load();
-      case "fullDiff": return selectDiffScope("", shared.path);
-      case "failingRun": {
-        const failed = shared.data?.checks?.find(item => failingCheck.test(checkState(item)));
-        const url = failed?.url || failed?.detailsUrl;
-        return url ? engine("openURL", {url}) : engine("openBrowser", {id});
-      }
-      case "browse": return engine("openBrowser", {id});
-      case "browseFiles": {
-        if (!source().url) return;
-        const url = new URL(source().url);
-        url.pathname = url.pathname.replace(/\/$/, "") + "/files";
-        return engine("openURL", {url: url.href});
-      }
-      case "copyFilePath": return engine("copyText", {text:value});
-      case "copyLink":
-        if (source().url) return engine("copyText", {text:source().url});
-        return;
-      case "copyBranch": {
-        const head = shared.data?.headRef ?? source().headRef;
-        if (head) return engine("copyText", {text:head});
-        return;
-      }
-      case "copyTitle": {
-        const title = source().title ?? shared.data?.title;
-        if (title) return engine("copyText", {text:title});
-        return;
-      }
-      case "approve": return approve();
-      case "quoteComment": {
-        const draft = drafts.get(id);
-        const text = quoteReply(value, mobile ? "" : draft?.comment);
-        if (!text || !draft) return;
-        if (mobile) {
-          shared.composer = "comment";
-          shared.draftQuote = text;
-          shared.mergeVisible = false;
-        } else {
-          draft.comment = text;
-        }
-        break;
-      }
-      case "compose":
-        shared.composer = value || "review";
-        shared.draftQuote = "";
-        shared.mergeVisible = false;
-        break;
-      case "cancelCompose":
-        shared.composer = undefined;
-        shared.mergeVisible = false;
-        break;
-      case "description": shared.descriptionExpanded = !shared.descriptionExpanded; break;
-      case "resolvedConversation": shared.showingResolved = !shared.showingResolved; break;
-      case "quiet": shared.quiet = !shared.quiet; break;
-      case "focusFold": shared.focusFolded = !shared.focusFolded; break;
-      case "tab":
-        changeTab(value);
-        if (mobile && value === "files") shared.bookmarkFilter = false;
-        moved = true;
-        break;
-      case "backDetail":
-        changeTab(previousPage);
-        if (mobile) shared.bookmarkFilter = false;
-        moved = true;
-        break;
-      case "file":
-        switchFile(value);
-        diffSearch.clearPosition();
-        moved = true;
-        jumpFile = value;
-        break;
-      case "backFiles":
-        switchFile(undefined);
-        diffSearch.clearPosition();
-        moved = true;
-        break;
-      case "finishFiles": {
-        const reviewBookmarks = fileModel.hasBookmarksToReview(shared);
-        switchFile(undefined);
-        if (!reviewBookmarks) shared.tab = previousPage;
-        shared.bookmarkFilter = reviewBookmarks;
-        shared.diffFind = false;
-        diffSearch.setQuery("");
-        moved = true;
-        break;
-      }
-      case "openPR": return onSelect(value);
-      case "walkStack": {
-        if (mobile || shared.tab !== "stack") return;
-        const chain = stackItems().map(item => item.id ?? item);
-        if (chain.length < 2) return;
-        const next = (chain.indexOf(id) + 1) % chain.length;
-        return onSelect(chain[next]);
-      }
-      case "split": return mobile ? undefined : saveReadingPreference("diffLayout", shared.split ? "unified" : "split");
-      case "wrap": return saveReadingPreference("wrapLongLines", !shared.wrap);
-      case "whitespace": return saveReadingPreference("showWhitespaceChanges", shared.hideWhitespace);
-      case "syntaxHighlighting": return saveReadingPreference("syntaxHighlightingEnabled", shared.settings.syntaxHighlightingEnabled === false);
-      case "codeSize": {
-        const step = Number(value);
-        const size = step ? Number(shared.settings.diffFontSize ?? 12) + step : 12;
-        return saveReadingPreference("diffFontSize", Math.max(mobile ? 8 : 9, Math.min(mobile ? 18 : 20, size)));
-      }
-      case "foldFile":
-        if (!isFolded(shared.path) && (shared.inlineTarget?.path === shared.path || shared.data.threads?.some(thread =>
-          thread.path === shared.path && drafts.get(id)?.replies.get(thread.id)?.body.trim()))) return;
-        shared.fileFolds.set(shared.path, !isFolded(shared.path));
-        shared.changePosition = undefined;
-        changeLanding = undefined;
-        break;
-      case "diffMenu": shared.diffMenuVisible = !shared.diffMenuVisible; break;
-      case "toggleMarkdownPreview": {
-        const file = scopedFiles().find(item => item.path === shared.path);
-        if (isFolded(shared.path) || filePreviewKind(file, shared.commit) !== "markdown") return;
-        if (shared.renderedMarkdown.has(shared.path) && shared.fileContents === undefined) shared.renderedMarkdown.delete(shared.path);
-        else shared.renderedMarkdown.add(shared.path);
-        shared.fileContents = undefined;
-        shared.diffMenuVisible = false;
-        shared.diffFind = false;
-        diffSearch.clearPosition();
-        break;
-      }
-      case "retryFilePreview": {
-        const file = scopedFiles().find(item => item.path === value);
-        const pr = source();
-        if (shared.tab !== "files" || !filePreviewKind(file, shared.commit) || isFolded(file.path)
-            || filePreview.state(pr, file).status !== "error") return;
-        if (file.path !== shared.path) {
-          switchFile(file.path);
-          moved = true;
-          jumpFile = file.path;
-        }
-        filePreview.retry(pr, file);
-        break;
-      }
-      case "find":
-        if (!shared.commit && !mobile) shared.renderedMarkdown.clear();
-        shared.diffFind = true;
-        shared.diffMenuVisible = false;
-        break;
-      case "closeFind":
-        shared.diffFind = false;
-        diffSearch.clearPosition();
-        break;
-      case "diffStep": return stepDiffFind(Number(value));
-      case "previousChange": return stepChange(-1);
-      case "nextChange": return stepChange(1);
-      case "fileScope":
-        if (!fileScopes.has(value)) return;
-        shared.fileListState.scope = value;
-        shared.fileListState.scroll = 0;
-        break;
-      case "flatFiles":
-        shared.fileListState.flat = !shared.fileListState.flat;
-        shared.fileListState.scroll = 0;
-        break;
-      case "fileFolder":
-        if (!shared.fileListState.collapsed.delete(value)) shared.fileListState.collapsed.add(value);
-        break;
-      case "allFolders": {
-        if (shared.fileListState.collapsed.size) shared.fileListState.collapsed.clear();
-        else for (const row of fileTreeRows(fileList(), shared.fileListState)) {
-          if (row.directory) shared.fileListState.collapsed.add(row.directory);
-        }
-        break;
-      }
-      case "clearFileFilter":
-        shared.fileListState.filter = "";
-        shared.fileListState.scroll = 0;
-        break;
-      case "fileComments": {
-        if (mobile || !scopedFiles().some(file => file.path === value)) return;
-        switchFile(value);
-        shared.fileFolds.set(shared.path, false);
-        shared.renderedMarkdown.delete(shared.path);
-        diffSearch.clearPosition();
-        const target = !shared.commit && commentTargets(searchableFiles().find(file => file.path === shared.path), true)[0];
-        if (!shared.commit && !target && outdatedThreads(shared.path).some(thread => !thread.resolved)) shared.outdatedExpanded.set(shared.path, true);
-        if (target) lastCommentAnchor = target.key;
-        render();
-        stream.jump(shared.path, target?.row, target?.side);
-        return;
-      }
-      case "nextComment": {
-        if (element.querySelector(".diff-stream-scroll")) {
-          const anchors = commentTargets(searchableFiles().find(file => file.path === shared.path));
-          if (!anchors.length) return;
-          const target = anchors[(anchors.findIndex(anchor => anchor.key === lastCommentAnchor) + 1) % anchors.length];
-          lastCommentAnchor = target.key;
-          stream.jump(shared.path, target.row, target.side);
-          return;
-        }
-        const anchors = [...element.querySelectorAll(".file-panel .patch > [data-thread-anchor]")];
-        if (!anchors.length) return;
-        const previous = anchors.findIndex(item => item.dataset.threadAnchor === lastCommentAnchor);
-        const next = anchors[(previous + 1) % anchors.length];
-        lastCommentAnchor = next.dataset.threadAnchor;
-        next.scrollIntoView({block:"center", inline:"nearest"});
-        return;
-      }
-      case "outdated": shared.outdatedSheetPath = shared.path; break;
-      case "outdatedDone": shared.outdatedSheetPath = undefined; break;
-      case "conversationPage": await loadConversationPage(value); break;
-      case "threadComments": await loadConversationPage("threadComments", value); break;
-      case "fileComment":
-        if (shared.commit || !value) return;
-        if (value !== shared.path) switchFile(value);
-        scopeRequest++;
-        shared.inlineTarget = {path: shared.path, subjectType: "FILE", body: ""};
-        break;
-      case "toggleCheckDetails": {
-        const check = shared.data?.checks?.find(item => item.id === value);
-        if (!check) return;
-        const key = diagnosticKey(source(), check);
-        if (!expandedCheckDetails.delete(key)) {
-          expandedCheckDetails.add(key);
-          if (!diagnosticFor(value)) await loadCheckDiagnostics(value);
-        }
-        refreshFailureAndFileIndicators();
-        return;
-      }
-      case "checkDiagnostics":
-        await loadCheckDiagnostics(value);
-        refreshFailureAndFileIndicators();
-        return;
-      case "jumpAnnotation": {
-        const [checkId, index] = JSON.parse(value);
-        const item = diagnosticFor(checkId)?.value?.annotations?.[index];
-        const line = annotationTarget(item);
-        if (!line) return;
-        if (shared.commit) await selectDiffScope("");
-        if (shared.selected !== id || diagnosticFor(checkId)?.value?.annotations?.[index] !== item) return;
-        changeTab("files");
-        shared.fileListState.scope = "all";
-        shared.fileListState.filter = "";
-        shared.bookmarkFilter = false;
-        switchFile(item.path);
-        shared.fileFolds.set(shared.path, false);
-        shared.renderedMarkdown.delete(shared.path);
-        render();
-        stream.jump(shared.path, line.id, "RIGHT");
-        return;
-      }
-      case "rerunVerifiedJob": {
-        const entry = diagnosticFor(value);
-        if (!entry?.value?.canRerun) return;
-        const pr = source();
-        const check = shared.data.checks.find(item => item.id === value);
-        if (!await confirmPullRequestAction({title: "Re-run job and dependents?", confirmLabel: "Re-run job",
-          description: `${check.name ?? ""}\nGitHub will start another attempt for this job and jobs that depend on it.`}, trigger) ||
-          generation !== request || diagnosticFor(value) !== entry) return;
-        await write("rerunVerifiedJob", {checkId: value, head: pr.updatedSha, base: pr.baseRef}, {reload: false});
-        if (diagnosticFor(value) === entry) {
-          entry.value.canRerun = false;
-          showMessage("GitHub accepted the re-run request.");
-          await onUpdate();
-        }
-        break;
-      }
-      case "inlineForm": {
-        if (!value) shared.inlineTarget = undefined;
-        else if (!shared.commit && shared.fileContents === undefined) {
-          const [side, number] = value.split(":");
-          const next = lineTarget(shared.inlineTarget, shared.path, side, Number(number), extend && !mobile);
-          if (next === shared.inlineTarget) return;
-          // A cached diff can be edited while its automatic re-review comparison is loading.
-          scopeRequest++;
-          shared.inlineTarget = next;
-        }
-        break;
-      }
-      case "replyForm": {
-        const root = element.querySelector(".iphone-inline-sheet[open]") ?? element;
-        const composer = root.querySelector(`[data-reply="${CSS.escape(value)}"]`);
-        if (composer) {
-          composer.hidden = !composer.hidden;
-          const replies = drafts.get(id)?.replies;
-          replies?.set(value, {open:!composer.hidden, body:replies.get(value)?.body ?? ""});
-          if (!composer.hidden) composer.querySelector("textarea")?.focus();
-        }
-        return;
-      }
-      case "removeLine": shared.queued.splice(Number(value), 1); break;
-      case "updateBranch":
-      case "autoMerge": {
-        const pr = source();
-        const revision = {head: pr.updatedSha, base: pr.baseRef};
-        const update = action === "updateBranch";
-        const title = update ? "Update the pull request branch?" : "Merge when ready?";
-        const confirmation = update ? "Update branch" : "Enable auto-merge";
-        const description = update ? `GitHub will merge ${pr.baseRef} into ${pr.headRef}.` :
-          `GitHub will merge only #${pr.number} once its requirements pass.`;
-        if (!await confirmPullRequestAction({title, confirmLabel: confirmation, description}, trigger) ||
-            generation !== request || id !== shared.selected || source().updatedSha !== revision.head || source().baseRef !== revision.base) return;
-        const result = await write(action, {...revision, method: value}, {reload: false});
-        if (id !== shared.selected || source().updatedSha !== revision.head || source().baseRef !== revision.base) return;
-        shared.mergeLater = {...shared.mergeLater, ...revision, ...result, [action]:false};
-        await onUpdate();
-        if (id === shared.selected) await load();
-        return;
-      }
-      case "mergeForm":
-      case "mergeWithUnfinishedChecks": {
-        const pr = source();
-        const override = action === "mergeWithUnfinishedChecks";
-        const blocker = finalMergeBlock(pr) || stackMergeBlock(pr) ||
-          (!override && hasRunningChecks(pr) ? mergeBlock(pr) : "");
-        if (blocker) {
-          showMessage(blocker);
-          return;
-        }
-        const preferences = (await engine("settings"))?.preferences;
-        if (shared.selected !== id || source().updatedSha !== pr.updatedSha || source().baseRef !== pr.baseRef) return;
-        const revision = { head: pr.updatedSha, base: pr.baseRef };
-        const checkRevision = shared.data?.checkRevision;
-        const preview = await engine("mergePreview", {id});
-        if (preview?.merged) {
-          await onUpdate();
-          return;
-        }
-        if (shared.selected !== id || source().updatedSha !== revision.head || source().baseRef !== revision.base) return;
-        if (checkRevision !== shared.data?.checkRevision) {
-          showMessage("The checks changed. Open the merge confirmation again.");
-          return;
-        }
-        const changedBlock = finalMergeBlock(source()) || stackMergeBlock(source());
-        if (changedBlock) { showMessage(changedBlock); return; }
-        if (preview?.mergeStatus) {
-          if (shared.data) shared.data.pr = { ...shared.data.pr, mergeStatus: preview.mergeStatus };
-          else shared.summary = { ...shared.summary, mergeStatus: preview.mergeStatus };
-        }
-        const current = source();
-        const status = current.mergeStatus;
-        if (finalMergeBlock(current) || status?.computing || (!override && hasRunningChecks(current)) ||
-            (override && !status?.canOverrideChecks)) {
-          message = mergeBlock(current) || "The checks changed. Open the merge confirmation again.";
-          render();
-          restoreScroll(position);
-          return;
-        }
-        const methods = mergeMethods();
-        if (!methods.length) {
-          showMessage("No merge methods are available in this repository.");
-          return;
-        }
-        if (value && !methods.includes(value)) return;
-        const preferred = preferences?.defaultMergeMethod;
-        const method = value || (methods.includes(preferred) ? preferred : methods[0]);
-        const bypassReasons = status?.requiresBypass ? status.reasons : undefined;
-        const checksOverride = override ? status.reasons : undefined;
-        if (!preview?.queue && method === "queue") { showMessage("Merge queue settings changed. Reload the pull request."); return; }
-        if (preview?.stack) revision.stack = preview.stack;
-        if (preview?.queue) revision.queue = true;
-        if (!revision.stack && !revision.queue && !bypassReasons && !checksOverride && preferences?.confirmBeforeMerge === false) {
-          await write("merge", {method, ...revision});
-          return;
-        }
-        shared.mergeVisible = { ...revision, method, bypassReasons, ...(checksOverride && {checksOverride}) };
-        shared.composer = undefined;
-        break;
-      }
-      case "bookmark":
-        await engine("bookmark", { id, path: value });
-        if (shared.selected === id && request === generation) await load();
-        return;
-      case "muteRepo":
-      case "muteAuthor":
-        await engine(action, { id });
-        await onUpdate();
-        return;
-      case "retryPatch": {
-        const file = scopedFiles().find(item => item.path === value);
-        const pr = source();
-        if (rebuilt.state(pr, file, {commit: shared.commit}).status !== "error") return;
-        if (file.path !== shared.path) {
-          switchFile(file.path);
-          moved = true;
-          jumpFile = file.path;
-        }
-        rebuilt.retry(pr, file, {commit: shared.commit});
-        break;
-      }
-      case "revealContext": {
-        const file = searchableFiles().find(item => item.path === shared.path);
-        const [index, edge] = value.split(":");
-        if (!diffContext.reveal(streamScope(), file, Number(index), edge, shared.hideWhitespace)) return;
-        break;
-      }
-      case "fileContents": {
-        if (shared.fileContents !== undefined) { shared.fileContents = undefined; break; }
-        const ref = fileRef();
-        const output = await write("fileContents", { path: value, ref }, { reload: false });
-        if (id !== shared.selected || value !== shared.path || ref !== fileRef()) return;
-        shared.fileContents = output?.content ?? output?.text ?? "No text preview is available for this file.";
-        break;
-      }
-      case "toggleFailure": {
-        const key = `${shared.tab === "checks" ? "checks" : "phone"}:${value}`;
-        if (toggledFailures.has(key)) toggledFailures.delete(key);
-        else toggledFailures.add(key);
-        break;
-      }
-      case "copyFailure": {
-        const report = fileIndicators.failureState()?.value.find(item => String(item.checkId) === value);
-        if (failureText(report)) {
-          await engine("copyText", {text: failureText(report)});
-          return true;
-        }
-        return false;
-      }
-      case "resolveThread":
-      case "unresolveThread": return write(action, { threadId: value });
-      case "close": {
-        const pr = source();
-        const confirmed = await confirmPullRequestAction({
-          title:`Close ${pr.repo} #${pr.number}?`, confirmLabel:"Close pull request", destructive:true,
-          description:`${pr.title ?? ""}\nIt can be reopened on GitHub.`,
-        }, trigger);
-        if (confirmed && id === shared.selected && generation === request) return write(action, {});
-        return;
-      }
-      case "draft":
-      case "ready": {
-        const pr = source();
-        const ref = `${pr.repo} #${pr.number}`;
-        const toDraft = action === "draft";
-        const confirmed = authoredByViewer(pr) || await confirmPullRequestAction({
-          title:toDraft ? `Convert ${ref} to a draft?` : `Mark ${ref} ready for review?`,
-          confirmLabel:toDraft ? "Convert to draft" : "Ready for review",
-          description:`${pr.title ?? ""}\nOpened by ${login(pr.author)}.`,
-        }, trigger);
-        if (confirmed && id === shared.selected && generation === request) return write(action, {});
-        return;
-      }
-    }
-    if (shared.selected === id) {
-      render();
-      restoreScroll(moved ? scrollPages.get(scrollKey()) ?? 0 : position);
-      if (jumpFile) stream.jump(jumpFile);
-      if (action === "find" && shared.diffFind) element.querySelector("[data-diff-find]")?.focus();
-      if (action === "closeFind") element.querySelector('[data-detail="find"]')?.focus({ preventScroll: true });
-      if (action === "diffMenu") {
-        element.querySelector(shared.diffMenuVisible ? ".diff-menu-panel button" : ".phone-diff-navigation [data-detail=diffMenu]")
-          ?.focus({preventScroll:true});
-      }
-      if (action === "clearFileFilter") element.querySelector("[data-file-filter]")?.focus();
-      if (["fileScope", "flatFiles", "allFolders"].includes(action)) {
-        element.querySelector(".file-scope summary")?.focus({preventScroll:true});
-      }
-      if (action === "fileFolder") {
-        [...element.querySelectorAll("[data-detail=fileFolder]")].find(folder =>
-          folder.dataset.value === value)?.focus({preventScroll:true});
-      }
-      if (action === "revealContext") {
-        const item = [...element.querySelectorAll('[data-detail="revealContext"]')].find(control =>
-          control.dataset.value === value && control.closest("[data-stream-file]")?.dataset.streamFile === shared.path);
-        item?.focus({preventScroll: true});
-      }
-      if (action === "quoteComment") {
-        const field = element.querySelector(mobile ? '.review-composer [data-write="comment"] textarea' : ".desktop-comment textarea");
-        field?.focus();
-        if (field) field.setSelectionRange(field.value.length, field.value.length);
-      }
-      if ((action === "fileComment" || !mobile && action === "inlineForm") && shared.inlineTarget) {
-        const current = [...element.querySelectorAll(".mac-inline-composer")].find(form =>
-          (form.closest("[data-stream-file]")?.dataset.streamFile ?? shared.path) === shared.inlineTarget.path);
-        current?.scrollIntoView({ block: "nearest", inline: "nearest" });
-        current?.querySelector("textarea")?.focus({ preventScroll: true });
-      }
-    }
-  }
-
-  element.addEventListener("click", (event) => {
-    if (mobile && event.target.matches?.(".pr-action-menu[open]")) {
-      event.target.open = false;
-      event.target.querySelector("summary")?.focus({preventScroll:true});
-      return;
-    }
-    if (event.target.matches?.("dialog.merge-confirmation")) {
-      const bounds = event.target.getBoundingClientRect();
-      if (event.clientX < bounds.left || event.clientX > bounds.right ||
-          event.clientY < bounds.top || event.clientY > bounds.bottom) {
-        void command("cancelCompose");
-        return;
-      }
-    }
-    const control = event.target.closest("button[data-detail]");
-    const commentLine = !control && (mobile || event.target.closest(".diff-number"))
-      ? event.target.closest(".diff-row")?.querySelector(".diff-comment") : undefined;
-    if (mobile && suppressedFileSwipe && performance.now() < suppressedFileSwipe.until &&
-        control?.dataset.detail === "file" && event.target.closest(".phone-file-row") === suppressedFileSwipe.row) return;
-    const section = event.target.closest("[data-stream-file]");
-    if (section?.dataset.streamFile && section.dataset.streamFile !== shared.path && (control || commentLine)) {
-      switchFile(section.dataset.streamFile);
-    }
-    if (control?.dataset.detail === "back") onClose().catch((cause) => showMessage(String(cause)));
-    else if (control?.dataset.detail === "manageLabels") {
-      if (shared.selected && !shared.busy) labelPicker.open(shared.selected);
-    }
-    else if (control?.dataset.detail === "openReviewerPicker") {
-      if (shared.selected && shared.data && !shared.busy) reviewerPicker.open(shared.selected);
-    }
-    else if (control?.dataset.detail === "askReviewer") {
-      if (!shared.selected || shared.busy) return;
-      const person = currentRoster().find(person => person.login === control.dataset.value);
-      if (person && reviewerStatuses[person.status].ask) reviewerPicker.open(shared.selected, person.login, person);
-    }
-    else if (control) run(control, async () => {
-      const menu = (mobile && control.closest?.(".pr-action-menu")) || control.closest?.(".pr-action-menu, .merge-methods");
-      const trigger = menu?.querySelector("summary") ?? control;
-      if (menu) {
-        menu.open = false;
-        trigger.focus({preventScroll:true});
-      }
-      const result = await command(control.dataset.detail, control.dataset.value, false, trigger);
-      if (control.dataset.detail === "toggleFailure") {
-        const next = [...element.querySelectorAll?.('[data-detail="toggleFailure"]') ?? []]
-          .find(button => button.dataset.value === control.dataset.value);
-        next?.focus({preventScroll:true});
-      }
-      if (control.dataset.detail === "copyFailure" && result) {
-        clearTimeout(copiedTimers.get(control));
-        const title = control.dataset.originalTitle ?? control.textContent;
-        control.dataset.originalTitle = title;
-        control.textContent = "Copied";
-        copiedTimers.set(control, setTimeout(() => { control.textContent = title; }, 1200));
-      }
-      if (!control.matches?.(".branch-pill, .pr-number")) return;
-      clearTimeout(copiedTimers.get(control));
-      control.dataset.copied = "";
-      copiedTimers.set(control, setTimeout(() => delete control.dataset.copied, 1200));
-    }, ["updateBranch", "rerunVerifiedJob"].includes(control.dataset.detail));
-    else if (!mobile && event.target.closest(".mac-file-row")) {
-      const row = event.target.closest(".mac-file-row");
-      return run(row.querySelector('[data-detail="file"]'), () => command("file", row.dataset.fileRow));
-    } else if (commentLine) run(commentLine, () => command("inlineForm", commentLine.dataset.value, event.shiftKey));
-  });
-  element.addEventListener("contextmenu", event => openDetailContext(event));
-  if (!mobile) {
-    element.addEventListener("scroll", event => {
-      if (!event.target.matches?.(".mac-file-rows")) return;
-      if (event.target.closest(".mac-file-list")?.dataset.fileListPr !== shared.selected) return;
-      shared.fileListState.scroll = event.target.scrollTop;
-      if (detailMenu?.value) closeDetailMenu();
-    }, true);
-    document.addEventListener?.("pointerdown", event => {
-      if (!event.target.closest(".file-scope")) element.querySelector(".file-scope[open]")?.removeAttribute("open");
-      if (!event.target.closest(".pull-diff-options")) element.querySelector(".pull-diff-options[open]")?.removeAttribute("open");
-      if (!event.target.closest(".merge-methods")) element.querySelector(".merge-methods[open]")?.removeAttribute("open");
-    }, true);
-  }
-  element.addEventListener("toggle", (event) => {
-    const disclosure = event.target;
-    if (!disclosure.isConnected) return;
-    if (mobile && !disclosure.open && disclosure.matches(".pr-action-menu")) {
-      disclosure.querySelector(".merge-methods[open]")?.removeAttribute("open");
-    }
-    if (disclosure.dataset.outdatedPath) shared.outdatedExpanded.set(disclosure.dataset.outdatedPath, disclosure.open);
-    if (disclosure.dataset.resolvedThread) {
-      if (disclosure.open) expandedThreads.add(disclosure.dataset.resolvedThread);
-      else expandedThreads.delete(disclosure.dataset.resolvedThread);
-    }
-    if (contextRenderPending && !disclosure.open && disclosure.matches(".pull-diff-options")) applyPendingContext();
-  }, true);
-  element.addEventListener("cancel", (event) => {
-    if (event.target.matches(".iphone-inline-sheet")) {
-      event.preventDefault();
-      showMessage("");
-      void command("inlineForm");
-      return;
-    }
-    if (event.target.matches(".outdated-sheet")) {
-      shared.outdatedSheetPath = undefined;
-      return;
-    }
-    if (!event.target.matches(".review-sheet")) return;
-    shared.composer = undefined;
-    shared.mergeVisible = false;
-  }, true);
-  element.addEventListener("input", (event) => {
-    if (!event.isComposing) mentions.update(event.target);
-    if (event.target.matches("[data-write=reply] textarea")) {
-      const form = event.target.form;
-      const {thread} = form.dataset;
-      drafts.get(shared.selected)?.replies.set(thread, {open:true, body:event.target.value});
-      if (form.matches(".diff-thread-reply")) {
-        form.querySelector('button[type="submit"]').disabled = !event.target.value.trim();
-      }
-    }
-    if (event.target.matches("[data-write=line] textarea")) {
-      const file = event.target.closest?.("[data-stream-file]")?.dataset.streamFile;
-      const target = file && file !== shared.path ? inlineDrafts.get(inlineKey(file)) : shared.inlineTarget;
-      if (target) {
-        target.body = event.target.value;
-        for (const submit of event.target.form.querySelectorAll("[name=mode]")) submit.disabled = !target.body.trim();
-      }
-    }
-    if (event.target.matches("[data-file-filter]")) {
-      shared.fileListState.filter = event.target.value;
-      shared.fileListState.scroll = 0;
-      const position = scrollPosition();
-      render();
-      restoreScroll(position);
-      return;
-    }
-    if (event.target.matches("[data-diff-find]")) {
-      diffSearch.setQuery(event.target.value);
-      applyDiffFind();
-    }
-    if (event.target.matches(".review-composer [data-write=comment] textarea")) shared.draftQuote = event.target.value;
-    if (event.target.matches(".desktop-comment textarea")) {
-      const draft = drafts.get(shared.selected);
-      if (draft) draft.comment = event.target.value;
-      event.target.form.querySelector("button").disabled = !event.target.value.trim();
-    }
-    if (event.target.matches("[data-write=review] textarea")) {
-      const draft = drafts.get(shared.selected);
-      if (draft) draft.summary = event.target.value;
-    }
-  });
-  element.addEventListener("focusout", mentions.blur);
-  function applyPendingContext() {
-    if (contextRenderPending && !element.querySelector(contextInteraction)) render();
-  }
-  element.addEventListener("focusout", () => {
-    if (contextRenderPending) queueMicrotask(applyPendingContext);
-  });
-  element.addEventListener("keydown", (event) => {
-    if (!event.defaultPrevented && !event.isComposing &&
-        (event.key === "ContextMenu" || event.shiftKey && event.key === "F10") &&
-        openDetailContext(event, true)) return;
-    if (mobile && event.key === "Escape") {
-      if (shared.diffMenuVisible) {
-        event.preventDefault();
-        command("diffMenu");
-        return;
-      }
-      const menu = event.target.closest(".merge-methods[open], .pr-action-menu[open]");
-      if (menu) {
-        event.preventDefault();
-        menu.open = false;
-        menu.querySelector("summary")?.focus({preventScroll:true});
-        return;
-      }
-    }
-    if (event.key === "Escape" && mentions.dismiss()) {
-      event.preventDefault();
-      return;
-    }
-    if (!mobile && event.target.matches(".mac-inline-composer textarea")) {
-      if (event.key === "Escape") {
-        event.preventDefault();
-        const file = event.target.closest("[data-stream-file]")?.dataset.streamFile;
-        if (file && file !== shared.path) switchFile(file);
-        command("inlineForm");
-      } else if (event.key === "Enter" && (event.metaKey || event.ctrlKey)) {
-        event.preventDefault();
-        const queue = event.target.form.querySelector("[value=queue]");
-        if (!queue.disabled) event.target.form.requestSubmit(queue);
-      }
-    }
-    if (event.key === "Enter" && (mac ? event.metaKey : event.ctrlKey) && event.altKey && event.target.matches(".desktop-comment textarea")) {
-      event.preventDefault();
-      event.target.form.requestSubmit();
-    }
-    if (!mobile && !mac && !event.isComposing && event.key === "Enter" && event.ctrlKey &&
-        !event.altKey && event.target.matches('.mac-review-composer textarea')) {
-      const form = event.target.form;
-      const submit = form.querySelector('button[type="submit"].primary:not(:disabled)');
-      if (submit) {
-        event.preventDefault();
-        form.requestSubmit(submit);
-      }
-    }
-    if (event.key === "Enter" && !event.isComposing && event.target.matches("[data-diff-find]")) {
-      event.preventDefault();
-      stepDiffFind(event.shiftKey ? -1 : 1);
-    }
-  });
-  element.addEventListener("change", (event) => {
-    if (event.target.dataset.detailInput !== "commit") return;
-    const control = event.target;
-    run(control, () => selectDiffScope(control.value));
-  });
-
-  async function selectDiffScope(ref, preferredPath) {
-    const generation = ++scopeRequest;
-    const range = reviewRange();
-    let output;
-    shared.scopeNotice = "";
-    if (ref && ref === range) {
-      const {lastReviewedSha, updatedSha} = source();
-      try {
-        output = await write("reviewChanges", {reviewed: lastReviewedSha, head: updatedSha}, {reload:false});
-      } catch (cause) {
-        if (generation !== scopeRequest || range !== reviewRange()) return;
-        shared.scopeNotice = `Couldn’t compare with your last review. Showing the full diff. ${String(cause)}`;
-        ref = "";
-      }
-      if (range !== reviewRange()) return;
-    } else if (ref) {
-      output = await write("commitFiles", {sha:ref}, {reload:false});
-    }
-    if (generation !== scopeRequest) return;
-    scrollPages.set(scrollKey(), scrollPosition());
-    if (shared.path) scopePaths.set(shared.commit ?? "", shared.path);
-    shared.inlineTarget = undefined;
-    shared.fileContents = undefined;
-    shared.commit = ref || undefined;
-    shared.changePosition = undefined;
-    changeLanding = undefined;
-    changeGroupCache.clear();
-    shared.commitFiles = Array.isArray(output) ? output : output?.files;
-    const files = scopedFiles();
-    const remembered = preferredPath ?? scopePaths.get(shared.commit ?? "");
-    const matchingPath = files.find(file => file.path === remembered)?.path;
-    shared.path = mobile ? (preferredPath && matchingPath) : matchingPath ?? initialStreamPath();
-    diffSearch.clearPosition();
-    render();
-    restoreScroll(scrollPages.get(scrollKey()) ?? 0);
-  }
-  element.addEventListener("submit", (event) => {
-    const form = event.target.closest("form[data-write]");
-    if (!form) return;
-    const targetFile = form.closest?.("[data-stream-file]")?.dataset.streamFile;
-    if (targetFile && targetFile !== shared.path) switchFile(targetFile);
-    event.preventDefault();
-    const fields = Object.fromEntries(new FormData(form, event.submitter));
-    const control = event.submitter ?? form.querySelector("button");
-    run(control, async () => {
-      const id = shared.selected;
-      switch (form.dataset.write) {
-        case "line": {
-          const target = shared.inlineTarget;
-          if (!target || shared.commit || target.path !== shared.path || !fields.body?.trim()) return;
-          const {side, line, startLine, subjectType} = target;
-          const anchor = subjectType === "FILE" ? {subjectType} : {side, line, ...(startLine ? {startLine} : {})};
-          const item = {path: shared.path, ...anchor, body: fields.body.trim()};
-          if (fields.mode === "queue") {
-            shared.queued.push({ ...item, revision: { head: source().updatedSha, base: source().baseRef } });
-          }
-          else await write("inlineComment", item, { reload: false });
-          if (id !== shared.selected || target !== shared.inlineTarget) return;
-          if (mobile && fields.mode === "send" && subjectType !== "FILE") target.body = "";
-          else shared.inlineTarget = undefined;
-          if (fields.mode === "send") await load();
-          else render();
-          break;
-        }
-        case "review":
-          if (fields.event === "APPROVE") return approve(fields.body);
-          if (fields.event === "REQUEST_CHANGES" && !fields.body?.trim() && (!mobile || !shared.queued.length)) {
-            throw new Error(mobile ? "Add a summary or an inline comment to request changes." : "Add a summary to request changes.");
-          }
-          if (fields.event === "COMMENT" && !fields.body?.trim() && !shared.queued.length) throw new Error("Write a comment first.");
-          await write("review", { ...fields, comments: shared.queued, head: source().updatedSha });
-          resetDraft(shared, id);
-          if (id === shared.selected) {
-            shared.composer = undefined;
-            render();
-          }
-          break;
-        case "reply": {
-          const body = fields.body?.trim();
-          if (!body) return;
-          const thread = form.dataset.thread;
-          const replies = drafts.get(id)?.replies;
-          const sending = replies?.get(thread);
-          await write("reply", {body, threadId:thread}, {reload:false});
-          if (replies?.get(thread) === sending) replies?.delete(thread);
-          if (id === shared.selected) {
-            await onUpdate();
-            if (id === shared.selected) await load();
-          }
-          break;
-        }
-        case "merge":
-          if (!shared.mergeVisible || !mergeMethods().includes(shared.mergeVisible.method)) return;
-          if (mergeConfirmationBlock(source())) {
-            render();
-            return;
-          }
-          await write("merge", shared.mergeVisible);
-          if (id === shared.selected) { shared.mergeVisible = false; render(); }
-          break;
-        case "comment":
-          await write("comment", fields);
-          if (form.classList.contains("desktop-comment")) drafts.get(id).comment = "";
-          if (id === shared.selected) {
-            shared.composer = undefined;
-            shared.draftQuote = "";
-            render();
-          }
-          break;
-        default: await write(form.dataset.write, fields);
-      }
-    });
-  });
-  async function shortcut(action) {
-    if (!shared.selected || !shared.data || shared.busy) return;
-    switch (action) {
-      case "approve": return approve();
-      case "requestChanges": return command("compose", "REQUEST_CHANGES");
-      case "merge": return command("mergeForm");
-      case "muteRepo": return command("muteRepo");
-      case "nextComment": return canJumpToThread() ? command("nextComment") : undefined;
-      case "previousChange": return stepChange(-1);
-      case "nextChange": return stepChange(1);
-      case "foldFile": return shared.tab === "files" && shared.path ? command("foldFile") : undefined;
-      case "bookmarkFile": return shared.tab === "files" && shared.path ? command("bookmark", shared.path) : undefined;
-      case "previousFile":
-      case "nextFile": {
-        if (shared.tab !== "files") return;
-        const delta = action === "nextFile" ? 1 : -1;
-        const next = stepFile(fileList(), shared.path, delta).path;
-        if (next && next !== shared.path) {
-          await command("file", next);
-          revealFileRow();
-        }
-        return;
-      }
-      case "toggleMarkdownPreview": return shared.tab === "files" ? command("toggleMarkdownPreview") : undefined;
-      case "diffLayout":
-        if (mobile) return;
-        await command("tab", "files");
-        return command("split");
-      case "stack":
-        if (mobile || !stackItems().length) return;
-        if (shared.tab !== "stack") return command("tab", "stack");
-        if (authoredByViewer(source())) {
-          const base = source().stackBase;
-          if (base) return command("openPR", base.id);
-          return;
-        }
-        return command("walkStack");
-      case "focusMode":
-        shared.focusFolded = true;
-        if (document.body.classList.contains("focus-mode")) return command("tab", "files");
-        render();
-        break;
-    }
-  }
-
-
-  function search() {
-    if (shared.tab !== "files" || !shared.path) return false;
-    if (shared.diffFind) element.querySelector("[data-diff-find]")?.focus();
-    else command("find");
-    return true;
-  }
-
-  if (!mobile) {
-    let diffZoomQueue = Promise.resolve();
-    document.addEventListener?.("keydown", (event) => {
-      const step = zoomKeyStep(event);
-      if (step !== undefined && shared.selected && shared.data && !shared.busy && !document.querySelector("dialog[open]:not([hidden])")) {
-        if (readingZoom.shortcut(step)) {
-          event.preventDefault();
-          return;
-        }
-        if (shared.tab === "files" && shared.path) {
-          event.preventDefault();
-          const id = shared.selected;
-          diffZoomQueue = diffZoomQueue.then(() => {
-            if (shared.selected === id && shared.tab === "files" && shared.path) return command("codeSize", step);
-          }).catch(cause => {
-            if (shared.selected === id) showMessage(String(cause));
-          });
-          return;
-        }
-      }
-      if (event.defaultPrevented || !(mac ? event.metaKey && !event.ctrlKey : event.ctrlKey && !event.metaKey) ||
-          !event.shiftKey || event.altKey || event.key.toLowerCase() !== "p") return;
-      if (shared.tab !== "files" || !shared.path || isFolded(shared.path) || filePreviewKind(scopedFiles().find(item => item.path === shared.path), shared.commit) !== "markdown") return;
-      event.preventDefault();
-      shortcut("toggleMarkdownPreview");
-    });
-  }
-
   function hasQueuedDraft(id) {
     return hasDraftLines(shared, id);
   }
 
-  if (mobile) {
-    let navigationSwipe;
-    let fileSwipe;
-    let revealedFile;
-    let titleHold;
-    const revealWidth = 76;
-
-    function cancelTitleHold() {
-      clearTimeout(titleHold?.timer);
-      titleHold?.heading.classList.remove("title-touch-hold");
-      titleHold = undefined;
-    }
-    element.addEventListener("pointerdown", event => {
-      const heading = event.target.closest(".header-title h2");
-      if (!heading || event.pointerType !== "touch" || !event.isPrimary) return;
-      const {clientX: x, clientY: y, pointerId} = event;
-      cancelTitleHold();
-      heading.classList.add("title-touch-hold");
-      titleHold = {heading, x, y, pointerId, timer:setTimeout(() => {
-        if (heading.isConnected) showTitleMenu(heading, x, y);
-      }, 500)};
-    });
-    element.addEventListener("pointermove", event => {
-      if (titleHold?.pointerId === event.pointerId &&
-          Math.hypot(event.clientX - titleHold.x, event.clientY - titleHold.y) > 10) cancelTitleHold();
-    });
-    for (const event of ["pointerup", "pointercancel"]) element.addEventListener(event, cancelTitleHold);
-    element.addEventListener("scroll", event => {
-      if (!event.target.matches?.(".review-content")) return;
-      cancelTitleHold();
-      closeDetailMenu();
-    }, true);
-
-    function showFileAction(row, offset) {
-      row.style.setProperty("--bookmark-offset", `${offset}px`);
-      const action = row.querySelector(".phone-file-bookmark");
-      action.tabIndex = offset ? 0 : -1;
-      action.setAttribute("aria-hidden", String(!offset));
-    }
-    element.addEventListener("pointerdown", event => {
-      if (event.pointerType !== "touch" || !event.isPrimary) return;
-      const row = event.target.closest(".phone-file-row");
-      if (revealedFile && revealedFile !== row) {
-        showFileAction(revealedFile, 0);
-        revealedFile = undefined;
-      }
-      if (!row || !event.target.closest('[data-detail="file"]')) return;
-      fileSwipe = {row, pointer: event.pointerId, x: event.clientX, y: event.clientY,
-        initial: row === revealedFile ? revealWidth : 0};
-    });
-    element.addEventListener("pointermove", event => {
-      if (fileSwipe?.pointer !== event.pointerId) return;
-      const dx = event.clientX - fileSwipe.x;
-      const dy = event.clientY - fileSwipe.y;
-      if (!fileSwipe.active) {
-        if (Math.abs(dy) > 12 && Math.abs(dy) >= Math.abs(dx)) { fileSwipe = undefined; return; }
-        if (Math.abs(dx) < 12 || dx < 0 && !fileSwipe.initial) return;
-        fileSwipe.active = true;
-        fileSwipe.row.setPointerCapture(event.pointerId);
-      }
-      fileSwipe.offset = Math.max(0, fileSwipe.initial + dx);
-      showFileAction(fileSwipe.row, Math.min(revealWidth, fileSwipe.offset));
-    });
-    function settleFileSwipe(event) {
-      if (fileSwipe?.pointer !== event.pointerId) return;
-      const swipe = fileSwipe;
-      fileSwipe = undefined;
-      if (!swipe.active) return;
-      const cancelled = event.type === "pointercancel";
-      const open = cancelled ? Boolean(swipe.initial) : swipe.offset >= revealWidth / 2;
-      revealedFile = open ? swipe.row : undefined;
-      showFileAction(swipe.row, open ? revealWidth : 0);
-      suppressedFileSwipe = {row: swipe.row, until: performance.now() + 400};
-      if (cancelled || swipe.offset < 144) return;
-      const action = swipe.row.querySelector(".phone-file-bookmark");
-      void run(action, () => command("bookmark", action.dataset.value));
-    }
-    element.addEventListener("pointerup", settleFileSwipe);
-    element.addEventListener("pointercancel", settleFileSwipe);
-
-    function resetNavigationSwipe() {
-      navigationSwipe = undefined;
-      element.style.removeProperty("--back-swipe-offset");
-      element.classList.remove("back-swiping");
-    }
-    const swipeOverlay = "dialog[open], .review-more[open]";
-    element.addEventListener("touchstart", event => {
-      if (navigationSwipe) resetNavigationSwipe();
-      const horizontalDiff = event.target.closest(".diff-stream-scroll");
-      if (!shared.selected || event.defaultPrevented || event.touches.length !== 1 || detailMenu || element.querySelector(swipeOverlay) ||
-          event.target.closest("button, input, textarea, select, a, summary, [contenteditable]") ||
-          (horizontalDiff && horizontalDiff.scrollWidth > horizontalDiff.clientWidth)) return;
-      const {clientX: x, clientY: y} = event.touches[0];
-      const back = x - element.getBoundingClientRect().left <= 22;
-      if (!back) {
-        if (!onSwipePR || (shared.tab !== "conversation" && shared.tab !== "ticket")) return;
-        // Let wide code blocks, tables and other carousels keep their own horizontal scroll.
-        for (let target = event.target; target && target !== element; target = target.parentElement) {
-          if (target.scrollWidth > target.clientWidth && /^(auto|scroll)$/.test(getComputedStyle(target).overflowX)) return;
-        }
-      }
-      navigationSwipe = {x, y, back, route: shared.tab, file: shared.path, id: shared.selected};
-    }, {passive: true});
-    element.addEventListener("touchmove", event => {
-      const swipe = navigationSwipe;
-      if (!swipe) return;
-      if (detailMenu) return resetNavigationSwipe();
-      if (event.defaultPrevented || !event.cancelable || event.touches.length !== 1) return resetNavigationSwipe();
-      const dx = event.touches[0].clientX - swipe.x;
-      const dy = event.touches[0].clientY - swipe.y;
-      if (!swipe.active) {
-        if (swipe.back ? Math.abs(dy) > 12 || dx < -10 : Math.abs(dy) >= 12 && Math.abs(dy) >= Math.abs(dx)) {
-          return resetNavigationSwipe();
-        }
-        if (Math.abs(dx) < 12 || (!swipe.back && Math.abs(dx) < 1.5 * Math.abs(dy))) return;
-        swipe.active = true;
-        if (swipe.back) element.classList.add("back-swiping");
-      }
-      event.preventDefault();
-      if (swipe.back) element.style.setProperty("--back-swipe-offset", `${Math.max(0, dx)}px`);
-    }, {passive: false});
-    element.addEventListener("touchend", event => {
-      const swipe = navigationSwipe;
-      if (!swipe) return;
-      resetNavigationSwipe();
-      if (!swipe.active || event.defaultPrevented || event.touches.length) return;
-      event.preventDefault();
-      if (swipe.id !== shared.selected || swipe.route !== shared.tab || swipe.file !== shared.path || detailMenu || element.querySelector(swipeOverlay)) return;
-      const {clientX: x, clientY: y} = event.changedTouches[0];
-      const dx = x - swipe.x;
-      const distance = Math.min(96, element.clientWidth / 4);
-      const report = cause => showMessage(String(cause));
-      if (!swipe.back) {
-        if (Math.abs(dx) >= distance && Math.abs(dx) >= 1.5 * Math.abs(y - swipe.y)) {
-          onSwipePR(shared.selected, dx < 0 ? 1 : -1).catch(report);
-        }
-        return;
-      }
-      if (dx < distance) return;
-      if (shared.tab === "conversation" || shared.tab === "ticket") onClose().catch(report);
-      else command(shared.tab === "files" && shared.path ? "backFiles" : "backDetail").catch(report);
-    }, {passive: false});
-    element.addEventListener("touchcancel", () => {
-      if (navigationSwipe) resetNavigationSwipe();
-    }, {passive: true});
-  }
+  // The commands, the context menus, the delegated listeners and the phone gestures share this
+  // closure through `ctx`; each reads what it needs by name.
+  const ctx = {
+    shared, element, mobile, mac, session, engine, source, load, onUpdate, onClose, onSelect, onSwipePR, onApprovalHeld,
+    onApprovalUndone, loadPilot, getDesktopMenu, drafts, inlineDrafts, expandedThreads, canReview, repaint, scrollPosition,
+    changeTab, switchFile, diffSearch, stackItems, saveReadingPreference, isFolded, scopedFiles, filePreview,
+    stepDiffFind, stepChange, fileList, commentTargets, searchableFiles, outdatedThreads, stream, loadConversationPage,
+    diagnosticKey, expandedCheckDetails, diagnosticFor, loadCheckDiagnostics, refreshFailureAndFileIndicators,
+    annotationTarget, finalMergeBlock, stackMergeBlock, hasRunningChecks, mergeBlock, mergeMethods, rebuilt,
+    diffContext, streamScope, fileRef, toggledFailures, fileIndicators, authoredByViewer, scrollPages, scrollKey,
+    reviewRange, scopePaths, changeGroupCache, initialStreamPath, mergeConfirmationBlock, canJumpToThread,
+    revealFileRow, labelPicker, reviewerPicker, currentRoster, mentions, inlineKey, applyDiffFind, readingZoom,
+    applyPendingContext,
+  };
+  const commands = createCommands(ctx);
+  Object.assign(ctx, commands);
+  const { command, write, run, showMessage, shortcut, search, selectDiffScope } = commands;
+  const menu = ctx.menu = createDetailMenu(ctx);
+  installEvents(ctx);
+  if (mobile) installPhoneGestures(ctx);
 
   return { state: shared, diffHtml: () => plainDiff, open, applyChecks, refreshCheckDurations, shortcut, setDiffPreferences, search, stepDiffFind, closeDiffFind, hasQueuedDraft, phoneRoute,
     setViewerLogins(logins) { shared.viewerLogins = logins; } };

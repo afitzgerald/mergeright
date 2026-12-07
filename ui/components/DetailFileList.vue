@@ -1,5 +1,5 @@
 <script setup>
-import { computed } from "vue";
+import { computed } from "./detail-computed.js";
 import { Raw } from "./Raw.js";
 import FileCommitSelect from "./FileCommitSelect.vue";
 import ReviewButton from "./ReviewButton.vue";

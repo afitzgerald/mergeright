@@ -1,5 +1,5 @@
 <script setup>
-import { computed } from "vue";
+import { computed } from "./detail-computed.js";
 import { mergeConfirmationView } from "../detail-model-merge.js";
 
 // The merge confirmation sheet for state.mergeVisible. detail.js shows it as a modal after each

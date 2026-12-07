@@ -59,7 +59,7 @@ async function open(page, query = "") {
     const path = new URL(route.request().url()).pathname;
     if (path === "/") return route.fulfill({ contentType: "text/html", body: fixture });
     if (path === "/favicon.ico") return route.fulfill({ status: 204 });
-    return route.fulfill({ response: await route.fetch({ url: dev + path + new URL(route.request().url()).search }) });
+    return route.fulfill({ response: await route.fetch({ maxRetries: 5, url: dev + path + new URL(route.request().url()).search }) });
   });
   await page.goto(origin + query);
   await page.waitForFunction(() => window.picker);

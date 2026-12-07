@@ -1,5 +1,6 @@
 <script setup>
-import { onBeforeUnmount, onMounted, ref } from "vue";
+import { onBeforeUnmount, onMounted, ref, watch } from "vue";
+import { computed } from "./detail-computed.js";
 import ReviewButton from "./ReviewButton.vue";
 import { markdown } from "../markup.js";
 import { bindSheetHandle } from "../sheet-handle.js";
@@ -8,14 +9,16 @@ import { composerView } from "../detail-model-drafts.js";
 // The review composer: the Mac inline form (summary editor, queued line comments, Comment /
 // Request changes / Approve) or, on iPhone, the review sheet with its detent handle. Rendered
 // from the draft state; typing is saved to the draft by the delegated input handler in
-// detail.js, and the repaint that remounts this island reads it back. `.composer-message` is
-// filled by detail.js (it owns the status message).
+// detail.js. The pane keys this component by composer kind, so each kind starts from its own draft
+// (collapsed sheet, no preview); a quoted reply written into the draft shows through the watch.
 const props = defineProps({ state: { type: Object, required: true } });
-const v = composerView(props.state);
+const view = computed(() => composerView(props.state));
+const v = view;
 
-const text = ref(v.text);
+const text = ref(view.value.text);
+watch(() => view.value.text, value => { text.value = value; });
 const previewing = ref(false);
-const expanded = ref(props.state.expandedReview === v.heading);
+const expanded = ref(false);
 const dialog = ref();
 const handle = ref();
 const events = new AbortController();
@@ -59,7 +62,7 @@ onBeforeUnmount(() => events.abort());
         <ul class="queue"><li v-for="(item, i) in v.lines" :key="i"><div><code>{{ item.path }}:{{ item.label }}</code>
           <div class="markdown" v-html="markdown(item.body)"></div></div><ReviewButton title="Remove queued comment" action="removeLine" glyph="trash" kind="negative" :value="String(i)" hidden-title /></li></ul></section>
     </form>
-    <p class="composer-message" role="status" hidden></p>
+    <p class="composer-message" role="status" :hidden="!state.message">{{ state.message }}</p>
   </dialog>
   <section v-else-if="v.comment" class="review-composer" aria-label="Comment">
     <div class="composer-header"><h3>Comment</h3><button class="secondary" type="button" data-detail="cancelCompose" data-value="">Cancel</button></div>
@@ -67,7 +70,7 @@ onBeforeUnmount(() => events.abort());
       <label><span class="sr-only">Comment</span><textarea name="body" placeholder="Write a comment…" required :value="text"></textarea></label>
       <div class="activity-actions"><button class="primary" name="event" value="COMMENT">Comment</button></div>
     </form>
-    <p class="composer-message" role="status" hidden></p>
+    <p class="composer-message" role="status" :hidden="!state.message">{{ state.message }}</p>
   </section>
   <section v-else class="review-composer mac-review-composer" aria-label="Submit review">
     <div class="composer-header"><h3>Review</h3><span class="composer-ref">{{ v.repo }}#{{ v.number }}</span>
@@ -76,7 +79,7 @@ onBeforeUnmount(() => events.abort());
       <div class="composer-editor"><textarea name="body" placeholder="Add a review summary…" :hidden="previewing" :value="text" @input="text = $event.target.value"></textarea>
         <div class="markdown composer-preview-body" :hidden="!previewing" v-html="previewing ? preview() : ''"></div></div>
       <ul v-if="v.lines.length" class="queue"><li v-for="(item, i) in v.lines" :key="i"><span>{{ item.path }}:{{ item.label }} · {{ item.body }}</span><button class="secondary" type="button" data-detail="removeLine" :data-value="String(i)">Remove</button></li></ul>
-      <p class="composer-message" role="status" hidden></p>
+      <p class="composer-message" role="status" :hidden="!state.message">{{ state.message }}</p>
       <div class="composer-footer"><small>{{ v.shortcut }} to submit</small><span></span>
         <button class="secondary" type="button" data-detail="cancelCompose" data-value="">Cancel</button>
         <button type="submit" :class="v.decision === 'COMMENT' ? 'primary' : 'secondary'" name="event" value="COMMENT">Comment</button>

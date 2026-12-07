@@ -8,21 +8,25 @@ const fixture = `
 <link rel="stylesheet" href="/app.css">
 <link rel="stylesheet" href="/review.css">
 <link rel="stylesheet" href="/ticket.css">
-<style>.review-content { height: 320px; overflow: auto; }</style>
-<main id="detail" class="detail"></main>
+<style>#app { display: flex; } #app > .detail { flex: 1; } .review-content { height: 320px; overflow: auto; }</style>
+<div id="app"></div>
 <script type="module">
+  import { createApp, nextTick } from "/vue-shim.js";
+  import DetailPane from "/components/DetailPane.vue";
+  import { detailStore } from "/detail-store.js";
   import { createDetail } from "/detail.js";
   import { loadControls } from "/controls.js";
   const params = new URLSearchParams(location.search);
   const platform = params.get("platform") ?? "mac";
   document.body.className = platform === "mobile" ? platform : "desktop " + platform;
+  createApp(DetailPane).mount("#app");
   const fixture = ${JSON.stringify(discussion)};
   let issue = structuredClone(fixture);
   const writes = window.writes = [];
   window.reads = 0;
   const summary = { ticketUrl: fixture.url, title: "Fixture PR" };
   const view = createDetail({
-    element: document.querySelector("#detail"), onUpdate: async () => {},
+    element: document.querySelector("#detail"), state: detailStore, flush: nextTick, onUpdate: async () => {},
     async loadPilot() {
       if (window.holdMenu) await new Promise(resolve => { window.finishMenu = resolve; });
       return loadControls();
@@ -68,7 +72,13 @@ async function open(page, query = "") {
     if (url.origin !== origin) return route.abort();
     if (url.pathname === "/") return route.fulfill({ contentType: "text/html", body: fixture });
     if (url.pathname === "/favicon.ico") return route.fulfill({ status: 204 });
-    return route.fulfill({ response: await route.fetch({ url: dev + url.pathname + url.search }) });
+    if (url.pathname === "/vue-shim.js") {
+      // Inline module scripts get no bare-import rewriting; reuse the optimized Vue URL a served module imports.
+      const source = await (await route.fetch({ maxRetries: 5, url: dev + "/detail-store.js" })).text();
+      const vue = source.match(/import \{ shallowReactive \} from "([^"]+)"/)[1];
+      return route.fulfill({ contentType: "text/javascript", body: `export * from ${JSON.stringify(vue)};` });
+    }
+    return route.fulfill({ response: await route.fetch({ maxRetries: 5, url: dev + url.pathname + url.search }) });
   });
   await page.goto(origin + query);
   return page.locator(".ticket-panel");

@@ -87,7 +87,7 @@ export function queueStatus(state) {
 // The Merge split button's method menu.
 function methodMenu(state, pr, title, bypass) {
   const mobile = state.mobile;
-  const ordered = [...preferredOrder(mergeMethods(state), state.defaultMergeMethod)];
+  const ordered = [...preferredOrder(mergeMethods(state), state.settings.defaultMergeMethod)];
   if (mobile) ordered.reverse();
   return {
     title, bypass, mobile,

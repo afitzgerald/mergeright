@@ -10,11 +10,10 @@ const fixture = `
 <style>#app { height: 640px; display: flex; } #app > .detail { flex: 1; }</style>
 <div id="app"></div>
 <script type="module">
-  import { createApp } from "/vue-shim.js";
+  import { createApp, nextTick } from "/vue-shim.js";
   import DetailPane from "/components/DetailPane.vue";
   import { detailStore } from "/detail-store.js";
   import { createDetail } from "/detail.js";
-  import { createIslands } from "/detail-islands.js";
   document.body.className = new URLSearchParams(location.search).get("platform") ?? "desktop";
   createApp(DetailPane).mount("#app");
   const now = Math.floor(Date.now() / 1000);
@@ -30,8 +29,8 @@ const fixture = `
   ];
   const commits = [{ oid: "1111111aaaa", messageHeadline: "Add the cache" }, { oid: "2222222bbbb", messageHeadline: "Wire it in" }];
   const view = createDetail({
-    element: document.querySelector("#detail"), host: document.querySelector(".detail-legacy"),
-    state: detailStore, mountIslands: createIslands(detailStore), onUpdate: async () => {},
+    element: document.querySelector("#detail"),
+    state: detailStore, flush: nextTick, onUpdate: async () => {},
     async engine(action, payload) {
       if (action === "detail") return { pr, files, commits, bookmarks: ["README.md"], body: "Body",
         preferences: { firstDetailTab: "files" },
@@ -53,11 +52,11 @@ async function open(page, platform = "desktop") {
     if (url.pathname === "/favicon.ico") return route.fulfill({ status: 204 });
     if (url.pathname === "/vue-shim.js") {
       // Inline module scripts get no bare-import rewriting; reuse the optimized Vue URL a served module imports.
-      const source = await (await route.fetch({ url: dev + "/detail-islands.js" })).text();
-      const vue = source.match(/import \{ h, render \} from "([^"]+)"/)[1];
+      const source = await (await route.fetch({ maxRetries: 5, url: dev + "/detail-store.js" })).text();
+      const vue = source.match(/import \{ shallowReactive \} from "([^"]+)"/)[1];
       return route.fulfill({ contentType: "text/javascript", body: `export * from ${JSON.stringify(vue)};` });
     }
-    return route.fulfill({ response: await route.fetch({ url: dev + url.pathname + url.search }) });
+    return route.fulfill({ response: await route.fetch({ maxRetries: 5, url: dev + url.pathname + url.search }) });
   });
   await page.goto(`${origin}/?platform=${platform}`);
   await page.evaluate(() => window.opened);
@@ -91,6 +90,21 @@ test("the Mac diff draws the change walk, options menu and search bar from Vue",
   await find.getByRole("button", { name: "Done" }).click();
   await expect(find).toHaveCount(0);
   await expect(walk.locator(".diff-file-count")).toHaveText("4 files");
+});
+
+test("a repaint keeps the diff scroller and closes the options menu its command came from", async ({ page }) => {
+  await open(page);
+  const walk = page.locator(".diff-stream .diff-change-walk");
+  await expect(page.locator(".diff-stream-scroll .diff-stream-item .file-heading").first()).toBeVisible();
+  await page.evaluate(() => { window.scroller = document.querySelector(".diff-stream-scroll"); });
+  await walk.locator(".pull-diff-options summary").click();
+  await expect(walk.locator(".pull-diff-options")).toHaveAttribute("open", "");
+  await walk.locator('.pull-diff-options [data-detail="wrap"]').click();
+  // The menu belongs to a persistent component now: the command closes it, not a remount.
+  await expect(walk.locator(".pull-diff-options")).not.toHaveAttribute("open", "");
+  await expect(page.locator(".diff-stream-scroll .diff-stream-item .file-heading").first()).toBeVisible();
+  expect(await page.evaluate(() => window.scroller === document.querySelector(".diff-stream-scroll"))).toBe(true);
+  expect(await page.locator(".diff-stream-scroll .diff-stream-canvas").evaluate(canvas => canvas.children.length)).toBeGreaterThan(0);
 });
 
 test("the phone draws the diff options sheet, search bar and outdated comments from Vue", async ({ page }) => {

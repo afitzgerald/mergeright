@@ -11,17 +11,16 @@ const fixture = platform => `
 <style>#app { height: 900px; display: flex; } #app > .detail { flex: 1; }</style>
 <div id="app"></div>
 <script type="module">
-  import { createApp } from "/vue-shim.js";
+  import { createApp, nextTick } from "/vue-shim.js";
   import DetailPane from "/components/DetailPane.vue";
   import { detailStore } from "/detail-store.js";
   import { createDetail } from "/detail.js";
-  import { createIslands } from "/detail-islands.js";
   document.body.className = ${JSON.stringify(platform)};
   createApp(DetailPane).mount("#app");
   const detail = ${JSON.stringify(detail)};
   const view = createDetail({
-    element: document.querySelector("#detail"), host: document.querySelector(".detail-legacy"),
-    state: detailStore, mountIslands: createIslands(detailStore), onUpdate: async () => {},
+    element: document.querySelector("#detail"),
+    state: detailStore, flush: nextTick, onUpdate: async () => {},
     async engine(action) { return action === "detail" ? detail : null; },
   });
   window.opened = view.open(detail.pr.id, detail.pr);
@@ -34,11 +33,11 @@ async function open(page, platform) {
     if (url.pathname === "/") return route.fulfill({ contentType: "text/html", body: fixture(platform) });
     if (url.pathname === "/favicon.ico") return route.fulfill({ status: 204 });
     if (url.pathname === "/vue-shim.js") {
-      const source = await (await route.fetch({ url: dev + "/detail-islands.js" })).text();
-      const vue = source.match(/import \{ h, render \} from "([^"]+)"/)[1];
+      const source = await (await route.fetch({ maxRetries: 5, url: dev + "/detail-store.js" })).text();
+      const vue = source.match(/import \{ shallowReactive \} from "([^"]+)"/)[1];
       return route.fulfill({ contentType: "text/javascript", body: `export * from ${JSON.stringify(vue)};` });
     }
-    return route.fulfill({ response: await route.fetch({ url: dev + url.pathname + url.search }) });
+    return route.fulfill({ response: await route.fetch({ maxRetries: 5, url: dev + url.pathname + url.search }) });
   });
   await page.goto(origin);
   await page.evaluate(() => window.opened);

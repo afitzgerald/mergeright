@@ -2,7 +2,6 @@ import { nextTick, reactive } from "vue";
 import { escape, markdown } from "./markup.js";
 import { createDetail } from "./detail.js";
 import { detailStore } from "./detail-store.js";
-import { createIslands } from "./detail-islands.js";
 import { createSettings } from "./settings.js";
 import { createInboxActions } from "./inbox-actions.js";
 import { installPaneResizing } from "./pane-resize.js";
@@ -54,9 +53,8 @@ const marksKey = "mergeright.inbox.read";
 store.readMarks = readLocalMarks();
 const detailView = createDetail({
   element: detail,
-  host: detail.querySelector(".detail-legacy"),
   state: detailStore,
-  mountIslands: createIslands(detailStore),
+  flush: nextTick,
   engine,
   onSelect: (id) => dispatch(`open:${id}`),
   onSwipePR: selectAdjacentPR,

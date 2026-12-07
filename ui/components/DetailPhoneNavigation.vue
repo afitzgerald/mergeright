@@ -1,5 +1,5 @@
 <script setup>
-import { computed } from "vue";
+import { computed } from "./detail-computed.js";
 import ReviewButton from "./ReviewButton.vue";
 import { source } from "../detail-model.js";
 import { navigationView } from "../detail-model-phone.js";

@@ -1,8 +1,9 @@
 import { newFileListMemory } from "./file-tree.js";
 
-// State the detail pane's sections share. detail.js (the legacy imperative renderer) reads and
-// writes these fields; the Vue sections read them. Plain JS so Node tests can build one without
-// Vue: ui/detail-store.js wraps the same shape in shallowReactive for the app.
+// State the detail pane renders from. detail.js (the load and command layer) writes these fields;
+// DetailPane.vue and its sections read them. Plain JS so Node tests can build one without Vue:
+// ui/detail-store.js wraps the same shape in shallowReactive for the app. Assigning a field
+// repaints what reads it; collections changed in place bump `paints` instead.
 export function createDetailState() {
   return {
     // Pull request id open in the pane.
@@ -23,14 +24,14 @@ export function createDetailState() {
     toggledFailures: new Set(),
     expandedCheckDetails: new Set(),
     diagnostics: new Map(),
-    // The file indicators' failure report ({ loading, value }), republished on every change.
+    // The file indicators' failure report ({ loading, value }), republished when it changes.
     failures: undefined,
     // Asks detail.js whether a check annotation maps onto a line of the loaded diff.
     canJumpAnnotation: () => false,
     // Phone verdict: the quiet rows are expanded.
     quiet: false,
-    // Closure-owned inputs for the phone chrome, stack and reviewers, republished before each
-    // paint by detail.js (publishPhone): { onDetail, menu, files, canJump, merge, stackBlock,
+    // Closure-owned inputs for the phone chrome, stack and reviewers, republished on each
+    // repaint by detail.js (publishPhone): { onDetail, menu, files, canJump, merge, stackBlock,
     // own, chain }. The open file and bookmark filter are read from `path` and `bookmarkFilter`.
     phone: { onDetail: false, menu: false, files: 0, canJump: false, merge: "", stackBlock: "", own: false, chain: [] },
     // Files tab. The open file's path, the commit or review range the list is scoped to (and the
@@ -46,7 +47,7 @@ export function createDetailState() {
     scopeNotice: "",
     // fileIndicators.state(): { failures, basePaths }, republished whenever it changes.
     indicators: { failures: [], basePaths: [] },
-    // Bumped after each legacy repaint and in-place change so components re-read the above.
+    // Bumped by every repaint and in-place change; every section's computeds read it.
     paints: 0,
     // Date.now() of the last duration tick; running checks show time elapsed since start.
     clock: 0,
@@ -61,8 +62,6 @@ export function createDetailState() {
     // The line the diff is composing a comment on, and the unsent ones of other files (by key).
     inlineTarget: undefined,
     inlineDrafts: new Map(),
-    // aria-label of the phone review sheet that was expanded before a repaint.
-    expandedReview: undefined,
     // Conversation tab. Threads the user opened, and the phone's folded sections.
     expandedThreads: new Set(),
     showingResolved: false,
@@ -98,10 +97,18 @@ export function createDetailState() {
     outdatedSheetPath: undefined,
     // Hook detail.js fills: the cards of the outdated threads, drawn as diff-style strings.
     outdatedCards: () => "",
-    // Published by detail.js at each paint for the action bar and merge sheet: the status line
-    // and the preferred merge method.
+    // The status line under the header, in the composers and in the sheets.
     message: "",
-    defaultMergeMethod: undefined,
+    // A load that follows a review comparison shows "Loading changes since your last review".
+    comparing: false,
+    // The failure whose log was just copied ("Copied" shows for a moment).
+    copied: undefined,
+    // Called by DetailPane.vue after each patch: detail.js does the DOM work that needs the new
+    // markup (reading zoom, the diff stream, scroll, modal sheets). `diff` is DetailDiff's scroller.
+    afterPaint: () => {},
+    // The Linear ticket tab's services (detail.js owns the engine): { mac, mobile, loadPilot,
+    // getIssue, getPullRequest, write, reload }.
+    ticket: undefined,
     // Empty state copy shown while nothing is selected: { noAccount }.
     empty: { noAccount: false },
   };

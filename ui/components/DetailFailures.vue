@@ -1,5 +1,5 @@
 <script setup>
-import { computed } from "vue";
+import { computed } from "./detail-computed.js";
 import { Raw } from "./Raw.js";
 import { icon } from "../icons.js";
 import { externalLink } from "../markup.js";
@@ -26,7 +26,7 @@ const view = computed(() => {
         <div v-if="row.text || row.report.logUrl" class="failure-actions">
           <template v-if="row.text">
             <button type="button" class="secondary" data-detail="toggleFailure" :data-value="row.report.checkId" :aria-expanded="row.opened">{{ row.opened ? "Hide log" : "Show log" }}</button>
-            <button class="secondary" type="button" data-detail="copyFailure" :data-value="row.report.checkId"><Raw :html="icon('relatedIssues', '', 'doc.on.doc')" />Copy</button>
+            <button class="secondary" type="button" data-detail="copyFailure" :data-value="row.report.checkId"><template v-if="state.copied === String(row.report.checkId)">Copied</template><template v-else><Raw :html="icon('relatedIssues', '', 'doc.on.doc')" />Copy</template></button>
           </template>
           <Raw :html="row.report.logUrl ? externalLink('Open run', row.report.logUrl) : ''" /></div>
       </article>

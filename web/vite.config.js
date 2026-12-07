@@ -23,6 +23,13 @@ const chromeBoot = {
   },
 };
 
+// Playwright reuses keep-alive sockets for the contracts' route.fetch calls, and Node closes an idle one after
+// 5 s, so a burst of requests races the close (ECONNRESET, EPIPE) and fails a random few tests. Keep them open.
+const keepAlive = {
+  name: "keep-alive",
+  configureServer: server => { if (server.httpServer) server.httpServer.keepAliveTimeout = 120_000; },
+};
+
 export default defineConfig({
   root: ui,
   cacheDir: resolve(webDir, "node_modules/.vite"),
@@ -36,9 +43,12 @@ export default defineConfig({
       { find: /^glass-controls\//, replacement: `${dirname(controls)}/` },
     ],
   },
+  // The dependency scan misses reka-ui (the alias hides it) and the dev server then bundles it on first use,
+  // reloads every page and fails the requests in flight (ECONNRESET). Bundle it up front.
+  optimizeDeps: { include: ["reka-ui"] },
   // The contracts serve the linked package from outside ui/.
   server: { fs: { allow: [resolve(webDir, "..")] } },
-  plugins: [vue(), chromeBoot],
+  plugins: [vue(), chromeBoot, keepAlive],
   build: {
     outDir: resolve(webDir, "dist"),
     emptyOutDir: true,

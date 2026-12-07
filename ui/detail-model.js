@@ -305,3 +305,17 @@ export function rankBadge(state, pr) {
 export function rankLines(pr) {
   return pr.rankExplanation ?? (pr.reason ? [pr.reason] : []);
 }
+
+// The Linear issue the pane holds (a lookup answers { issue } or the issue itself).
+export const currentTicket = state => state.data?.linear?.issue ?? state.data?.linear;
+
+// What the Ticket tab shows besides the issue's own editing state.
+export function ticketSnapshot(state) {
+  const pr = source(state);
+  return {
+    issue: currentTicket(state),
+    error: state.data?.linearError ?? (!state.data ? state.error : undefined),
+    pending: Boolean(state.data?.ticketPending ?? (!state.data && state.loading)),
+    url: pr.ticketUrl ?? pr.ticket?.url,
+  };
+}

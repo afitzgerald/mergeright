@@ -16,11 +16,10 @@ const fixture = platform => `
 <style>#app { height: 100vh; display: flex; } #app > .detail { flex: 1; }</style>
 <div id="app"></div>
 <script type="module">
-  import { createApp } from "/vue-shim.js";
+  import { createApp, nextTick } from "/vue-shim.js";
   import DetailPane from "/components/DetailPane.vue";
   import { detailStore } from "/detail-store.js";
   import { createDetail } from "/detail.js";
-  import { createIslands } from "/detail-islands.js";
   document.body.className = ${JSON.stringify(platform)};
   createApp(DetailPane).mount("#app");
   const stamp = "2026-01-01T00:00:00Z";
@@ -36,8 +35,8 @@ const fixture = platform => `
     { id: "unit", name: "unit tests", state: "failure", workflow: "CI", kind: "checkRun", startedAt: stamp, completedAt: "2026-01-01T00:01:15Z" },
   ];
   const view = createDetail({
-    element: document.querySelector("#detail"), host: document.querySelector(".detail-legacy"),
-    state: detailStore, mountIslands: createIslands(detailStore), onUpdate: async () => {},
+    element: document.querySelector("#detail"),
+    state: detailStore, flush: nextTick, onUpdate: async () => {},
     async engine(action) {
       if (action === "detail") return { pr, checks, body: "Caches the queue so a sync does not reorder it.",
         preferences: { firstDetailTab: "conversation" }, teamApproval: { required: 2, approvals: 1, team: "backend" },
@@ -61,11 +60,11 @@ async function open(page, platform) {
     if (url.pathname === "/favicon.ico") return route.fulfill({ status: 204 });
     if (url.pathname === "/vue-shim.js") {
       // Inline module scripts get no bare-import rewriting; reuse the optimized Vue URL a served module imports.
-      const source = await (await route.fetch({ url: dev + "/detail-islands.js" })).text();
-      const vue = source.match(/import \{ h, render \} from "([^"]+)"/)[1];
+      const source = await (await route.fetch({ maxRetries: 5, url: dev + "/detail-store.js" })).text();
+      const vue = source.match(/import \{ shallowReactive \} from "([^"]+)"/)[1];
       return route.fulfill({ contentType: "text/javascript", body: `export * from ${JSON.stringify(vue)};` });
     }
-    return route.fulfill({ response: await route.fetch({ url: dev + url.pathname + url.search }) });
+    return route.fulfill({ response: await route.fetch({ maxRetries: 5, url: dev + url.pathname + url.search }) });
   });
   await page.goto(origin);
   await page.evaluate(() => window.opened);

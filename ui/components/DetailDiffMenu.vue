@@ -1,5 +1,5 @@
 <script setup>
-import { computed } from "vue";
+import { computed } from "./detail-computed.js";
 import ReviewButton from "./ReviewButton.vue";
 import { scopedFiles } from "../detail-model-files.js";
 import { diffTools } from "../detail-model-diff.js";
