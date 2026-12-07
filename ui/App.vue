@@ -1,42 +1,12 @@
 <script setup>
+import Toolbar from "./components/Toolbar.vue";
+
 // Vue owns the page. app.js still renders most regions into this markup by id;
 // each converted region replaces its part with a component that reads `store`.
 </script>
 
 <template>
-  <header class="app-toolbar" aria-label="Inbox controls" data-tauri-drag-region="deep">
-    <div class="toolbar-actions">
-      <span id="refresh-host"></span>
-      <button class="tool-button" data-action="focusMode" id="toggle-focus" title="Focus on pull request" aria-label="Focus on pull request"></button>
-    </div>
-    <h1 id="title" class="toolbar-title">Needs my review</h1>
-    <div class="toolbar-center">
-      <div class="search toolbar-search" data-tauri-drag-region="false">
-        <label for="search" id="search-icon" aria-hidden="true"></label>
-        <input type="search" id="search" placeholder="Search PRs" aria-label="Search pull requests"
-          autocomplete="off" autocapitalize="off" spellcheck="false">
-        <button type="button" id="search-syntax" class="tool-button search-syntax-button" data-action="searchSyntax"
-          title="Search syntax" aria-label="Search syntax" aria-haspopup="dialog"></button>
-        <ul id="search-suggestions" class="search-suggestions" role="listbox" aria-label="Search suggestions" hidden></ul>
-      </div>
-      <button type="button" id="phone-saved-filters" class="phone-saved-filters" data-action="savedFilters"
-        title="Saved filters" aria-label="Saved filters" aria-haspopup="dialog" disabled></button>
-      <details class="org-picker" id="scope-control" data-tauri-drag-region="false">
-        <summary><span id="scope-icon" aria-hidden="true"></span><span id="scope-title">All orgs</span></summary>
-        <div class="org-options">
-          <div class="org-options-main" role="group" aria-labelledby="org-filter-label">
-            <p id="org-filter-label">Filter by organization</p>
-            <div id="scope"></div>
-          </div>
-          <details id="scope-hide" class="phone-menu-surface"><summary>Hide one</summary><div id="scope-hidden-owners"></div></details>
-        </div>
-      </details>
-    </div>
-    <div class="toolbar-trailing">
-      <div id="diff-layout" class="layout-picker" role="group" aria-label="Diff layout"></div>
-      <span id="status" class="sync-status" role="status"></span>
-    </div>
-  </header>
+  <Toolbar />
   <div id="banners" class="banners" aria-live="polite"></div>
   <main class="workspace">
     <aside class="sidebar">
@@ -93,23 +63,6 @@
       <button type="submit" class="secondary" autofocus>Done</button>
     </form>
     <div id="keyboard-shortcuts-list" class="keyboard-shortcuts-list markdown" tabindex="0" role="region" aria-label="macOS shortcut list"></div>
-  </dialog>
-  <dialog id="search-syntax-dialog" class="search-syntax-dialog" aria-labelledby="search-syntax-title">
-    <form method="dialog">
-      <h2 id="search-syntax-title">Search syntax</h2>
-      <button type="submit" class="secondary" autofocus>Done</button>
-    </form>
-    <section class="search-syntax-content">
-      <p>Search the loaded inbox. Select an example to add it to your query.</p>
-      <dl id="search-syntax-fields"></dl>
-      <h3>Combine terms</h3>
-      <p>Use quotes to keep a phrase together. Prefix any term with <code>-</code> to exclude it.</p>
-      <p>Repeated positive values for one field match any of those values. Plain words, <code>is:</code> terms, and different fields must all match. Each exclusion applies.</p>
-      <p>Either label, a release target branch, and no drafts</p>
-      <button type="button" class="search-example" data-search-example="label:bug label:p1 base:release/* -is:draft">
-        <code>label:bug label:p1 base:release/* -is:draft</code>
-      </button>
-    </section>
   </dialog>
   <div id="saved-filters-host"></div>
   <dialog id="settings-dialog" aria-labelledby="settings-title">

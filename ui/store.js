@@ -7,6 +7,10 @@ export const store = shallowReactive({
   bucket: "needsMyReview",
   ownerScope: "all",
   focusMode: false,
+  // The search box text; the toolbar input reads and writes it.
+  query: "",
+  // { syncing, error } for the toolbar status and Refresh button, published by app.js renderStatus().
+  sync: { syncing: false, error: undefined },
   // app.js's action handler, set once it starts; regions call store.dispatch("action").
   dispatch: undefined,
 });

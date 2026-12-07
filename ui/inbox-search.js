@@ -163,15 +163,12 @@ function installCompletion(input, list, getValues) {
   return { refresh: () => { if (!list.hidden) update(); }, close };
 }
 
-export function createInboxSearch({ search, editor, dialog, reference, lists, getValues }) {
-  const examples = (terms) => terms.map(term =>
-    `<button type="button" class="search-example" data-search-example="${escape(term)}"><code>${escape(term)}</code></button>`).join("");
-  reference.innerHTML = [...references, ...fields.slice(0, -1).map(([field, description, terms]) =>
-    [`${field}:`, description, terms])].map(([label, description, terms]) =>
-    `<div><dt>${escape(label)}</dt><dd>${escape(description)}<div>${examples(terms)}</div></dd></div>`).join("")
-    + `<div><dt>is:</dt><dd><ul>${states.map(([value, description]) =>
-      `<li>${examples([`is:${value}`])}<span>${escape(description)}</span></li>`).join("")}</ul></dd></div>`;
+// The syntax dialog (Toolbar.vue) renders these rows.
+export const searchStates = states;
+export const syntaxReference = [...references, ...fields.slice(0, -1).map(([field, description, terms]) =>
+  [`${field}:`, description, terms])];
 
+export function createInboxSearch({ search, editor, dialog, lists, getValues }) {
   const controls = [search, editor].map((input, index) => installCompletion(input, lists[index], getValues));
   let target = search;
   dialog.addEventListener("click", event => {
