@@ -22,6 +22,11 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
+      # Tauri embeds web/dist/ at compile time, so cargo needs it first. The glass-controls package is
+      # still private; this step works once it is public (see web/package.json).
+      - name: Build the web UI
+        run: npm --prefix web ci && npm --prefix web run build
+
       # The zero-warnings rule as an exit code. `cargo check` reports every warning without the
       # cost of linking.
       - name: Warnings are errors

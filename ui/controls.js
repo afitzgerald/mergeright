@@ -1,7 +1,7 @@
 let bundle;
 
 export function loadControls() {
-  return bundle ??= import("./vendor/row-menu/menu.js").catch(error => {
+  return bundle ??= import("glass-controls").catch(error => {
     console.warn("Could not load the shared controls", error);
   });
 }

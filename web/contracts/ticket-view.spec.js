@@ -1,11 +1,10 @@
-import { readFile } from "node:fs/promises";
 import { expect, test } from "@playwright/test";
 import { discussion } from "../../tests/fixtures/ticket.mjs";
 
 const origin = "http://ticket.test";
-const ui = new URL("../../ui/", import.meta.url);
+// The Vite dev server (see playwright.config.js) serves the unbundled sources.
+const dev = "http://127.0.0.1:4173";
 const fixture = `
-<link rel="stylesheet" href="/vendor/row-menu/tokens.css">
 <link rel="stylesheet" href="/app.css">
 <link rel="stylesheet" href="/review.css">
 <link rel="stylesheet" href="/ticket.css">
@@ -69,8 +68,7 @@ async function open(page, query = "") {
     if (url.origin !== origin) return route.abort();
     if (url.pathname === "/") return route.fulfill({ contentType: "text/html", body: fixture });
     if (url.pathname === "/favicon.ico") return route.fulfill({ status: 204 });
-    return route.fulfill({ body: await readFile(new URL(url.pathname.slice(1), ui)),
-      contentType: url.pathname.endsWith(".css") ? "text/css" : "text/javascript" });
+    return route.fulfill({ response: await route.fetch({ url: dev + url.pathname + url.search }) });
   });
   await page.goto(origin + query);
   return page.locator(".ticket-panel");

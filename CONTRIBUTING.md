@@ -7,10 +7,11 @@ cargo test --manifest-path src-tauri/Cargo.toml   # Rust engine
 node --test 'tests/*.test.mjs'                    # shared UI logic
 ```
 
-Run both before you open a pull request. Normal builds embed `ui/` directly, including the
-generated Vue assets in `ui/vendor/row-menu/`. After editing `ui/screens/` or updating
-glass-controls, regenerate and check them with `npm --prefix web ci`, `npm --prefix web run build`
-and `npm --prefix web test`. The README has the macOS and iOS build commands.
+Run both before you open a pull request. Vite builds `ui/` into `web/dist/`, and Tauri embeds
+`web/dist/`. Run `npm --prefix web ci` once. After that, `cargo tauri build` and `cargo tauri dev` run
+`npm --prefix web run build` for you. Plain `cargo check` and `cargo test` need `web/dist/` to exist,
+so run that build once first. `npm --prefix web test` runs the browser contracts.
+The README has the macOS and iOS build commands.
 `docs/signing.md` covers code signing and TestFlight.
 
 Put new logic that can fail without anyone noticing under a test: ranking rules, diff parsing,

@@ -1,53 +1,39 @@
-// Builds MergeRight's Vue screens and the shared glass-controls into ui/vendor/row-menu/.
-// Tauri embeds ui/ as is, so the output is committed and normal app builds need no npm step.
-import { readFileSync } from "node:fs";
+// Builds the whole ui/ app into web/dist/, which Tauri embeds. (The repo-root dist/ holds release packages.)
 import { createRequire } from "node:module";
-import { resolve } from "node:path";
+import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { defineConfig } from "vite";
 import vue from "@vitejs/plugin-vue";
 
 const webDir = fileURLToPath(new URL(".", import.meta.url));
 const ui = resolve(webDir, "../ui");
-const controls = createRequire(import.meta.url).resolve("glass-controls");
-
-// MergeRight already ships these modules in ui/; the screens import them at runtime.
-const hostModules = Object.fromEntries([
-  "icons.js", "saved-filters.js", "position-picker.js", "sheet-handle.js", "markup.js", "ticket-data.js",
-].map(file => [resolve(ui, file), `../../${file}`]));
+const require = createRequire(import.meta.url);
+const controls = require.resolve("glass-controls");
 
 export default defineConfig({
-  root: webDir,
+  root: ui,
+  cacheDir: resolve(webDir, "node_modules/.vite"),
   define: { "import.meta.dev": "false" },
-  // A linked local package must not bring its own copies.
-  resolve: { dedupe: ["vue", "reka-ui"] },
-  plugins: [vue(), {
-    name: "emit-tokens-css",
-    generateBundle() {
-      this.emitFile({ type: "asset", fileName: "tokens.css", source: readFileSync(resolve(controls, "../tokens.css")) });
-    },
-  }],
+  // ui/ sits outside web/, so bare imports resolve here. A linked package must not bring its own copies.
+  resolve: {
+    dedupe: ["vue", "reka-ui"],
+    alias: [
+      ...["vue", "reka-ui"].map(name => ({ find: new RegExp(`^${name}$`), replacement: resolve(webDir, "node_modules", name) })),
+      { find: /^glass-controls$/, replacement: controls },
+      { find: /^glass-controls\//, replacement: `${dirname(controls)}/` },
+    ],
+  },
+  // The contracts serve the linked package from outside ui/.
+  server: { fs: { allow: [resolve(webDir, "..")] } },
+  plugins: [vue()],
   build: {
-    outDir: resolve(ui, "vendor/row-menu"),
+    outDir: resolve(webDir, "dist"),
     emptyOutDir: true,
     modulePreload: false,
-    minify: "esbuild",
-    license: { fileName: "LICENSE.md" },
     rollupOptions: {
-      input: {
-        menu: controls,
-        "saved-filters": resolve(ui, "screens/saved-filters-entry.js"),
-        "pr-label-picker": resolve(ui, "screens/pr-label-picker-entry.js"),
-        "ticket-view": resolve(ui, "screens/ticket-view-entry.js"),
-      },
-      external: Object.keys(hostModules),
-      makeAbsoluteExternalsRelative: false,
-      preserveEntrySignatures: "strict",
-      output: {
-        paths: hostModules,
-        entryFileNames: "[name].js",
-        chunkFileNames: "chunks/[name]-[hash].js",
-      },
+      input: Object.fromEntries(
+        ["index", "settings-window", "tray-window", "label-window", "mermaid-frame"].map(name => [name, resolve(ui, `${name}.html`)]),
+      ),
     },
   },
 });

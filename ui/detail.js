@@ -277,7 +277,7 @@ function patchView(file, threads, split, wrap, highlightsSyntax, hideWhitespace,
 
 export function createDetail({ element, engine, onClose, onUpdate, onSelect, onSwipePR, rowFor, onApprovalHeld, onApprovalUndone,
   loadPilot = loadControls, getDesktopMenu,
-  loadTicketView = () => import("./vendor/row-menu/ticket-view.js") }) {
+  loadTicketView = () => import("./screens/ticket-view-entry.js") }) {
   let selected;
   let summary;
   let loadedSummary;

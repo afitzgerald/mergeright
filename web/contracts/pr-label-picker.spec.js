@@ -1,10 +1,9 @@
-import { readFile } from "node:fs/promises";
 import { expect, test } from "@playwright/test";
 
 const origin = "http://labels.test";
-const ui = new URL("../../ui/", import.meta.url);
+// The Vite dev server (see playwright.config.js) serves the unbundled sources.
+const dev = "http://127.0.0.1:4173";
 const fixture = `
-<link rel="stylesheet" href="/vendor/row-menu/tokens.css">
 <link rel="stylesheet" href="/app.css">
 <link rel="stylesheet" href="/review.css">
 <button id="trigger" style="position:fixed;right:12px;bottom:12px">Manage labels</button>
@@ -60,8 +59,7 @@ async function open(page, query = "") {
     const path = new URL(route.request().url()).pathname;
     if (path === "/") return route.fulfill({ contentType: "text/html", body: fixture });
     if (path === "/favicon.ico") return route.fulfill({ status: 204 });
-    const file = new URL(path.slice(1), ui);
-    return route.fulfill({ body: await readFile(file), contentType: path.endsWith(".css") ? "text/css" : "text/javascript" });
+    return route.fulfill({ response: await route.fetch({ url: dev + path + new URL(route.request().url()).search }) });
   });
   await page.goto(origin + query);
   await page.waitForFunction(() => window.picker);

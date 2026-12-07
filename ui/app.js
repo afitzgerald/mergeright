@@ -9,7 +9,7 @@ import { accountBudget } from "./account-budget.js";
 import { installMacTitlebar } from "./mac-titlebar.js";
 import { prLabelChip } from "./pr-labels.js";
 import { savedFilterIcon } from "./saved-filters.js";
-import { mountSavedFilters } from "./vendor/row-menu/saved-filters.js";
+import { mountSavedFilters } from "./screens/saved-filters-entry.js";
 import { createInboxSearch } from "./inbox-search.js";
 import { loadControls } from "./controls.js";
 

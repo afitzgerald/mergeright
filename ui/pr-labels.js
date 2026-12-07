@@ -1,5 +1,4 @@
 import { escape } from "./markup.js";
-import { mountPrLabelPicker } from "./vendor/row-menu/pr-label-picker.js";
 
 export function prLabelChip(label) {
   const color = /^[\da-f]{6}$/i.test(label?.color) ? `#${label.color}` : "var(--muted)";
@@ -9,8 +8,9 @@ export function prLabelChip(label) {
 export function createLabelPicker({ mobile, engine, trigger, refresh, dismiss }) {
   let screen;
   return {
-    open(id) {
+    async open(id) {
       if (!screen) {
+        const { mountPrLabelPicker } = await import("./screens/pr-label-picker-entry.js");
         const host = document.body.appendChild(document.createElement("div"));
         screen = mountPrLabelPicker(host, {
           mode: mobile ? "sheet" : dismiss ? "window" : "popover",
