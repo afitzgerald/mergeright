@@ -1,4 +1,4 @@
-import { nextTick } from "vue";
+import { nextTick, reactive } from "vue";
 import { escape, markdown } from "./markup.js";
 import { createDetail } from "./detail.js";
 import { createSettings } from "./settings.js";
@@ -68,7 +68,7 @@ const detailView = createDetail({
   onApprovalUndone: returnToApproval,
 });
 const settingsView = createSettings({
-  dialog: $("settings-dialog"), engine, desktop, mac, onUpdate: refreshView,
+  dialog: $("settings-dialog"), engine, desktop, mac, reactive, onUpdate: refreshView,
   onTabVisibilityChange: syncSettingsTab,
 });
 async function changeSavedFilter(action, payload) {

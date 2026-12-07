@@ -1,5 +1,5 @@
 <script setup>
-import { computed } from "vue";
+import { computed, ref, watch } from "vue";
 import {
   codeSizeProgress, formatSync, macDiffFontSize, mergeOptions, notificationLabels, pollOptions,
 } from "../settings-model.js";
@@ -15,7 +15,10 @@ import SettingsTokenEditor from "./SettingsTokenEditor.vue";
 const { ctx } = defineProps({ ctx: Object });
 const state = computed(() => ctx.state);
 const prefs = computed(() => ctx.state.preferences);
-const sample = computed(() => `let sample = "the quick brown fox"  // ${prefs.value.diffFontSize} pt`);
+// The slider previews its size while it is dragged; the saved size lands on release.
+const fontSize = ref(prefs.value.diffFontSize);
+watch(() => prefs.value.diffFontSize, size => { fontSize.value = size; });
+const sample = computed(() => `let sample = "the quick brown fox"  // ${fontSize.value} pt`);
 const display = computed(() => ({ solidChrome: ctx.solidChrome }));
 </script>
 
@@ -92,10 +95,10 @@ const display = computed(() => ({ solidChrome: ctx.solidChrome }));
     <SettingsGroup title="Text">
       <div class="settings-row"><div class="settings-code-size"><label class="settings-control"><span>Font size</span>
         <span class="settings-code-scale"><span aria-hidden="true">{{ macDiffFontSize.min }}</span>
-          <input type="range" :min="macDiffFontSize.min" :max="macDiffFontSize.max" step="1" :value="prefs.diffFontSize"
-            data-preference="diffFontSize" :style="`--settings-range-progress:${codeSizeProgress(prefs.diffFontSize)}%`">
+          <input type="range" :min="macDiffFontSize.min" :max="macDiffFontSize.max" step="1" :value="fontSize"
+            data-preference="diffFontSize" :style="`--settings-range-progress:${codeSizeProgress(fontSize)}%`" @input="fontSize = $event.target.valueAsNumber">
           <span aria-hidden="true">{{ macDiffFontSize.max }}</span></span></label>
-        <code :style="`font-size:${prefs.diffFontSize}px`">{{ sample }}</code></div></div>
+        <code :style="`font-size:${fontSize}px`">{{ sample }}</code></div></div>
       <SettingsToggle title="Syntax highlighting" name="syntaxHighlightingEnabled" :prefs="prefs" />
     </SettingsGroup>
     <SettingsGroup title="Contents">
