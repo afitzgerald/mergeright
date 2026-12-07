@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { createDetail } from "../ui/detail.js";
 import { avatar, source } from "../ui/detail-model.js";
+import { reviewersView } from "../ui/detail-model-phone.js";
 import { reviewerAvatar, reviewerRoster } from "../ui/reviewer-picker.js";
 
 // The detail draws GitHub avatars wherever the engine sends one.
@@ -59,6 +60,7 @@ test("a non-https avatar is not loaded; the monogram stays", async () => {
 });
 
 test("the iPhone Reviewers page shows each reviewer's avatar", async () => {
-  const html = await render("mobile", detail, "reviewers");
-  for (const person of ["kim", "dana"]) assert.match(html, new RegExp(`src="https://avatars\\.githubusercontent\\.com/u/${person}\\?v=4"`), person);
+  await render("mobile", detail, "reviewers");
+  const faces = reviewersView(render.state).rows.map(row => row.face).join("");
+  for (const person of ["kim", "dana"]) assert.match(faces, new RegExp(`src="https://avatars\\.githubusercontent\\.com/u/${person}\\?v=4"`), person);
 });

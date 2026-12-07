@@ -10,11 +10,12 @@ defineProps({
   kind: { type: String, default: "" },
   value: { type: String, default: "" },
   hiddenTitle: Boolean,
+  pressed: { type: Boolean, default: undefined },
   label: { type: String, default: undefined },
 });
 </script>
 
 <template>
   <button :class="['review-control', kind]" type="button" :aria-label="title" :title="title"
-    :data-detail="action" :data-value="value"><Raw v-if="glyph" :html="icon(glyph)" /><span :class="hiddenTitle ? 'sr-only' : undefined">{{ label ?? title }}</span></button>
+    :data-detail="action" :data-value="value" :aria-pressed="pressed"><Raw v-if="glyph" :html="icon(glyph)" /><span :class="hiddenTitle ? 'sr-only' : undefined">{{ label ?? title }}</span></button>
 </template>

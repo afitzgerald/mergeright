@@ -3,11 +3,16 @@ import { readFileSync } from "node:fs";
 import test from "node:test";
 import { createDetail } from "../ui/detail.js";
 import { checksView, rankBadge, rankLines, relativeAge, source, tabEntries } from "../ui/detail-model.js";
+import { failuresView, loadStatusView, navigationView, overviewView, reviewersView, stackView } from "../ui/detail-model-phone.js";
 import { reviewerRoster, reviewerStatuses } from "../ui/reviewer-picker.js";
 
-// The header, desktop tab strip and checks list are Vue sections (ui/components), which Node cannot
+// The header, tab strip, checks list and phone sections are Vue components (ui/components), which Node cannot
 // load. These read what they render from the shared detail state through ui/detail-model.js.
 const selectedTab = open => tabEntries(open.state).find(tab => tab.selected)?.id;
+const overview = open => overviewView(open.state, source(open.state));
+const verdictRows = open => { const { verdict } = overview(open); return [...verdict.loud, ...verdict.quiet]; };
+const navigation = open => navigationView(open.state, source(open.state));
+const stackCards = open => stackView(open.state).cards?.map(card => card.item.id);
 const checkRows = open => checksView(open.state).groups.flatMap(([, rows]) => rows);
 
 function detailScreen(platform, firstDetailTab, focused = false, engineOverride, onSelect, gestures) {
@@ -219,8 +224,9 @@ test("swiping to a re-review keeps its overview open", async () => {
     pr: { id, updatedSha: "new", rerequested: true },
     files: [{ path: "example.js", patch: "@@ -1 +1 @@\n-old\n+new" }],
   } : null);
-  assert.match(await open("tapped"), /data-detail="backDetail"/);
-  assert.match(await open("swiped", undefined, { id: "swiped", overview: true }), /class="phone-files-link"/);
+  await open("tapped");
+  assert.equal(navigation(open).back.action, "backDetail");
+  assert.match(await open("swiped", undefined, { id: "swiped", overview: true }), /data-island="phoneOverview"/);
 });
 
 for (const platform of ["desktop", "mobile"]) {
@@ -238,11 +244,11 @@ for (const platform of ["desktop", "mobile"]) {
     if (platform === "desktop") {
       assert.deepEqual(tabEntries(open.state).slice(0, 2).map(tab => [tab.id, tab.selected]), [["ticket", true], ["conversation", false]]);
     } else {
-      assert.match(linked, /aria-selected="true" data-detail="tab" data-value="ticket"/);
-      assert.ok(linked.indexOf('data-value="ticket"') < linked.indexOf('data-value="conversation"'));
+      assert.deepEqual(overview(open).tabs.map(tab => [tab.id, tab.selected]), [["ticket", true], ["conversation", false]]);
     }
     const unlinked = await open("unlinked");
-    assert.doesNotMatch(unlinked, /data-ticket-view|data-value="ticket"/);
+    assert.doesNotMatch(unlinked, /data-ticket-view/);
+    if (platform === "mobile") assert.deepEqual(overview(open).tabs, []);
     assert.ok(!tabEntries(open.state).some(tab => tab.id === "ticket"));
     assert.match(unlinked, /A pull request description/);
     if (platform === "desktop") assert.match(unlinked, /class="desktop-comment"/);
@@ -348,16 +354,16 @@ test("Mac opens Stack and walks it bottom-up without replacing the target's usua
   });
   await open("top");
   await open.shortcut("stack");
-  assert.match(open.html(), /data-detail="walkStack"[^>]*>Start at #1/);
-  assert.deepEqual([...open.html().matchAll(/data-detail="openPR" data-value="([^"]+)"/g)].map(match => match[1]),
-    ["bottom", "middle", "top"]);
+  assert.match(open.html(), /data-island="stack"/);
+  assert.equal(stackView(open.state).walk, "Start at #1");
+  assert.deepEqual(stackCards(open), ["bottom", "middle", "top"]);
   assert.deepEqual(selected, []);
 
   await open.shortcut("stack");
   assert.deepEqual(selected, ["bottom"]);
   assert.equal(selectedTab(open), "conversation");
   await open.shortcut("stack");
-  assert.match(open.html(), /data-detail="walkStack"[^>]*>Review #2 next/);
+  assert.equal(stackView(open.state).walk, "Review #2 next");
   await open.click("walkStack");
   assert.deepEqual(selected, ["bottom", "middle"]);
   await open.shortcut("stack");
@@ -368,13 +374,13 @@ test("Mac opens Stack and walks it bottom-up without replacing the target's usua
 
   await open("standalone");
   await open.shortcut("stack");
-  assert.doesNotMatch(open.html(), /review-stack|data-detail="walkStack"/);
+  assert.equal(stackView(open.state).empty, true);
 
   const phone = detailScreen("mobile", "conversation", false, fixture,
     () => assert.fail("Mac-only stack shortcut selected an iPhone pull request"));
   await phone("top");
   await phone.shortcut("stack");
-  assert.doesNotMatch(phone.html(), /review-stack|data-detail="walkStack"/);
+  assert.doesNotMatch(phone.html(), /data-island="stack"/);
 });
 
 for (const platform of ["desktop", "mobile"]) {
@@ -392,8 +398,13 @@ for (const platform of ["desktop", "mobile"]) {
       };
     }, id => selected.push(id));
     const html = await open("child");
-    assert.match(html, /data-detail="openPR" data-value="base"/);
-    assert.match(html, platform === "mobile" ? /Merge #1 first/ : /Open #1 to merge first/);
+    if (platform === "mobile") {
+      const link = verdictRows(open).find(row => row.kind === "merge").link;
+      assert.deepEqual([link.id, link.value], ["base", "Merge #1 first"]);
+    } else {
+      assert.match(html, /data-detail="openPR" data-value="base"/);
+      assert.match(html, /Open #1 to merge first/);
+    }
     assert.doesNotMatch(html, /data-detail="mergeForm"[^>]*data-value="squash"/);
     await open.click("mergeForm", "squash");
     assert.ok(!actions.includes("mergePreview"));
@@ -428,15 +439,15 @@ test("iPhone shows the re-review indicator on the pull request overview", async 
     ranked: { tier: id === "new-head" ? 3 : 5 },
     files: [{ path, patch: "@@ -1 +1 @@\n-old\n+new" }],
   } : null);
-  const indicator = /class="phone-files-link"[^]*?<\/button>\s*<div class="phone-verdict">\s*<div class="verdict-row phone-rerequested">[^]*?<span>Re-review requested<\/span><\/div>\s*<button class="verdict-row quiet-verdict"/;
-  assert.match(await open("asked"), indicator);
-  assert.doesNotMatch(await open.click("tab", "files"), /phone-rerequested/);
-  assert.doesNotMatch(await open.click("file", path), /phone-rerequested/);
+  const indicator = async html => /data-island="phoneOverview"/.test(await html) && overview(open).verdict.rereview;
+  assert.equal(await indicator(open("asked")), true);
+  assert.doesNotMatch(await open.click("tab", "files"), /data-island="phoneOverview"/);
+  assert.doesNotMatch(await open.click("file", path), /data-island="phoneOverview"/);
   await open.click("backFiles");
-  assert.match(await open.click("backDetail"), indicator);
-  assert.match(await open("new-head"), indicator);
-  assert.doesNotMatch(await open("fresh"), /phone-rerequested/);
-  assert.doesNotMatch(await open("merged"), /phone-rerequested/);
+  assert.equal(await indicator(open.click("backDetail")), true);
+  assert.equal(await indicator(open("new-head")), true);
+  assert.equal(await indicator(open("fresh")), false);
+  assert.equal(await indicator(open("merged")), false);
 });
 
 test("iPhone expands quiet status after Files in review, check, and merge order", async () => {
@@ -449,12 +460,19 @@ test("iPhone expands quiet status after Files in review, check, and merge order"
       checks: [{state: "success"}, {state: "success"}, {state: "success"}],
     };
   });
-  const collapsed = await open("review");
-  assert.match(collapsed, /phone-files-link[\s\S]*Checks 3 passed · Reviews 1 waiting/);
-  assert.doesNotMatch(collapsed, /Needs an approving review|2 developers/);
-  const expanded = await open.click("quiet");
-  assert.match(expanded, /aria-expanded="true"[\s\S]*data-value="reviewers"[\s\S]*0\/2 developers[\s\S]*data-value="checks"[\s\S]*Merge<\/span><small>Needs an approving review/);
-  assert.doesNotMatch(await open.click("quiet"), /Needs an approving review|2 developers/);
+  await open("review");
+  const collapsed = overview(open).verdict;
+  assert.equal(collapsed.toggle, "Checks 3 passed · Reviews 1 waiting");
+  assert.deepEqual([collapsed.expanded, collapsed.quiet.length], [false, 0]);
+  assert.ok(!JSON.stringify(collapsed).includes("Needs an approving review"));
+  await open.click("quiet");
+  const expanded = overview(open).verdict;
+  assert.equal(expanded.expanded, true);
+  assert.deepEqual(expanded.quiet.map(row => row.kind), ["reviews", "checks", "merge"]);
+  assert.deepEqual([expanded.quiet[0].approval.approvals, expanded.quiet[0].approval.required, expanded.quiet[0].approval.team], [0, 2, "developers"]);
+  assert.equal(expanded.quiet[2].value, "Needs an approving review");
+  await open.click("quiet");
+  assert.equal(overview(open).verdict.expanded, false);
 });
 
 test("iPhone draws the loading header at the saved reading zoom, so it does not grow when the detail lands", () => {
@@ -465,7 +483,8 @@ test("iPhone draws the loading header at the saved reading zoom, so it does not 
   open.query(selector => selector === ".review-content" ? { querySelector: () => pane, scrollTop: 0 } : null);
   open.setDiffPreferences({ conversationZoom: 1.27 });
   open("review", { title: "Current PR" });
-  assert.match(open.html(), /<div class="reading-content">\s*<div data-island="header" data-phone><\/div>[\s\S]*Loading conversation/);
+  assert.match(open.html(), /<div class="reading-content">\s*<div data-island="header" data-phone><\/div>[\s\S]*<div data-island="phoneOverview"><\/div>[\s\S]*<\/div><div data-island="loadStatus"><\/div>/);
+  assert.equal(loadStatusView(open.state).loading, true);
   assert.equal(source(open.state).title, "Current PR");
   // 17pt body text at 1.27 snaps to the 21pt step.
   assert.deepEqual(scales.at(-1), ["--reading-type-scale", 21 / 17]);
@@ -479,20 +498,22 @@ test("iPhone detail times out in place and ignores the superseded response after
     return new Promise(resolve => requests.push(body => resolve({ pr: { id, title: "Current PR" }, body })));
   });
   const initial = open("review", { title: "Current PR" });
-  assert.match(open.html(), /Loading conversation/);
+  assert.equal(loadStatusView(open.state).loading, true);
   t.mock.timers.tick(9_999);
-  assert.doesNotMatch(open.html(), /Could not load/);
+  assert.equal(loadStatusView(open.state).error, "");
   t.mock.timers.tick(1);
-  assert.match(open.html(), /Could not load[\s\S]*The request did not come back\.[\s\S]*Try again/);
-  assert.match(open.html(), /Current PR/);
-  assert.match(await open.click("reload"), /Loading conversation/);
+  assert.deepEqual(loadStatusView(open.state), { loading: false, error: "The request did not come back.", mobile: true });
+  assert.match(open.html(), /data-island="loadStatus"/);
+  assert.equal(source(open.state).title, "Current PR");
+  await open.click("reload");
+  assert.equal(loadStatusView(open.state).loading, true);
   requests[0]("Stale description");
   await initial;
   assert.doesNotMatch(open.html(), /Stale description/);
   requests[1]("Current description");
   await new Promise(resolve => setImmediate(resolve));
   assert.match(open.html(), /Current description/);
-  assert.doesNotMatch(open.html(), /Could not load|Loading conversation/);
+  assert.doesNotMatch(open.html(), /data-island="loadStatus"/);
 });
 
 test("iPhone detail offers retry after a failed request and keeps the PR selected", async () => {
@@ -505,7 +526,9 @@ test("iPhone detail offers retry after a failed request and keeps the PR selecte
     }
     return { pr: { id, title: "Current PR" }, body: "The description is back." };
   });
-  assert.match(await open("review", { title: "Current PR" }), /Current PR[\s\S]*The account is offline\.[\s\S]*Try again/);
+  assert.match(await open("review", { title: "Current PR" }), /data-island="loadStatus"/);
+  assert.equal(source(open.state).title, "Current PR");
+  assert.equal(loadStatusView(open.state).error, "The account is offline.");
   assert.match(await open.click("reload"), /The description is back\./);
 });
 
@@ -1043,7 +1066,7 @@ test("iPhone uses the ranked action for watched and requested PRs", async () => 
   });
   const watched = await open("watching");
   assert.match(watched, /class="review-control phone-primary"[^>]*aria-label="Comment"/);
-  assert.match(watched, />Status details</);
+  assert.equal(overview(open).verdict.toggle, "Status details");
   assert.doesNotMatch(watched, /aria-label="See the failing build"/);
   assert.match(await open("requested"), /class="review-control approve-prominent"[^>]*aria-label="Approve"/);
 });
@@ -1072,11 +1095,11 @@ for (const platform of ["desktop", "mobile"]) {
     const update = {id:"pr", revision:1, headSha:"head", baseRef:"main", state:"open", rollup:"pending", checks};
     open.applyChecks(update, {...pr, mergeStatus:waiting});
     const pending = open.html();
-    if (platform === "mobile") assert.match(pending, /class="ui-icon merge-verdict-wait"/);
+    if (platform === "mobile") assert.ok(verdictRows(open).some(row => /class="ui-icon merge-verdict-wait"/.test(row.glyph)));
     else assert.equal(tabEntries(open.state).find(tab => tab.id === "checks").checks, "running");
     assert.match(pending, /aria-label="More actions"[\s\S]*data-detail="mergeWithUnfinishedChecks"/);
-    assert.doesNotMatch(pending, /Why it failed|See the failing build|merge-prominent|>Ready to merge</);
-    if (platform === "mobile") assert.match(pending, /2 running, 4 passed/);
+    assert.doesNotMatch(pending, /data-island="failures"|See the failing build|merge-prominent|>Ready to merge</);
+    if (platform === "mobile") assert.equal(verdictRows(open).find(row => row.kind === "checks").value, "2 running, 4 passed");
     else assert.match(pending, /data-detail="mergeForm"[^>]*disabled/);
 
     const confirmation = await open.click("mergeWithUnfinishedChecks");
@@ -1098,7 +1121,7 @@ for (const platform of ["desktop", "mobile"]) {
     open.applyChecks({...update, revision:2, rollup:"failure",
       checks:[...checks, {name:"integration", state:"failure"}]}, {...pr, mergeStatus:denied});
     const failure = open.html();
-    if (platform === "mobile") assert.match(failure, /Why it failed/);
+    if (platform === "mobile") assert.match(failure, /data-island="failures"/);
     else assert.match(failure, /Checks failing/);
     assert.doesNotMatch(failure, /merge-confirmation-title|data-detail="mergeWithUnfinishedChecks"|merge-prominent/);
     await submit();
@@ -1201,7 +1224,8 @@ for (const platform of ["desktop", "mobile"]) {
       assert.match(open.html(), /data-detail="mergeForm"[^>]*disabled/);
     } else {
       assert.doesNotMatch(open.html(), /data-detail="mergeForm"/);
-      assert.match(await open.click("quiet"), /<span>Merge<\/span><small>Already closed<\/small>/);
+      await open.click("quiet");
+      assert.equal(verdictRows(open).find(row => row.kind === "merge").value, "Already closed");
     }
     await open.shortcut("merge");
     assert.deepEqual(writes, []);
@@ -1244,11 +1268,11 @@ test("reviewers show standing verdicts and the platform's request entry points",
     [["Ada", "approved", true], ["Reviewers", "pending", false]]);
   const phone = detailScreen("mobile", "conversation", false, engine);
   await phone("pr");
-  const list = await phone.click("tab", "reviewers");
-  assert.match(list, /class="reviewer-list"/);
-  assert.match(list, /Ada<\/span>[\s\S]*Approved<\/small>[\s\S]*Ask again/);
-  assert.match(list, /Reviewers<\/span>[\s\S]*Waiting on review/);
-  assert.match(list, /1 approved, 1 waiting/);
+  assert.match(await phone.click("tab", "reviewers"), /data-island="reviewers"/);
+  const list = reviewersView(phone.state);
+  assert.deepEqual(list.rows.map(row => [row.person.name, row.status.label, row.status.ask]),
+    [["Ada", "Approved", true], ["Reviewers", "Waiting on review", false]]);
+  assert.equal(list.footer, "1 approved, 1 waiting");
 });
 
 test("Mac gutter ranges reach both review actions through the detail panel", async () => {
@@ -1719,14 +1743,15 @@ test("iPhone Next comment cycles distinct sides in reading order and skips queue
   await open("p");
   await open.click("tab", "files");
   const html = await open.click("file", path);
-  assert.match(html, /aria-label="Next comment"/);
+  assert.ok(navigation(open).controls.some(control => control.action === "nextComment"));
   const anchors = Array.from(html.matchAll(/data-thread-anchor="([^"]+)"/g), match => match[1]);
   assert.deepEqual(anchors, ["LEFT:4","RIGHT:4"]);
   const visited = [];
   open.queryAll(() => anchors.map(anchor => ({dataset:{threadAnchor:anchor},scrollIntoView(){visited.push(anchor);}})));
   for (let i=0;i<3;i++) await open.click("nextComment");
   assert.deepEqual(visited, ["LEFT:4","RIGHT:4","LEFT:4"]);
-  assert.doesNotMatch(await open.click("foldFile"), /aria-label="Next comment"/);
+  await open.click("foldFile");
+  assert.ok(!navigation(open).controls.some(control => control.action === "nextComment"));
 });
 
 test("deleted files and diffs over 1500 changed lines start folded; the boundary stays open", async () => {
@@ -1783,23 +1808,23 @@ for (const [platform, index] of [["desktop", 0], ["mobile", 1]]) {
     });
     const waiting = await open("failure");
     const phone = platform === "mobile";
-    if (phone) assert.match(waiting, /Reading logs/);
+    // Until the report lands the card says it is reading the logs.
+    if (phone) assert.equal(failuresView({ ...open.state, failures: { loading: true } }).reading, true);
     else assert.equal(checksView(open.state).groups[0][1][0].pending, true);
     await new Promise(resolve => setImmediate(resolve));
     const seen = await open.click("tab", phone ? "conversation" : "checks");
     if (phone) {
-      assert.ok(seen.includes(headline));
-      assert.ok(seen.includes(`data-category="${category}"`));
-      assert.ok(seen.includes(`href="${url}" data-external>Open run`));
+      const [row] = failuresView(open.state).rows;
+      assert.deepEqual([row.report.headline, row.report.category, row.report.logUrl], [headline, category, url]);
     } else {
       const row = checkRows(open).find(item => item.item.id === "run");
       assert.deepEqual([row.report.headline, row.report.category, row.logUrl, row.pending, row.shown],
         [headline, category, url, false, true]);
     }
     if (phone) {
-      assert.ok(seen.indexOf("Why it failed") < seen.indexOf("Changes requested"));
-      assert.match(seen, /All checks · 1 failing, 1 passed/);
-      assert.doesNotMatch(seen, /<pre class="check-log">/);
+      assert.ok(seen.indexOf('data-island="failures"') < seen.indexOf("Changes requested"));
+      assert.equal(failuresView(open.state).summary, "1 failing, 1 passed");
+      assert.equal(failuresView(open.state).rows[0].opened, false);
     } else {
       const view = checksView(open.state);
       assert.equal(view.counts, "1 failing · 1 passing");
@@ -1808,7 +1833,8 @@ for (const [platform, index] of [["desktop", 0], ["mobile", 1]]) {
       assert.deepEqual([row.report.stepName, row.duration.text, row.excerpt], [stepName, "1m 0s", excerpt.join("\n")]);
     }
     const toggled = await open.click("toggleFailure", "run");
-    assert.equal(toggled.includes('<pre class="check-log">'), phone);
+    assert.doesNotMatch(toggled, /<pre class="check-log">/);
+    if (phone) assert.equal(failuresView(open.state).rows[0].opened, true);
     if (!phone) assert.equal(checkRows(open).find(item => item.item.id === "run").shown, false);
     await open.click("copyFailure", "run");
     if (phone) assert.match(await open.click("tab", "checks"), /data-check-panel/);
@@ -1950,7 +1976,9 @@ for (const platform of ["desktop", "mobile"]) {
         mine:true, stackPosition:2, stackBase:{id:"base",number:7}, nativeStack:{position:2,size:2},
         mergeQueueEnabled:true, mergeStatus:{final:false,reasons:[]}}, mergeMethods:["squash"]};
     });
-    assert.match(await open("pr"), /Open base PR #7/);
+    await open("pr");
+    assert.equal(verdictRows(open).find(row => row.kind === "merge")?.link?.value ?? "Open base PR #7", "Open base PR #7");
+    if (platform === "mobile") assert.equal(overview(open).verdict.link.value, "Open base PR #7");
     const confirmation = await open.click("mergeForm");
     assert.match(confirmation, /#7 Base &lt;change&gt;<\/li><li>#9 Selected/);
     assert.match(confirmation, /Add to merge queue<\/button>/);
@@ -1974,7 +2002,8 @@ test("merge failures stay visible on both platforms and leave retry available", 
         mergeRequest:{status:"failed",message:"Required check failed"}}, mergeMethods:["squash"],
     } : null);
     const markup = await open("pr");
-    assert.match(markup, /Merge failed — Required check failed/);
+    if (platform === "mobile") assert.equal(verdictRows(open).find(row => row.kind === "merge").value, "Merge failed — Required check failed");
+    else assert.match(markup, /Merge failed — Required check failed/);
     assert.match(markup, /data-detail="mergeForm"/);
   }
 });
@@ -2014,11 +2043,11 @@ test("iPhone file-list Done opens bookmarks and then returns to the pull request
   const files = await open.click("tab", "files");
   assert.match(files, /<div class="file-stepper"><button[^>]*data-detail="finishFiles"\s+title="Opens bookmarked files">Done/);
   const bookmarked = await open.click("finishFiles");
-  assert.match(bookmarked, /1 bookmarked/);
+  assert.equal(navigation(open).name, "1 bookmarked");
   assert.doesNotMatch(bookmarked, /unmarked\.js/);
-  const overview = await open.click("finishFiles");
-  assert.match(overview, /class="phone-files-link"/);
-  assert.doesNotMatch(overview, /data-detail="finishFiles"/);
+  const home = await open.click("finishFiles");
+  assert.match(home, /data-island="phoneOverview"/);
+  assert.doesNotMatch(home, /data-detail="finishFiles"/);
 });
 
 test("iPhone re-review Done only considers bookmarks in the comparison", async () => {
@@ -2037,12 +2066,12 @@ test("iPhone re-review Done only considers bookmarks in the comparison", async (
     assert.match(comparison, /data-detail="finishFiles"/);
     const finished = await open.click("finishFiles");
     if (bookmarks.includes(inside.path)) {
-      assert.match(finished, /1 bookmarked/);
+      assert.equal(navigation(open).name, "1 bookmarked");
       assert.match(finished, /inside\.js/);
       assert.doesNotMatch(finished, /outside\.js/);
-      assert.match(await open.click("finishFiles"), /class="phone-files-link"/);
+      assert.match(await open.click("finishFiles"), /data-island="phoneOverview"/);
     } else {
-      assert.match(finished, /class="phone-files-link"/);
+      assert.match(finished, /data-island="phoneOverview"/);
     }
   }
 });

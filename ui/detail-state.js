@@ -25,6 +25,13 @@ export function createDetailState() {
     failures: undefined,
     // Asks detail.js whether a check annotation maps onto a line of the loaded diff.
     canJumpAnnotation: () => false,
+    // Phone verdict: the quiet rows are expanded.
+    quiet: false,
+    // Closure-owned inputs for the phone chrome, stack and reviewers, republished before each
+    // paint by detail.js (publishPhone): { onDetail, path, menu, bookmarked, files, canJump,
+    // merge, stackBlock, own, chain }.
+    phone: { onDetail: false, path: undefined, menu: false, bookmarked: false, files: 0, canJump: false,
+      merge: "", stackBlock: "", own: false, chain: [] },
     // Bumped after each legacy repaint and in-place change so components re-read the above.
     paints: 0,
     // Date.now() of the last duration tick; running checks show time elapsed since start.

@@ -5,7 +5,8 @@ import { icon } from "./icons.js";
 import { createDetailLabelPicker, prLabelChip } from "./pr-labels.js";
 import { createDetailState } from "./detail-state.js";
 import * as model from "./detail-model.js";
-import { activityDate, avatar, checkState, diffStats, failingCheck, failureTitles, outstandingChangeRequests, runningCheck } from "./detail-model.js";
+import { activityDate, avatar, checkState, diffStats, failingCheck, outstandingChangeRequests } from "./detail-model.js";
+import { failureText } from "./detail-model-phone.js";
 import { confirmWithControls, loadControls } from "./controls.js";
 import {
   changeGroups, commentAnchor, contextColumns, contextSections, createDiffContext, createDiffSearch,
@@ -15,7 +16,7 @@ import {
 } from "./vendor/hunkwork/index.js";
 import { createMentionSuggestions } from "./mentions.js";
 import { createFileIndicators } from "./file-indicators.js";
-import { createReviewerPicker, reviewerAvatar, reviewerRoster, reviewerStatuses, reviewerSummary } from "./reviewer-picker.js";
+import { createReviewerPicker, reviewerRoster, reviewerStatuses } from "./reviewer-picker.js";
 import { countFileThreads, fileScopes, filesNamedByChecks, filterFileList, newFileListMemory } from "./file-tree.js";
 import { observeAttachments } from "./attachment.js";
 import { createReadingZoom, zoomKeyStep } from "./reading-zoom.js";
@@ -28,9 +29,6 @@ import { bindSheetHandle } from "./sheet-handle.js";
 
 // Matches github::REVISION_CHANGED: the pull request moved while it was loading.
 const revisionChanged = "The pull request revision changed. Sync the inbox and try again.";
-function failureChip({ category }) {
-  return `<span class="failure-category" data-category="${escape(category)}">${failureTitles[category] ?? "Failure"}</span>`;
-}
 
 function reviewButton(title, action, glyph, { kind = "", value = "", hiddenTitle = false, disabled = false, pressed, symbol, label = title } = {}) {
   return `<button class="review-control ${kind}" type="button" aria-label="${escape(title)}" title="${escape(title)}"
@@ -283,7 +281,6 @@ export function createDetail({ element, host = element, state: shared = createDe
   let diffPreferences;
   let descriptionExpanded = false;
   let showingResolved = false;
-  let quietStatus = false;
   let previousPage = "conversation";
   const rememberedTabs = new Map();
   const scrollPages = new Map();
@@ -406,13 +403,13 @@ export function createDetail({ element, host = element, state: shared = createDe
   // leaves; each repaint replaces the placeholders, so mount the new ones and unmount the old.
   const islandHosts = new Set();
   function syncIslands() {
+    shared.failures = fileIndicators.failureState();
     if (!mountIslands) return;
     for (const old of islandHosts) {
       if (old.isConnected) continue;
       islandHosts.delete(old);
       mountIslands.unmount(old);
     }
-    shared.failures = fileIndicators.failureState();
     for (const island of host.querySelectorAll("[data-island]")) {
       islandHosts.add(island);
       mountIslands.mount(island, island.dataset.island, { phone: "phone" in island.dataset });
@@ -535,7 +532,7 @@ export function createDetail({ element, host = element, state: shared = createDe
     diffFind = false;
     diffMenuVisible = false;
     diffSearch.setQuery("");
-    quietStatus = false;
+    shared.quiet = false;
     descriptionExpanded = false;
     showingResolved = false;
     shared.focusFolded = true;
@@ -587,7 +584,7 @@ export function createDetail({ element, host = element, state: shared = createDe
       previousPage = route.previousPage;
       bookmarkFilter = route.bookmarkFilter;
       descriptionExpanded = route.descriptionExpanded;
-      quietStatus = route.quietStatus;
+      shared.quiet = route.quietStatus;
       if (sameRevision) {
         commit = route.commit;
         commitFiles = route.commitFiles;
@@ -935,76 +932,8 @@ export function createDetail({ element, host = element, state: shared = createDe
 
 
 
-  function teamApproval() {
-    const approval = shared.data?.teamApproval;
-    return approval?.required ? `<span class="team-approval" title="Required team approvals">
-      ${icon("people", "", "person.2.fill")} ${escape(approval.approvals)}/${escape(approval.required)} ${escape(approval.team)}</span>` : "";
-  }
 
 
-
-  function verdict(pr) {
-    const checks = shared.data?.checks ?? [];
-    const pass = checks.filter((item) => /^(success|passed)$/i.test(checkState(item))).length;
-    const running = checks.filter((item) => runningCheck.test(checkState(item))).length;
-    const fails = checks.filter((item) => failingCheck.test(checkState(item))).length;
-    const failed = hasFailingChecks(pr);
-    const pending = hasRunningChecks(pr);
-    const cancelled = /cancelled|canceled/i.test(pr.checks ?? "");
-    const truncated = shared.data?.checkCount > checks.length || shared.data?.checksTruncated;
-    const counts = [fails && `${fails} failing`, running && `${running} running`, pass && `${pass} passed`].filter(Boolean);
-    if (!counts.length) counts.push(checks.length ? `${checks.length} finished` :
-      failed ? "Failing" : pending ? "Running" : cancelled ? "Cancelled" : pr.checks === "success" ? "Passed" : "No checks");
-    if (truncated) counts.push("more not fetched");
-    const result = counts.join(", ");
-    const decision = shared.data?.reviewDecision || pr.reviewDecision || "";
-    const roster = currentRoster();
-    const reviews = reviewerSummary(roster, pr.draft);
-    const waitingFaces = roster.filter(person => ["pending", "re_review_requested"].includes(person.status))
-      .slice(0, 3).map(reviewerAvatar).join("");
-    const needsApproval = pr.mergeStatus?.needsApproval;
-    const canApprove = pr.bucket === "needsMyReview" && pr.viewerCanReview === true;
-    // Stuck = a dismissed review, or a changes-requested decision with no
-    // outstanding request card to carry the words.
-    const carded = outstandingChangeRequests(shared.data?.reviews ?? []).length > 0;
-    const stuck = roster.some(person => person.status === "dismissed") ||
-      !carded && (/changes_requested/i.test(decision) || roster.some(person => person.status === "changes_requested"));
-    const loudReviews = stuck || needsApproval && !canApprove && !pr.draft;
-    const loudChecks = pending && !failed || cancelled || truncated;
-    const stackBlock = stackMergeBlock(pr);
-    const stackLink = stackMergeLink(pr, true);
-    const waitingOnStack = stackBlock || !pr.nativeStack && pr.stackPosition > 1 && !pr.mergeStatus?.reasons?.length;
-    const merge = pr.mergeRequest?.status === "failed" ? `Merge failed — ${pr.mergeRequest.message}` : mergeBlock(pr);
-    const loudMerge = pr.mergeRequest?.status === "failed" || pr.mergeStatus?.showInVerdict || waitingOnStack || pending;
-    const row = (name, value, glyph, action, tail = "") => `<button class="verdict-row" type="button" data-detail="tab" data-value="${action}">
-      ${glyph}<span>${name}</span><small>${escape(value)}</small>${tail}${icon("chevron")}</button>`;
-    // Check and merge state icons: filled symbols, tinted by state.
-    const checkIcon = failed ? icon("cross", "negative", "xmark.octagon.fill")
-      : pending ? icon("clock", "merge-verdict-wait", "clock.fill")
-      : cancelled ? icon("cross", "muted", "minus.circle.fill")
-      : checks.length || pr.checks === "success" ? icon("done", "positive", "checkmark.circle.fill")
-      : icon("done", "muted", "circle.dashed");
-    const checkRow = row("Checks", result, checkIcon, "checks");
-    const reviewRow = row("Reviews", reviews, icon("eyeCircle"), "reviewers", `<span class="review-faces">${waitingFaces}</span>`) + teamApproval();
-    const mergeIcon = waitingOnStack ? "lock"
-      : pending && !pr.mergeStatus?.reasons?.length ? "clock" : pr.mergeStatus?.verdictIcon ?? "merge";
-    const mergeTone = ({merge: "positive", conflict: "negative", lock: "merge-verdict-wait", clock: "merge-verdict-wait", downCircle: "merge-verdict-wait"})[mergeIcon] ?? "muted";
-    const mergeSymbol = {lock: "lock.fill", clock: "clock.fill", merge: "arrow.triangle.merge", conflict: "exclamationmark.triangle.fill", downCircle: "arrow.down.circle"}[mergeIcon];
-    const mergeRow = stackBlock && stackLink ||
-      `<div class="verdict-row">${icon(mergeIcon, mergeTone, mergeSymbol)}<span>Merge</span><small>${escape(merge || "Ready to merge")}</small></div>`;
-    const rows = [[loudReviews, reviewRow], [loudChecks, checkRow], [loudMerge, mergeRow]];
-    const quietLine = [!loudChecks && !failed && `Checks ${result}`, !loudReviews && `Reviews ${reviews.toLowerCase()}`,
-      !loudMerge && !merge && "Ready to merge"].filter(Boolean).join(" · ");
-    return `<div class="phone-verdict">
-      ${needsRereview(pr) && !finishedMergeState(pr) ? `<div class="verdict-row phone-rerequested">${icon("refresh", "", "arrow.clockwise.circle.fill")}<span>Re-review requested</span></div>` : ""}
-      ${!stackBlock ? stackLink : ""}
-      ${rows.filter(([loud]) => loud).map(([, markup]) => markup).join("")}
-      ${rows.some(([loud]) => !loud) ? `<button class="verdict-row quiet-verdict" type="button" data-detail="quiet" aria-expanded="${quietStatus}">
-        ${icon("done")}<span>${escape(quietLine || "Status details")}</span>${icon("down")}
-      </button>` : ""}
-      ${quietStatus ? rows.filter(([loud]) => !loud).map(([, markup]) => markup).join("") : ""}
-    </div>`;
-  }
 
   function canJumpToThread() {
     return shared.tab === "files" && path && !commit && !isFolded(path) && fileContents === undefined && !visiblePreviewKind() &&
@@ -1033,22 +962,6 @@ export function createDetail({ element, host = element, state: shared = createDe
     return pr.rerequested || pr.tier === 3;
   }
 
-  function phoneNavigation(pr, onDetail) {
-    let name = pr.title || "Pull request";
-    if (shared.tab === "files") name = path ? path.split("/").at(-1) :
-      `${fileList().length} ${bookmarkFilter ? "bookmarked" : fileList().length === 1 ? "file" : "files"}`;
-    if (shared.tab === "reviewers") name = "Reviewers";
-    if (shared.tab === "checks") name = "Checks";
-    const controls = path && shared.tab === "files" ? `${reviewButton("Find in diff", "find", "search", {kind:"nav-circle",hiddenTitle:true})}
-      ${canJumpToThread() ? reviewButton("Next comment", "nextComment", "bubble", {kind:"nav-circle",hiddenTitle:true}) : ""}
-      ${reviewButton("Diff options", "diffMenu", "more", {kind:"nav-circle",hiddenTitle:true,pressed:diffMenuVisible})}` :
-      onDetail ? reviewButton("Open in browser", "browse", "compass", {kind:"nav-circle",hiddenTitle:true}) : "";
-    return `<nav class="phone-navigation ${onDetail ? "phone-root-navigation" : path && shared.tab === "files" ? "phone-diff-navigation" : ""}" aria-label="Pull request navigation">
-      ${reviewButton(onDetail ? "Inbox" : path && shared.tab === "files" ? "Files" : "Pull request", onDetail ? "back" : path && shared.tab === "files" ? "backFiles" : "backDetail", "back", {kind:"nav-circle",hiddenTitle:true})}
-      <span>${escape(name)}</span><div>${controls}</div>
-    </nav>`;
-  }
-
   function securityBanner() {
     const alerts = shared.data?.securityAlerts ?? [];
     if (shared.data?.errors?.securityAlerts) {
@@ -1072,30 +985,33 @@ export function createDetail({ element, host = element, state: shared = createDe
       ${icon("shieldWarning")}<span>Merging this pull request will resolve ${sentence} ${escape(names)}</span></a>`;
   }
 
-  function phoneOverview(pr) {
-    const changed = Math.max(pr.changedFiles ?? 0, shared.data?.files?.length ?? 0);
-    const marked = (shared.data?.bookmarks ?? []).length;
+  // The phone overview is Vue: the header and the overview sections mount into these placeholders.
+  // The security banner stays a string until it converts.
+  function phoneOverview() {
     return `
       <div data-island="header" data-phone></div>
       ${securityBanner()}
-      <button class="phone-files-link" type="button" data-detail="tab" data-value="files">${icon("files")}<strong>Files</strong>
-        <small>${changed} changed${marked ? ` · ${marked} bookmarked` : ""}</small>${icon("chevron")}</button>
-      ${verdict(pr)}
-      ${hasTicket() ? `<div class="review-tabs phone-tabs" role="tablist" aria-label="Pull request">
-        ${[["ticket","Linear"],["conversation","Conversation"]].map(([id,title]) => `<button type="button" role="tab" aria-selected="${visibleTab() === id}" data-detail="tab" data-value="${id}">${title}</button>`).join("")}
-      </div>` : ""}`;
+      <div data-island="phoneOverview"></div>`;
   }
 
   function detailLoadStatus() {
     // Keep the header and overview up and spin only where the conversation goes. The overview sits
     // in .reading-content, at the reading zoom, so it does not grow when the detail lands.
-    if (shared.loading) return `${mobile && ["conversation", "ticket"].includes(shared.tab)
-      ? `<div class="reading-content">${phoneOverview(source())}</div>` : ""}
-      <p class="muted detail-loading" role="status">Loading conversation…</p>`;
-    if (!shared.error) return "";
-    if (!mobile) return `<p class="error">${escape(shared.error)}</p>${button("Retry", "reload")}`;
-    return `<div class="phone-load-error"><div role="alert">${icon("warning")}
-      <h3>Could not load</h3><p>${escape(shared.error)}</p></div>${button("Try again", "reload", "", "primary")}</div>`;
+    if (!shared.loading && !shared.error) return "";
+    return `${shared.loading && mobile && ["conversation", "ticket"].includes(shared.tab)
+      ? `<div class="reading-content">${phoneOverview()}</div>` : ""}<div data-island="loadStatus"></div>`;
+  }
+
+  // The closure-owned inputs the phone sections read through the shared state, published before
+  // each paint: navigation context, merge status for the verdict, and the stack chain.
+  function publishPhone(pr, onDetail) {
+    shared.phone = {
+      onDetail, path, menu: diffMenuVisible, bookmarked: bookmarkFilter,
+      files: shared.tab === "files" && !path ? fileList().length : 0,
+      canJump: Boolean(canJumpToThread()),
+      merge: mergeBlock(pr), stackBlock: stackMergeBlock(pr), own: Boolean(authoredByViewer(pr)),
+      chain: stackItems().map(item => ({...item, ...rowFor?.(item.id)})),
+    };
   }
 
   function render() {
@@ -1141,6 +1057,7 @@ export function createDetail({ element, host = element, state: shared = createDe
       message = finalBlock;
     }
     const onDetail = shared.tab === "conversation" || shared.tab === "ticket";
+    publishPhone(pr, onDetail);
     document.body.classList.toggle("detail-destination", mobile && !onDetail);
     const focused = !mobile && document.body.classList.contains("focus-mode");
     const visible = Boolean(shared.data);
@@ -1151,7 +1068,7 @@ export function createDetail({ element, host = element, state: shared = createDe
       ? mobile || visibleTab() === "conversation" ? "conversationZoom" : "ticketZoom"
       : undefined;
     paintDetail(`
-      ${mobile ? phoneNavigation(pr, onDetail) : `
+      ${mobile ? '<div data-island="phoneNavigation"></div>' : `
         ${focused ? reviewButton(`#${pr.number ?? ""} ${pr.title ?? ""}`, "focusFold", shared.focusFolded ? "down" : "chevron", {kind:"focus-strip"}) : ""}
         ${!focused || !shared.focusFolded ? `<div data-island="header"></div>${securityBanner()}${actionBar(pr)}${composer && !mergeVisible ? reviewComposer(false) : ""}<div data-island="tabs"></div>` : ""}
       `}
@@ -1166,8 +1083,8 @@ export function createDetail({ element, host = element, state: shared = createDe
       <p class="review-message" role="status" ${message ? "" : "hidden"}>${escape(message)}</p>
       <div class="review-content ${mobile && !onDetail ? "phone-destination" : ""}" aria-busy="${shared.loading}">
         ${visible ? `${shared.error ? `<p class="error">${escape(shared.error)} ${button("Retry", "reload")}</p>` : ""}
-          ${readingKey ? '<div class="reading-content">' : ""}${mobile && onDetail ? phoneOverview(pr) : ""}${panel()}${readingKey ? "</div>" : ""}` :
-          showingTicket ? `<div class="reading-content">${mobile ? phoneOverview(pr) : ""}${ticketSlot}</div>` : detailLoadStatus()}
+          ${readingKey ? '<div class="reading-content">' : ""}${mobile && onDetail ? phoneOverview() : ""}${panel()}${readingKey ? "</div>" : ""}` :
+          showingTicket ? `<div class="reading-content">${mobile ? phoneOverview() : ""}${ticketSlot}</div>` : detailLoadStatus()}
       </div>
       ${mobile && onDetail ? actionBar(pr) : ""}
       ${mobile && visible && shared.tab === "files" ? fileStepper() : ""}
@@ -1226,51 +1143,6 @@ export function createDetail({ element, host = element, state: shared = createDe
     return badge ? `<span class="file-status-badge" style="--badge:var(${badge[1]})">${badge[0]}</span>` : "";
   }
 
-
-  function stackSection() {
-    const chain = stackItems().map(item => ({...item, ...rowFor?.(item.id)}));
-    const pr = source();
-    const native = pr.nativeStack;
-    const own = authoredByViewer(pr);
-    if (chain.length < 2 && !native) return `<section class="review-block review-stack"><h3>Not part of a stack</h3></section>`;
-    const current = chain.findIndex(item => item.id === shared.selected);
-    const next = chain[(current + 1) % chain.length];
-    const first = next === chain[0];
-    const base = native?.baseRef ?? chain[0]?.baseRef ?? "the trunk";
-    const sentence = current < 0 ? `${chain.length} pull requests in this stack` : `This PR is #${native?.position ?? current + 1} of ${native?.size ?? chain.length} in a stack based on ${base}`;
-    const decision = (item) => item.draft ? ["pencil", "draft", "pencil.circle.fill"]
-      : item.reviewDecision === "approved" ? ["approveSeal", "good", "checkmark.seal.fill"]
-      : item.reviewDecision === "changes_requested" ? ["bubble", "orange", "exclamationmark.bubble.fill"]
-      : item.reviewDecision === "review_required" ? ["eyeCircle", "accent", "eye.circle.fill"] : ["circle", "neutral", "circle"];
-    const checks = (item) => ({success:["doneFilled", "good", "checkmark.circle.fill"], failure:["failureCheck", "danger", "xmark.octagon.fill"],
-      pending:["clock", "orange", "clock.fill"]})[item.checks] ?? ["dottedCircle", "neutral", "circle.dashed"];
-    const merge = (item) => item.conflicted ? ["conflict", "danger", "exclamationmark.triangle.fill"]
-      : item.looksReadyToMerge ? ["merge", "good", "arrow.triangle.merge"] : ["lock", "neutral", "lock"];
-    const glyph = ([name, tone, symbol]) => `<span class="stack-glyph tone-${tone}">${icon(name, "", symbol)}</span>`;
-    const cards = chain.map((item, offset) => {
-      const mine = item.id === shared.selected;
-      const author = item.author ?? "";
-      return `<div class="stack-connector"><i></i></div>
-        <div class="stack-card${mine ? " current" : ""}" data-detail="openPR" data-value="${escape(item.id)}" role="button" tabindex="0">
-        <span class="stack-index">${item.position ?? offset + 1}</span>
-        <div class="stack-body">
-          <div class="stack-title"><b>${escape(item.title)}</b><span class="stack-number">#${escape(item.number)}</span>${mine ? '<span class="stack-current">current</span>' : ""}</div>
-          <div class="stack-meta">${avatar(author, author.slice(0, 1), item.authorAvatarUrl)}<span>${escape(author)}</span>${glyph(decision(item))}${glyph(checks(item))}${glyph(merge(item))}</div>
-          <div class="stack-branch">${escape(item.baseRef ?? "")} ← ${escape(item.headRef ?? "")}</div>
-        </div></div>`;
-    }).join("");
-    const instructions = own
-      ? native
-        ? "Merge from the base up, or select a higher PR and confirm which pull requests GitHub will merge together."
-        : "Merge from the base up. Before merging the next pull request, check that it targets the intended branch."
-      : "Review from the base up. Each pull request shows what changed relative to its own base.";
-    return `<section class="review-block review-stack">
-      <div class="stack-headline"><div><h3>${escape(sentence)}</h3>
-        <p>${instructions}</p></div>
-        ${!own && chain.length > 1 ? button(first ? `Start at #${next.number}` : `Review #${next.number} next`, "walkStack") : ""}</div>
-      ${native && native.size > chain.length ? `<p>${chain.length} of ${native.size} stack members appear in this inbox.</p>` : ""}
-      <div class="stack-chain"><div class="stack-trunk">${icon("branch", "", "arrow.triangle.branch")}<code>${escape(base)}</code></div>${cards}</div></section>`;
-  }
 
   function finishedMergeState(pr) {
     const state = (shared.data?.state ?? pr.state ?? "").toLowerCase();
@@ -1651,7 +1523,7 @@ export function createDetail({ element, host = element, state: shared = createDe
     const failed = (shared.data.checks ?? []).filter((item) => failingCheck.test(checkState(item)));
     const section = (title, contents, extra = "") => `<section class="review-block conversation-card ${extra}"><h3>${title}</h3>${contents}</section>`;
     const blockers =
-      (mobile && hasFailingChecks(pr) ? phoneFailureCard() : failed.length ? section("Checks failing", failed.map((item) => reviewButton(item.name, "tab", "check", {value:"checks",kind:"negative"})).join("")) : "") +
+      (mobile && hasFailingChecks(pr) ? '<div data-island="failures"></div>' : failed.length ? section("Checks failing", failed.map((item) => reviewButton(item.name, "tab", "check", {value:"checks",kind:"negative"})).join("")) : "") +
       (requests.length ? section("Changes requested", pinned) : "") +
       (pending.length ? mobile ? section(`Unresolved threads (${pending.length})`, pending.map(phoneThread).join("")) : unresolvedSection(pending) : "") +
       (pr.conflicted ? section("Conflicts", `<p class="muted">Conflicts with ${escape(pr.baseRef ?? "the base branch")}</p>`) : "");
@@ -1880,8 +1752,6 @@ export function createDetail({ element, host = element, state: shared = createDe
 
   function refreshFailureAndFileIndicators() {
     refreshMacFileIndicators();
-    const rows = element.querySelector("[data-phone-failure-rows]");
-    if (rows) rows.innerHTML = phoneFailureRows();
     // The Vue checks list re-reads the failure report and the in-place check collections.
     shared.failures = fileIndicators.failureState();
     shared.paints++;
@@ -2449,7 +2319,7 @@ export function createDetail({ element, host = element, state: shared = createDe
       });
       revealFileRow();
       const navigation = element.querySelector(".phone-navigation");
-      if (navigation) navigation.outerHTML = phoneNavigation(source(), false);
+      if (navigation) publishPhone(source(), false);
       element.querySelector(".phone-diff-menu")?.remove();
       const outdated = element.querySelector(".phone-outdated-slot");
       if (outdated) outdated.innerHTML = outdatedPanel(path);
@@ -2681,57 +2551,6 @@ export function createDetail({ element, host = element, state: shared = createDe
   const hasFailingChecks = (pr) => model.hasFailingChecks(shared, pr);
 
 
-  function phoneFailureCard() {
-    const checks = shared.data.checks ?? [];
-    const counts = [
-      ["failing", failingCheck], ["running", runningCheck], ["passed", /^(success|passed)$/i],
-    ].map(([name, pattern]) => [checks.filter(check => pattern.test(checkState(check))).length, name])
-      .filter(([count]) => count).map(([count, name]) => `${count} ${name}`);
-    if (!counts.length) counts.push(checks.length ? `${checks.length} finished` : "Failing");
-    if (shared.data.checkCount > checks.length) counts.push("more not fetched");
-    return `<section class="review-block conversation-card phone-failures"><h3>Why it failed</h3>
-      <div data-phone-failure-rows>${phoneFailureRows()}</div>
-      <button class="verdict-row" type="button" data-detail="tab" data-value="checks">
-        <span>All checks · ${escape(counts.join(", "))}</span>${icon("chevron")}</button>
-    </section>`;
-  }
-
-  function failureText(report) {
-    return report?.excerpt?.join("\n") ?? "";
-  }
-
-  function failureExcerpt(report) {
-    const text = failureText(report);
-    return text ? `<pre class="check-log">
-${escape(text)}</pre>` : "";
-  }
-
-  function phoneFailureRows() {
-    const failures = fileIndicators.failureState();
-    if (!failures || failures.loading) {
-      if ((shared.data?.checks ?? []).some(check => failingCheck.test(checkState(check)))) {
-        return '<p class="muted">Reading logs…</p>';
-      }
-    }
-    return failures?.value.map(report => {
-      const opened = toggledFailures.has(`phone:${report.checkId}`);
-      const link = report.logUrl ? externalLink("Open run", report.logUrl) : "";
-      return `<article class="phone-failure">
-        <strong>${escape(report.headline)}</strong>
-        <div class="failure-meta"><small class="muted">${icon("failureCheck", "", "xmark.octagon.fill")} ${escape(report.checkName)}</small>${failureChip(report)}</div>
-        ${opened ? failureExcerpt(report) : ""}
-        ${failureText(report) || link ? `<div class="failure-actions">
-          ${failureText(report) ? `${failureToggle(opened ? "Hide log" : "Show log", report.checkId, opened)}
-            <button class="secondary" type="button" data-detail="copyFailure" data-value="${escape(report.checkId)}">${icon("relatedIssues", "", "doc.on.doc")}Copy</button>` : ""}
-          ${link}</div>` : ""}
-        </article>`;
-    }).join("") || '<p class="muted">No log excerpts are available.</p>';
-  }
-
-  function failureToggle(title, id, expanded) {
-    return `<button type="button" class="secondary" data-detail="toggleFailure" data-value="${escape(id)}" aria-expanded="${expanded}">${title}</button>`;
-  }
-
   function checksPanel() {
     return `<p class="muted check-provenance">CI on the pull request head. GitHub may check a separate test merge revision.</p>
       <div data-check-panel data-island="checks"></div>`;
@@ -2740,20 +2559,6 @@ ${escape(text)}</pre>` : "";
   function refreshCheckDurations() {
     if (visibleTab() !== "checks") return;
     shared.clock = Date.now();
-  }
-
-  function reviewersPanel() {
-    const roster = currentRoster();
-    return `<section class="reviewer-list">
-      <div class="reviewer-list-group">${roster.map(person => {
-        const status = reviewerStatuses[person.status];
-        return `<div class="reviewer-list-row">${reviewerAvatar(person)}<div><span>${escape(person.name)}</span>
-          <small class="${status.tone}">${status.label}${person.asCodeOwner ? " · Code owner" : ""}</small></div>
-          ${status.ask ? button("Ask again", "askReviewer", person.login) : ""}</div>`;
-      }).join("") || '<p class="muted">Nobody has been asked yet.</p>'}</div>
-      ${roster.length ? `<p class="reviewer-list-footer">${escape(reviewerSummary(roster, source().draft))}</p>` : ""}
-      ${conversationControl("reviewers")}
-      <div class="reviewer-list-group">${reviewButton("Add reviewer", "openReviewerPicker", "personPlus")}</div></section>`;
   }
 
   function reviewerTrigger(target) {
@@ -2782,9 +2587,9 @@ ${escape(text)}</pre>` : "";
     switch (visibleTab()) {
       case "files": return filesPanel();
       case "checks": return checksPanel();
-      case "reviewers": return reviewersPanel();
+      case "reviewers": return '<div data-island="reviewers"></div>';
       case "ticket": return ticketSlot;
-      case "stack": return stackSection();
+      case "stack": return '<div data-island="stack"></div>';
       default: return conversation();
     }
   }
@@ -2891,7 +2696,7 @@ ${escape(text)}</pre>` : "";
     if (!mobile || !shared.selected || !shared.data) return;
     const {updatedSha: head, baseRef: base} = source();
     return {id: shared.selected, head, base, tab: shared.tab, previousPage, commit, commitFiles, path, bookmarkFilter,
-      descriptionExpanded, quietStatus, position: scrollPosition(), pages: [...scrollPages], folds: [...fileFolds]};
+      descriptionExpanded, quietStatus: shared.quiet, position: scrollPosition(), pages: [...scrollPages], folds: [...fileFolds]};
   }
 
   function inlineKey(filePath) { return JSON.stringify([commit, filePath]); }
@@ -3013,7 +2818,7 @@ ${escape(text)}</pre>` : "";
         break;
       case "description": descriptionExpanded = !descriptionExpanded; break;
       case "resolvedConversation": showingResolved = !showingResolved; break;
-      case "quiet": quietStatus = !quietStatus; break;
+      case "quiet": shared.quiet = !shared.quiet; break;
       case "focusFold": shared.focusFolded = !shared.focusFolded; break;
       case "tab":
         changeTab(value);

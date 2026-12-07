@@ -1,0 +1,136 @@
+import { expect, test } from "@playwright/test";
+
+const origin = "http://phone.test";
+// The Vite dev server (see playwright.config.js) serves the unbundled sources.
+const dev = process.env.CONTRACT_ORIGIN;
+const iphone = {
+  viewport: { width: 390, height: 844 }, deviceScaleFactor: 3, isMobile: true, hasTouch: true,
+  userAgent: "Mozilla/5.0 (iPhone; CPU iPhone OS 17_5 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.5 Mobile/15E148 Safari/604.1",
+};
+
+const fixture = platform => `
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="stylesheet" href="/app.css">
+<link rel="stylesheet" href="/review.css">
+<link rel="stylesheet" href="/markup.css">
+<style>#app { height: 100vh; display: flex; } #app > .detail { flex: 1; }</style>
+<div id="app"></div>
+<script type="module">
+  import { createApp } from "/vue-shim.js";
+  import DetailPane from "/components/DetailPane.vue";
+  import { detailStore } from "/detail-store.js";
+  import { createDetail } from "/detail.js";
+  import { createIslands } from "/detail-islands.js";
+  document.body.className = ${JSON.stringify(platform)};
+  createApp(DetailPane).mount("#app");
+  const stamp = "2026-01-01T00:00:00Z";
+  const now = Math.floor(Date.now() / 1000);
+  const base = { id: "base", number: 6, title: "Extract the queue", author: "kim", baseRef: "main", headRef: "kim/queue", checks: "success", reviewDecision: "approved", looksReadyToMerge: true };
+  const pr = { id: "pr", repo: "acme/widgets", number: 7, title: "Cache the review queue between syncs",
+    author: "ada", authorDisplayName: "Ada Lovelace", updated: now - 7200, headRef: "ada/queue-cache", baseRef: "kim/queue",
+    state: "open", tier: 3, rerequested: true, bucket: "needsMyReview", checks: "failure", updatedSha: "abc123", changedFiles: 3,
+    additions: 120, deletions: 34, viewerCanReview: true, stackPosition: 2, stackBase: { id: "base", number: 6 },
+    mergeStatus: { reasons: ["Needs an approving review"], needsApproval: true, showInVerdict: true, verdictIcon: "lock" } };
+  const checks = [
+    { id: "lint", name: "lint", state: "success", workflow: "CI", kind: "checkRun", startedAt: stamp, completedAt: "2026-01-01T00:00:42Z" },
+    { id: "unit", name: "unit tests", state: "failure", workflow: "CI", kind: "checkRun", startedAt: stamp, completedAt: "2026-01-01T00:01:15Z" },
+  ];
+  const view = createDetail({
+    element: document.querySelector("#detail"), host: document.querySelector(".detail-legacy"),
+    state: detailStore, mountIslands: createIslands(detailStore), onUpdate: async () => {},
+    async engine(action) {
+      if (action === "detail") return { pr, checks, body: "Caches the queue so a sync does not reorder it.",
+        preferences: { firstDetailTab: "conversation" }, teamApproval: { required: 2, approvals: 1, team: "backend" },
+        stack: [base, { ...pr, author: "ada" }],
+        reviewers: [{ login: "kim", name: "Kim Park" }],
+        reviews: [{ author: "dana", authorName: "Dana Cruz", state: "CHANGES_REQUESTED", body: "Please add a test.", createdAt: stamp }] };
+      if (action === "fileFailures") return [{ checkId: "unit", checkName: "unit tests", headline: "queue_test failed", category: "testFailure",
+        excerpt: ["assertion failed: left == right"], stepName: "cargo test", logUrl: "https://ci.example.test/runs/7" }];
+      return null;
+    },
+  });
+  window.view = view;
+  window.opened = view.open("pr", pr, { id: "pr", overview: true });
+</script>`;
+
+async function open(page, platform) {
+  await page.route("**/*", async route => {
+    const url = new URL(route.request().url());
+    if (url.origin !== origin) return route.abort();
+    if (url.pathname === "/") return route.fulfill({ contentType: "text/html", body: fixture(platform) });
+    if (url.pathname === "/favicon.ico") return route.fulfill({ status: 204 });
+    if (url.pathname === "/vue-shim.js") {
+      // Inline module scripts get no bare-import rewriting; reuse the optimized Vue URL a served module imports.
+      const source = await (await route.fetch({ url: dev + "/detail-islands.js" })).text();
+      const vue = source.match(/import \{ h, render \} from "([^"]+)"/)[1];
+      return route.fulfill({ contentType: "text/javascript", body: `export * from ${JSON.stringify(vue)};` });
+    }
+    return route.fulfill({ response: await route.fetch({ url: dev + url.pathname + url.search }) });
+  });
+  await page.goto(origin);
+  await page.evaluate(() => window.opened);
+}
+
+test.describe("on an iPhone", () => {
+  test.use(iphone);
+
+  test("the phone chrome, verdict, failures and reviewers render from the Vue sections", async ({ page }) => {
+    await open(page, "mobile");
+    expect(await page.evaluate(() => navigator.userAgent)).toContain("iPhone");
+
+    const navigation = page.locator(".phone-navigation");
+    await expect(navigation).toHaveClass(/phone-root-navigation/);
+    await expect(navigation.getByRole("button", { name: "Inbox" })).toBeVisible();
+    await expect(navigation.locator("> span")).toHaveText("Cache the review queue between syncs");
+    await expect(navigation.getByRole("button", { name: "Open in browser" })).toBeVisible();
+
+    await expect(page.locator(".phone-files-link")).toContainText("3 changed");
+    const verdict = page.locator(".phone-verdict");
+    await expect(verdict.locator(".phone-rerequested")).toHaveText("Re-review requested");
+    await expect(verdict.locator('[data-detail="openPR"]')).toContainText("Merge #6 first");
+    await expect(verdict.locator(".verdict-row:not(button)").last()).toContainText("Needs an approving review");
+    // The request card carries the change request, so Reviews and Checks start behind the toggle.
+    const toggle = verdict.locator(".quiet-verdict");
+    await expect(toggle).toHaveAttribute("aria-expanded", "false");
+    await expect(verdict.locator('[data-value="reviewers"]')).toHaveCount(0);
+    await toggle.click();
+    await expect(toggle).toHaveAttribute("aria-expanded", "true");
+    await expect(verdict.locator('[data-value="reviewers"] small')).toHaveText("1 requested changes, 1 waiting");
+    await expect(verdict.locator(".team-approval")).toContainText("1/2 backend");
+    await expect(verdict.locator('[data-value="checks"] small')).toHaveText("1 failing, 1 passed");
+
+    const failure = page.locator(".phone-failures");
+    await expect(failure.locator("h3")).toHaveText("Why it failed");
+    await expect(failure.locator(".phone-failure strong")).toHaveText("queue_test failed");
+    await expect(failure.locator(".check-log")).toHaveCount(0);
+    await failure.getByRole("button", { name: "Show log" }).click();
+    await expect(failure.locator(".check-log")).toContainText("assertion failed");
+    await expect(failure.getByRole("button", { name: "Hide log" })).toHaveAttribute("aria-expanded", "true");
+    await expect(failure.locator(".failure-category")).toHaveText("Test failure");
+
+    await verdict.locator('[data-value="reviewers"]').click();
+    await expect(page.locator(".phone-navigation > span")).toHaveText("Reviewers");
+    await expect(page.locator(".phone-navigation")).not.toHaveClass(/phone-root-navigation/);
+    await expect(page.locator(".reviewer-list-row")).toHaveCount(2);
+    await expect(page.locator(".reviewer-list-row").filter({ hasText: "Dana Cruz" }).getByRole("button", { name: "Ask again" })).toBeVisible();
+    await expect(page.locator(".reviewer-list-footer")).toHaveText("1 requested changes, 1 waiting");
+    await expect(page.getByRole("button", { name: "Add reviewer" })).toBeVisible();
+
+    if (process.env.PHONE_SHOT) {
+      await page.locator('[data-detail="backDetail"]').click();
+      await page.screenshot({ path: process.env.PHONE_SHOT });
+    }
+  });
+});
+
+test("the stack tab lists the chain and walks it", async ({ page }) => {
+  await page.setViewportSize({ width: 900, height: 700 });
+  await open(page, "desktop");
+  await page.evaluate(() => window.view.shortcut("stack"));
+  const stack = page.locator(".review-stack");
+  await expect(stack.locator("h3")).toHaveText("This PR is #2 of 2 in a stack based on main");
+  await expect(stack.locator(".stack-card")).toHaveCount(2);
+  await expect(stack.locator(".stack-card.current .stack-title")).toContainText("#7");
+  await expect(stack.locator(".stack-trunk code")).toHaveText("main");
+  await expect(stack.getByRole("button", { name: "Start at #6" })).toBeVisible();
+});

@@ -2,6 +2,12 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { createDetail } from "../ui/detail.js";
 import { createInboxActions } from "../ui/inbox-actions.js";
+import { source } from "../ui/detail-model.js";
+import { overviewView } from "../ui/detail-model-phone.js";
+
+// The verdict rows are a Vue section; read what they show from the model.
+const verdict = screen => overviewView(screen.view.state, source(screen.view.state)).verdict;
+const loudKinds = screen => verdict(screen).loud.map(row => row.kind);
 
 // Detail pane on one platform. `detail` is what the engine's "detail" call returns.
 async function open(platform, detail) {
@@ -74,25 +80,27 @@ test("the Checks verdict row ignores a running check behind a red rollup", async
   const red = await screen("mobile", { checks: "failure", viewerCanReview: true }, {
     checks: [{ state: "failure" }, { state: "in_progress" }],
   });
-  assert.doesNotMatch(red.html(), /<span>Checks<\/span>/);
+  assert.ok(!loudKinds(red).includes("checks"));
   const pending = await screen("mobile", { checks: "pending", viewerCanReview: true }, { checks: [{ state: "in_progress" }] });
-  assert.match(pending.html(), /<span>Checks<\/span>/);
+  assert.ok(loudKinds(pending).includes("checks"));
 });
 
 test("changes requested is loud only when no request card carries it", async () => {
   const pr = { reviewDecision: "changes_requested", viewerCanReview: true };
   const none = await screen("mobile", pr, { reviews: [] });
-  assert.match(none.html(), /<span>Reviews<\/span>/);
+  assert.ok(loudKinds(none).includes("reviews"));
   // kim was asked again, so the roster shows a re-request, but her request card still stands.
   const reviews = [{ id: "r2", author: { login: "kim" }, state: "CHANGES_REQUESTED", createdAt: "2026-01-01T00:00:00Z" }];
   const carded = await screen("mobile", pr, { reviews, reviewers: [{ login: "kim" }] });
-  assert.doesNotMatch(carded.html(), /<span>Reviews<\/span>/);
+  assert.ok(!loudKinds(carded).includes("reviews"));
 });
 
 test("the Merge verdict row and icon come from the engine's mergeStatus", async () => {
   const blocked = await screen("mobile", { draft: true, conflicted: true,
     mergeStatus: { reasons: ["Needs an approving review"], final: false, showInVerdict: true, verdictIcon: "lock" } });
-  assert.match(blocked.html(), /<span>Merge<\/span><small>Needs an approving review/);
+  const row = verdict(blocked).loud.find(row => row.kind === "merge");
+  assert.equal(row.value, "Needs an approving review");
+  assert.match(row.glyph, /<svg class="ui-icon merge-verdict-wait"/);
   const bare = await screen("mobile", { draft: true, conflicted: true, mergeStatus: { reasons: [], final: false } });
   assert.doesNotMatch(bare.html(), /Still a draft|Conflicts to resolve/);
 });
