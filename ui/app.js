@@ -19,6 +19,12 @@ document.body.classList.toggle("mac", mac);
 document.body.classList.toggle("window-active", document.hasFocus());
 window.addEventListener("focus", () => document.body.classList.add("window-active"));
 window.addEventListener("blur", () => document.body.classList.remove("window-active"));
+// iOS sends this when the status bar is tapped (Platform.swift). Scroll the pane in the middle of the screen.
+window.addEventListener("statusbartap", () => {
+  for (let node = document.elementFromPoint(innerWidth / 2, innerHeight / 2); node; node = node.parentElement) {
+    if (node.scrollTop > 0) return node.scrollTo({ top: 0, behavior: "smooth" });
+  }
+});
 
 const { invoke } = window.__TAURI__.core;
 if (mac) {

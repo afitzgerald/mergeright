@@ -1,6 +1,7 @@
 import BackgroundTasks
 import UIKit
 import UserNotifications
+import WebKit
 import os
 
 @_cdecl("mergeright_ios_start")
@@ -141,7 +142,7 @@ private func completeFlush(_ generation: UInt64, _ success: Bool) {
 }
 
 @MainActor
-private final class Platform: NSObject, UNUserNotificationCenterDelegate {
+private final class Platform: NSObject, UNUserNotificationCenterDelegate, UIScrollViewDelegate {
     static let shared = Platform()
     nonisolated static let log = Logger(subsystem: "com.fitzgeraldweb.mergeright", category: "platform")
     private let taskID = "com.fitzgeraldweb.mergeright.refresh"
@@ -212,7 +213,25 @@ private final class Platform: NSObject, UNUserNotificationCenterDelegate {
 
     func registerMainView(_ view: UIView) {
         mainView = view
+        // The page never scrolls, only its panes do, so UIKit has no scroll view to send the
+        // status bar tap to. This hidden one over the webview takes the tap and hands it to the page.
+        if let webView = view as? WKWebView, let parent = webView.superview {
+            webView.scrollView.scrollsToTop = false
+            let statusTap = StatusTapView(frame: webView.frame)
+            statusTap.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+            statusTap.accessibilityElementsHidden = true
+            // UIKit skips a scroll view that is already at the top.
+            statusTap.contentSize = CGSize(width: 1, height: 100_000)
+            statusTap.contentOffset.y = 1
+            statusTap.delegate = self
+            parent.insertSubview(statusTap, aboveSubview: webView)
+        }
         attachMainWindow()
+    }
+
+    func scrollViewShouldScrollToTop(_ scrollView: UIScrollView) -> Bool {
+        (mainView as? WKWebView)?.evaluateJavaScript("dispatchEvent(new Event('statusbartap'))")
+        return false
     }
 
     private func attachMainWindow() {
@@ -330,4 +349,9 @@ private final class Platform: NSObject, UNUserNotificationCenterDelegate {
     ) async -> UNNotificationPresentationOptions {
         [.banner, .list, .sound]
     }
+}
+
+/// Passes every touch through to the webview. UIKit still offers it status bar taps.
+private final class StatusTapView: UIScrollView {
+    override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? { nil }
 }
