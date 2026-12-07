@@ -1,4 +1,9 @@
 <script setup>
+import BottomTabs from "./components/BottomTabs.vue";
+import Banners from "./components/Banners.vue";
+import Toast from "./components/Toast.vue";
+import SyncErrorDialog from "./components/SyncErrorDialog.vue";
+import KeyboardShortcutsDialog from "./components/KeyboardShortcutsDialog.vue";
 // Vue owns the page. app.js still renders most regions into this markup by id;
 // each converted region replaces its part with a component that reads `store`.
 import Sidebar from "./components/Sidebar.vue";
@@ -38,7 +43,7 @@ import Sidebar from "./components/Sidebar.vue";
       <span id="status" class="sync-status" role="status"></span>
     </div>
   </header>
-  <div id="banners" class="banners" aria-live="polite"></div>
+  <Banners />
   <main class="workspace">
     <Sidebar />
 
@@ -58,21 +63,9 @@ import Sidebar from "./components/Sidebar.vue";
     </section>
   </main>
 
-  <nav id="bottom-tabs" class="bottom-tabs" aria-label="Inbox tabs"></nav>
-  <dialog id="sync-error-dialog" class="sync-error-dialog" aria-labelledby="sync-error-title" aria-describedby="sync-error-message">
-    <form method="dialog">
-      <h2 id="sync-error-title">Sync failed</h2>
-      <p id="sync-error-message"></p>
-      <button type="submit" class="primary">OK</button>
-    </form>
-  </dialog>
-  <dialog id="keyboard-shortcuts-dialog" class="keyboard-shortcuts-dialog" aria-labelledby="keyboard-shortcuts-title">
-    <form method="dialog">
-      <h2 id="keyboard-shortcuts-title">Keyboard Shortcuts</h2>
-      <button type="submit" class="secondary" autofocus>Done</button>
-    </form>
-    <div id="keyboard-shortcuts-list" class="keyboard-shortcuts-list markdown" tabindex="0" role="region" aria-label="macOS shortcut list"></div>
-  </dialog>
+  <BottomTabs />
+  <SyncErrorDialog />
+  <KeyboardShortcutsDialog />
   <dialog id="search-syntax-dialog" class="search-syntax-dialog" aria-labelledby="search-syntax-title">
     <form method="dialog">
       <h2 id="search-syntax-title">Search syntax</h2>
@@ -99,5 +92,5 @@ import Sidebar from "./components/Sidebar.vue";
     <p class="settings-message review-message" role="status" hidden></p>
     <div class="settings-body"></div>
   </dialog>
-  <div id="toast" class="toast" role="status" hidden></div>
+  <Toast />
 </template>

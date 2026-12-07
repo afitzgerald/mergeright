@@ -9,4 +9,26 @@ export const store = shallowReactive({
   focusMode: false,
   // app.js's action handler, set once it starts; regions call store.dispatch("action").
   dispatch: undefined,
+  // Last error app.js reported (a failed command, not the engine's sync error).
+  reportedError: undefined,
+  // { message, epoch } of the sync error the user dismissed.
+  dismissedSyncError: undefined,
+  // Phone "moved to" notice: { text, previous, expired }. Replaced, never mutated.
+  phoneMoveToast: undefined,
+  // True while the Settings sheet is the active phone tab.
+  settingsTabVisible: false,
+  // Set to show the sync error dialog; the dialog clears it on close.
+  syncErrorMessage: undefined,
+  // Shortcut list markup, fetched once; `shortcutsOpen` shows the dialog.
+  shortcutsHtml: "",
+  shortcutsOpen: false,
 });
+
+// The sync error to show, unless the user dismissed this one.
+export function visibleSyncError() {
+  const { snapshot, reportedError, dismissedSyncError } = store;
+  const error = reportedError || (!snapshot?.storageError && snapshot?.syncError);
+  const dismissed = dismissedSyncError?.message === error
+    && (snapshot?.syncing || dismissedSyncError?.epoch === snapshot?.syncEpoch);
+  return dismissed ? undefined : error;
+}
