@@ -1,5 +1,4 @@
 import { confirmWithControls, loadControls } from "./controls.js";
-import { setSolidChrome, solidChrome } from "./chrome-pref.js";
 import { android, cleanEntry, desktopPanes, hostname } from "./settings-model.js";
 
 // The Settings screens are Vue components (components/Settings.vue) that render from the `ctx`
@@ -111,12 +110,16 @@ export function createSettings({ dialog, engine, desktop, mac = desktop, onUpdat
     ].join(" ");
   }
 
+  // The "Reduce transparency" preference comes from the shared controls; chrome-boot.js applies it at page load.
+  let solidPref;
+  const solidPreference = () => solidPref ??= Promise.resolve(loadPilot()).then(pilot => pilot?.chromePreference?.("mergeright.solidChrome"));
+
   async function load() {
     const requested = ++generation;
-    const values = await engine("settings");
+    const [values, pref] = await Promise.all([engine("settings"), solidPreference()]);
     if (dialog.open && requested === generation) {
       ctx.state = { ...values, notificationStatus: ctx.state?.notificationStatus };
-      ctx.solidChrome = solidChrome();
+      ctx.solidChrome = pref?.get() ?? false;
       ctx.loading = false;
       void ui.flush().then(updateTitlePosition);
       refreshPermission(requested);
@@ -424,7 +427,7 @@ export function createSettings({ dialog, engine, desktop, mac = desktop, onUpdat
     const input = event.target;
     const key = input.dataset.preference;
     if (input.dataset.chromeSolid !== undefined) {
-      setSolidChrome(input.checked);
+      void solidPreference().then(pref => pref?.set(input.checked));
       ctx.solidChrome = input.checked;
     } else if (key) {
       const original = ctx.state.preferences[key];
