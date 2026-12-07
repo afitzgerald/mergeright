@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { createDetail } from "../ui/detail.js";
 import { avatar, source } from "../ui/detail-model.js";
+import { conversationView } from "../ui/detail-model-conversation.js";
 import { reviewerAvatar, reviewerRoster } from "../ui/reviewer-picker.js";
 
 // The detail draws GitHub avatars wherever the engine sends one.
@@ -35,16 +36,18 @@ const detail = {
   preferences: { firstDetailTab: "conversation" },
 };
 
-// The PR header is a Vue section: the avatars it draws come from detail-model's avatar() and the
-// reviewer roster. The phone's main view summarises reviewers in a line of text; kim shows on its
-// Reviewers page.
-for (const [platform, people] of [["desktop", ["dana", "sam", "lee", "zoe"]], ["mobile", ["dana", "sam", "lee", "zoe"]]]) {
+// The PR header and the conversation are Vue sections: the avatars they draw come from
+// detail-model's avatar(), the reviewer roster and the conversation model. The phone's main view
+// summarises reviewers in a line of text; kim shows on its Reviewers page.
+for (const platform of ["desktop", "mobile"]) {
   test(`${platform} detail shows the GitHub avatar of each person it names`, async () => {
-    const html = await render(platform, detail);
-    for (const person of people) {
-      assert.match(html, new RegExp(`<img src="https://avatars\\.githubusercontent\\.com/u/${person}\\?v=4"`), person);
-    }
+    await render(platform, detail);
     const state = render.state;
+    const timeline = conversationView(state).timeline;
+    // sam's comment, dana's textless review, lee's label event and zoe's push each carry a face.
+    const faces = timeline.map(entry => entry.item?.authorAvatar ?? entry.row?.avatarUrl);
+    assert.deepEqual(faces.sort(), ["dana", "lee", "sam", "zoe"].map(face));
+    for (const url of faces) assert.match(avatar("x", undefined, url), /<img src="https:\/\/avatars\.githubusercontent\.com\/u\/\w+\?v=4"/);
     assert.match(avatar("ada", undefined, source(state).authorAvatarUrl), /<img src="https:\/\/avatars\.githubusercontent\.com\/u\/ada\?v=4"/);
     const roster = reviewerRoster(source(state).author, state.data.reviewers, state.data.reviews);
     assert.match(reviewerAvatar(roster.find(person => person.login === "kim")), /<img src="https:\/\/avatars\.githubusercontent\.com\/u\/kim\?v=4"/);
