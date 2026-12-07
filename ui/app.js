@@ -24,6 +24,7 @@ window.addEventListener("blur", () => document.body.classList.remove("window-act
 const { invoke } = window.__TAURI__.core;
 if (mac) {
   installMacTitlebar(document.querySelector(".app-toolbar"), invoke);
+  invoke("desktop_native_glass").then(on => document.documentElement.toggleAttribute("data-native-glass", on), () => {});
 }
 const { listen } = window.__TAURI__.event;
 const engine = (action, payload = {}) => invoke("mergeright", { action, payload });

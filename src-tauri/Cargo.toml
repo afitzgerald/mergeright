@@ -65,6 +65,10 @@ objc2-user-notifications = { version = "0.3", default-features = false, features
 [features]
 custom-protocol = ["tauri/custom-protocol"]
 desktop-webdriver = ["dep:tauri-plugin-wdio-webdriver"]
+# Pilot: native sidebar material on macOS. Uses private API, so App Store builds must leave it off.
+# cargo tauri build --features native-glass --config src-tauri/tauri.native-glass.conf.json
+# The Tauri CLI may rewrite the tauri features line above during that build; do not commit that change.
+native-glass = ["tauri/macos-private-api"]
 
 [dev-dependencies]
 tokio = { version = "1", features = ["test-util"] }

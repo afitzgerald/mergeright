@@ -347,6 +347,8 @@ pub fn run() {
         #[cfg(target_os = "macos")]
         {
             desktop::init(app, demo)?;
+            #[cfg(feature = "native-glass")]
+            desktop::apply_native_glass(app);
             // The in-window picker remains available if the auxiliary window cannot open.
             let _ = desktop_labels::init(app);
             if let Some(request) = desktop_snapshot::request() {
@@ -390,6 +392,7 @@ pub fn run() {
             desktop::desktop_tray_action,
             desktop::desktop_take_links,
             desktop::desktop_titlebar_double_click,
+            desktop::desktop_native_glass,
             desktop_symbols::desktop_system_symbols,
             desktop_labels::desktop_label_open,
             desktop_labels::desktop_label_state,
