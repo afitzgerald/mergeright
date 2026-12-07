@@ -2535,16 +2535,19 @@ fn check_rows(rollup: &Value, host: &str) -> (Vec<Value>, usize) {
     }
     // A rerun of a workflow on the same head (a concurrency cancel, a re-trigger) supersedes the
     // older run. GitHub's Checks view shows only the latest run of each workflow, so drop the rest.
-    let mut latest = HashMap::<(String, String), u64>::new();
+    // Two events in the same second can start runs out of order, and the concurrency group may
+    // cancel the newer one, so a run with any live row beats a run that was only cancelled.
+    let mut latest = HashMap::<(String, String), (bool, u64)>::new();
     for row in &checks {
         if let Some(run) = row["workflowRun"].as_u64() {
             let key = (text(&row["workflow"]).to_owned(), text(&row["event"]).to_owned());
-            let newest = latest.entry(key).or_insert(run);
-            *newest = (*newest).max(run);
+            let candidate = (text(&row["state"]) != "cancelled", run);
+            let newest = latest.entry(key).or_insert(candidate);
+            *newest = (*newest).max(candidate);
         }
     }
     checks.retain(|row| row["workflowRun"].as_u64().is_none_or(|run| {
-        latest[&(text(&row["workflow"]).to_owned(), text(&row["event"]).to_owned())] == run
+        latest[&(text(&row["workflow"]).to_owned(), text(&row["event"]).to_owned())].1 == run
     }));
     (checks, decoded)
 }
@@ -5049,6 +5052,15 @@ mod tests {
         assert_eq!(collect_checks(&rollup, "github.com").rollup, "failure");
         rollup["contexts"]["nodes"][2]["checkSuite"]["workflowRun"]["event"] = json!("push");
         assert_eq!(collect_checks(&rollup, "github.com").runs.len(), 4);
+
+        // The concurrency group cancelled the newer run; the older one is still running.
+        let rollup = json!({"state":"FAILURE","contexts":{"totalCount":3,"nodes":[
+            run("a","label","CANCELLED",41), run("b","label","SUCCESS",25),
+            {"id":"c","name":"test","status":"IN_PROGRESS","isRequired":true}
+        ]}});
+        let checks = collect_checks(&rollup, "github.com");
+        assert_eq!(checks.runs.iter().map(|row| text(&row["id"])).collect::<Vec<_>>(), ["b", "c"]);
+        assert_eq!(checks.rollup, "pending");
     }
 
     #[test]
