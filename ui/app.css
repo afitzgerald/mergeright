@@ -286,6 +286,8 @@ body.focus-mode:not(.mobile) { --toolbar-offset: 0px; --list-edge: 0px; }
 .pane-resizing, .pane-resizing * { cursor: col-resize !important; user-select: none !important; }
 .compact [data-pane-resize="sidebar"], .mobile .pane-resize { display: none; }
 .banners:empty { display: none; }
+/* Wraps trusted icon markup rendered with v-html. */
+.icon-host { display: contents; }
 .banner { display: flex; align-items: center; gap: 7px; margin: 0; padding: 6px 12px; color: var(--warning); background: var(--panel); font-size: 12px; }
 .banner-info { color: var(--muted); }
 .banner-error { color: var(--danger); }

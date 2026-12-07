@@ -12,7 +12,8 @@ import { savedFilterIcon } from "./saved-filters.js";
 import { mountSavedFilters } from "./screens/saved-filters-entry.js";
 import { createInboxSearch } from "./inbox-search.js";
 import { loadControls } from "./controls.js";
-import { store } from "./store.js";
+import { store, visibleSyncError } from "./store.js";
+import { tabs } from "./components/phone-tabs.js";
 import { desktop, mac } from "./platform.js";
 import { avatar, hostname, numberBadge, relativeTime, tierTone } from "./inbox-format.js";
 
@@ -47,12 +48,6 @@ const icons = {
   settings: "gear",
 };
 const tierIcons = ["merge", "warning", "cross", "refresh", "bubble", "personPlus", "overdue", "clock", "eye", "more"];
-const tabs = [
-  ["needsMyReview", "Review", "eye.fill"],
-  ["mine", "Mine", "person.crop.circle.fill"],
-  ["watching", "Watching", "binoculars.fill"],
-  ["settings", "Settings", "gearshape.fill"],
-];
 let lastTray;
 let currentDeepLink = 0;
 let previousAccountCount;
@@ -64,15 +59,12 @@ let manualRefreshes = 0;
 let selectInFlight = false;
 let shelfTimer;
 let restoreScroll;
-let reportedError;
-let reportedAt; // syncedAt when reportedError was set
-let dismissedSyncError;
+let reportedAt; // syncedAt when store.reportedError was set
 const lastInboxHTML = new Map();
 const inboxScroll = new Map();
 const phoneRoutes = new Map();
 let pendingPhoneRoute;
 let phonePush;
-let phoneMoveToast;
 let approvedSelection;
 const marksKey = "mergeright.inbox.read";
 const readMarks = new Map(Object.entries(readLocalMarks()));
@@ -94,7 +86,7 @@ const detailView = createDetail({
 });
 const settingsView = createSettings({
   dialog: $("settings-dialog"), engine, desktop, mac, onUpdate: refreshView,
-  onTabVisibilityChange: renderPhoneTabs,
+  onTabVisibilityChange: syncSettingsTab,
 });
 async function changeSavedFilter(action, payload) {
   await engine(action, payload);
@@ -190,12 +182,12 @@ function closeScopeMenu(restoreFocus = false) {
 }
 
 function report(error) {
-  reportedError = String(error);
+  store.reportedError = String(error);
   reportedAt = store.snapshot?.syncedAt;
-  dismissedSyncError = undefined;
-  if (store.snapshot) { renderStatus(); renderBanners(); }
+  store.dismissedSyncError = undefined;
+  if (store.snapshot) renderStatus();
   else setHTML("rows", `<div class="placeholder">
-    <h2>Could not load the inbox</h2><p>${escape(reportedError)}</p>
+    <h2>Could not load the inbox</h2><p>${escape(store.reportedError)}</p>
     <button class="primary" data-action="refresh">Retry</button>
   </div>`);
 }
@@ -224,7 +216,7 @@ async function refreshView() {
       if (linked || approvedSelection !== snapshot.selected) approvedSelection = undefined;
       store.snapshot = snapshot;
       // A sync that finished after the report, with no error, clears the old message.
-      if (reportedError && !snapshot.syncError && snapshot.syncedAt !== reportedAt) reportedError = undefined;
+      if (store.reportedError && !snapshot.syncError && snapshot.syncedAt !== reportedAt) store.reportedError = undefined;
       if (linked) {
         pendingPhoneRoute = undefined;
         currentDeepLink = snapshot.openSerial;
@@ -312,23 +304,8 @@ async function reconcileInboxSelection(snapshot) {
 
 
 
-function renderPhoneTabs() {
-  if (!store.snapshot) return;
-  const activeTab = settingsView.tabIsVisible() ? "settings" : store.bucket;
-  const tabsElement = $("bottom-tabs");
-  const focused = document.activeElement;
-  const focusedIndex = [...tabsElement.children].indexOf(focused);
-  setHTML("bottom-tabs", tabs.map(([id, title, symbol]) => {
-    const count = id === "mine" ? store.snapshot.readyCount : id === "needsMyReview" ? store.snapshot.tray.attentionCount : 0;
-    const target = id === "settings" ? 'data-action="settings"' : `data-bucket="${id}"`;
-    return `<button ${target} aria-current="${id === activeTab ? "page" : "false"}">
-      <span class="glyph">${icon(icons[id], "", symbol)}</span><span>${title}</span>
-      ${count ? `<span class="badge">${count}</span>` : ""}
-    </button>`;
-  }).join(""));
-  if (focusedIndex >= 0 && !focused.isConnected) {
-    tabsElement.children[focusedIndex]?.focus({ preventScroll: true });
-  }
+function syncSettingsTab() {
+  store.settingsTabVisible = settingsView.tabIsVisible();
 }
 
 function render(openTicket = false) {
@@ -360,7 +337,7 @@ function render(openTicket = false) {
   </button>`).join(""));
   $("manage-filters").disabled = $("phone-saved-filters").disabled = false;
   savedFilters.setFilters(store.snapshot.filters);
-  renderPhoneTabs();
+  syncSettingsTab();
   const accountRows = store.snapshot.accountRows ?? [];
   $("accounts-group").hidden = !accountRows.length;
   setHTML("account-rows", accountRows.map((account) => {
@@ -386,7 +363,6 @@ function render(openTicket = false) {
     `Not ${personal(owner) ? "personal" : owner}` : personal(owner) ? "Personal" : owner;
   if (!desktop) setHTML("scope-icon", icon("scope", "", store.ownerScope === "all" ? undefined : "line.3.horizontal.decrease.circle.fill"));
   scopeControl.classList.toggle("scoped", store.ownerScope !== "all");
-  renderBanners();
   const query = search.value.trim();
   if (searchClear) searchClear.hidden = !search.value;
   const total = (desktop ? group?.total : group?.scopedTotal) ?? 0;
@@ -403,7 +379,6 @@ function render(openTicket = false) {
   renderRows();
   renderStatus();
   renderSurface(openTicket);
-  renderToast();
   if (mac && !store.snapshot.storageError) updateTray();
 }
 
@@ -575,24 +550,6 @@ function inboxNoticeMarkup(notice = inboxLimitNotice()) {
   return [offline, limit, ...pending].join("");
 }
 
-function visibleSyncError() {
-  const error = reportedError || (!store.snapshot?.storageError && store.snapshot?.syncError);
-  const dismissed = dismissedSyncError?.message === error
-    && (store.snapshot?.syncing || dismissedSyncError?.epoch === store.snapshot?.syncEpoch);
-  return dismissed ? undefined : error;
-}
-
-function renderBanners() {
-  if (!desktop) return;
-  const error = visibleSyncError();
-  const failure = error ? `<div class="banner banner-error">
-    ${icon("warning")}<span>${escape(error)}</span>
-    <button type="button" data-action="refresh"${store.snapshot.syncing ? " disabled" : ""}>Retry</button>
-    <button type="button" aria-label="Dismiss" data-action="dismissSyncError">${icon("close")}</button>
-  </div>` : "";
-  setHTML("banners", failure + inboxNoticeMarkup());
-}
-
 function isSyncing() {
   return Boolean(store.snapshot?.syncing) || manualRefreshes > 0;
 }
@@ -629,28 +586,10 @@ function renderStatus() {
 
 function announcePhoneMove(text, previous) {
   const notice = { text, previous: previous?.id, expired: false };
-  phoneMoveToast = notice;
+  store.phoneMoveToast = notice;
   setTimeout(() => {
-    if (phoneMoveToast !== notice) return;
-    notice.expired = true;
-    renderToast();
+    if (store.phoneMoveToast === notice) store.phoneMoveToast = { ...notice, expired: true };
   }, 2500);
-}
-
-function renderToast() {
-  let toast = store.snapshot.toast;
-  if (phoneMoveToast) {
-    if (toast && toast.id !== phoneMoveToast.previous) phoneMoveToast = undefined;
-    else toast = phoneMoveToast.expired ? undefined : phoneMoveToast;
-  }
-  if (!toast) {
-    $("toast").hidden = true;
-    return;
-  }
-  const { text, action } = toast;
-  const glyph = /cancel/i.test(text) ? icon("back", "", "arrow.uturn.backward") : /fail|couldn|can.t|error/i.test(text) ? icon("conflict", "", "exclamationmark.triangle.fill") : action?.match(/undo/i) ? icon("clock", "", "clock") : icon("check", "", "checkmark.circle.fill");
-  setHTML("toast", `<span class="toast-text">${glyph}<span>${escape(text)}</span></span>${action ? `<button data-action="toastAction" class="primary">${escape(action)}</button>` : ""}`);
-  $("toast").hidden = false;
 }
 
 function renderSurface(openTicket) {
@@ -823,11 +762,9 @@ async function dispatch(action) {
     case "onboarding": return settingsView.open(!desktop);
     case "acknowledgements": return settingsView.open(false, "acknowledgements");
     case "keyboardShortcuts": {
-      const dialog = $("keyboard-shortcuts-dialog");
-      if (dialog.open) return;
-      const content = $("keyboard-shortcuts-list");
-      if (!content.hasChildNodes()) content.innerHTML = markdown(await engine("keyboardShortcuts"));
-      if (!dialog.open) dialog.showModal();
+      if (store.shortcutsOpen) return;
+      if (!store.shortcutsHtml) store.shortcutsHtml = markdown(await engine("keyboardShortcuts"));
+      store.shortcutsOpen = true;
       return;
     }
     case "approve":
@@ -890,18 +827,16 @@ async function dispatch(action) {
     case "showSyncError": {
       const error = visibleSyncError();
       if (!error) return;
-      $("sync-error-message").textContent = error;
-      $("sync-error-dialog").showModal();
+      store.syncErrorMessage = error;
       return;
     }
     case "dismissSyncError":
-      dismissedSyncError = { message: store.snapshot.syncError, epoch: store.snapshot.syncEpoch };
-      reportedError = undefined;
-      renderBanners();
+      store.dismissedSyncError = { message: store.snapshot.syncError, epoch: store.snapshot.syncEpoch };
+      store.reportedError = undefined;
       renderStatus();
       return;
     case "refresh": {
-      reportedError = dismissedSyncError = undefined;
+      store.reportedError = store.dismissedSyncError = undefined;
       manualRefreshes++;
       if (store.snapshot) renderStatus();
       else renderRefreshButton();
