@@ -1,7 +1,8 @@
 import { reactive } from "vue";
 import { createSettings } from "./settings.js";
-import "./select-focus.js";
+import { markPointerSelects } from "glass-controls";
 
+markPointerSelects();
 const { invoke } = window.__TAURI__.core;
 const engine = (action, payload = {}) => invoke("mergeright", { action, payload });
 const dialog = document.getElementById("settings-dialog");
