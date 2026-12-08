@@ -138,5 +138,17 @@ test("the phone draws the diff options sheet, search bar and outdated comments f
   await expect(sheet).toContainText("Old line remark");
   await sheet.getByRole("button", { name: "Done" }).click();
   await expect(page.locator("dialog.outdated-sheet")).toHaveCount(0);
+  // bindDrawer: a tap on the dimmed backdrop above the sheet cancels it, and the pane drops its state.
+  await bar.click();
+  await expect(sheet).toBeVisible();
+  await page.mouse.click(195, 8);
+  await expect(page.locator("dialog.outdated-sheet")).toHaveCount(0);
+  // Android Back (MainActivity → mergerightAndroidBack) cancels it the same way, then reports nothing open.
+  await page.evaluate(async () => (await (await import("/controls.js")).loadControls()).installAndroidBack("mergerightAndroidBack"));
+  await bar.click();
+  await expect(sheet).toBeVisible();
+  expect(await page.evaluate(() => window.mergerightAndroidBack())).toBe(true);
+  await expect(page.locator("dialog.outdated-sheet")).toHaveCount(0);
+  expect(await page.evaluate(() => window.mergerightAndroidBack())).toBe(false);
   if (process.env.WAVE3_SHOT_PHONE) await page.screenshot({ path: process.env.WAVE3_SHOT_PHONE });
 });

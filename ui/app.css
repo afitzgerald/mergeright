@@ -296,6 +296,33 @@ body.focus-mode:not(.mobile) { --toolbar-offset: 0px; --list-edge: 0px; }
   -webkit-backdrop-filter: var(--sheet-blur); backdrop-filter: var(--sheet-blur);
 }
 .sync-error-dialog::backdrop { background: var(--sheet-scrim); }
+/* Android's picker sheet (SelectSheet.vue): grouped rows and a check on the current choice. */
+#select-sheet {
+  inset: auto 0 0; width: 100%; max-width: 42rem; max-height: calc(100dvh - env(safe-area-inset-top) - 12px);
+  margin: 0 auto; padding: 0 16px max(20px, env(safe-area-inset-bottom)); overflow-y: auto; overscroll-behavior: contain;
+  border: 1px solid var(--sheet-border); border-bottom: 0; border-radius: var(--sheet-radius-phone) var(--sheet-radius-phone) 0 0;
+  background: var(--sheet-fill); color: var(--sheet-fg); box-shadow: var(--sheet-shadow);
+  -webkit-backdrop-filter: var(--sheet-blur); backdrop-filter: var(--sheet-blur);
+  font-size: var(--phone-menu-label-size); transition: translate var(--chrome-duration) var(--chrome-ease);
+}
+#select-sheet::backdrop { background: var(--sheet-scrim-phone); }
+#select-sheet:focus { outline: none; }
+.select-sheet-handle { display: grid; place-items: center; height: 22px; }
+.select-sheet-handle span { width: 36px; height: 5px; border-radius: 3px; background: var(--muted); opacity: .5; }
+#select-sheet h2 { margin: 4px 0 14px; text-align: center; font-size: 1em; font-weight: 600; }
+#select-sheet h3 { margin: 18px 16px 6px; color: var(--muted); font-size: .8em; font-weight: 600; }
+.select-sheet-rows { overflow: hidden; border-radius: var(--phone-grouped-list-radius); background: color-mix(in srgb, CanvasText 6%, transparent); }
+.select-sheet-rows button {
+  display: flex; align-items: center; justify-content: space-between; width: 100%; min-height: 52px;
+  padding: 8px 18px; border: 0; background: none; color: inherit; font: inherit; text-align: start;
+}
+.select-sheet-rows button + button { box-shadow: inset 0 1px var(--sheet-border); }
+.select-sheet-rows button:active { background: var(--chrome-pressed, color-mix(in srgb, CanvasText 10%, transparent)); }
+.select-sheet-rows button[aria-pressed="true"]::after {
+  content: ""; flex: none; width: 7px; height: 13px; margin-inline-end: 4px; translate: 0 -2px; rotate: 45deg;
+  border: solid var(--accent); border-width: 0 2.5px 2.5px 0;
+}
+.select-sheet-rows button:disabled { color: var(--muted); }
 .sync-error-dialog h2 { margin: 0; font-size: 17px; }
 .sync-error-dialog form { text-align: center; }
 .sync-error-dialog p { overflow-wrap: anywhere; }
