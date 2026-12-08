@@ -212,6 +212,9 @@ export JAVA_HOME="/Applications/Android Studio.app/Contents/jbr/Contents/Home"
 export ANDROID_HOME="$HOME/Library/Android/sdk" NDK_HOME="$ANDROID_HOME/ndk/<version>"
 npm --prefix web ci   # once; run the build from the repository root so Tauri finds web/package.json
 MERGERIGHT_ANDROID_DEMO=1 cargo tauri android build --debug --apk --target aarch64
+# If Gradle reports "Unresolved reference 'TauriActivity'" in a new checkout with kache:
+#   cargo clean --manifest-path src-tauri/Cargo.toml --target aarch64-linux-android -p tauri
+#   and rerun the build with KACHE_BUILD_SCRIPT_CACHE=0 once (see Scripts/android.sh).
 python3 tests/desktop-smoke.py --android --native-driver /path/to/chromedriver \
   src-tauri/gen/android/app/build/outputs/apk/universal/debug/app-universal-debug.apk
 ```
