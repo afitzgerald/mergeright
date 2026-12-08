@@ -1,5 +1,5 @@
 use std::ptr::NonNull;
-use std::sync::Mutex;
+use std::sync::{atomic::{AtomicBool, Ordering}, Mutex};
 
 use block2::RcBlock;
 use objc2::MainThreadMarker;
@@ -462,6 +462,26 @@ pub fn desktop_update(
     update().map_err(|err| err.to_string())?;
     *rendered = Some((tray, has_selection));
     Ok(())
+}
+
+static NATIVE_GLASS: AtomicBool = AtomicBool::new(false);
+
+/// Puts the system sidebar material behind the transparent main window.
+#[cfg(feature = "native-glass")]
+pub fn apply_native_glass(app: &App) {
+    use tauri::window::{Effect, EffectState, EffectsBuilder};
+    let effects = EffectsBuilder::new()
+        .effect(Effect::Sidebar)
+        .state(EffectState::FollowsWindowActiveState)
+        .build();
+    if let Some(window) = app.get_webview_window(MAIN) {
+        NATIVE_GLASS.store(window.set_effects(effects).is_ok(), Ordering::Relaxed);
+    }
+}
+
+#[tauri::command]
+pub fn desktop_native_glass() -> bool {
+    NATIVE_GLASS.load(Ordering::Relaxed)
 }
 
 #[tauri::command]

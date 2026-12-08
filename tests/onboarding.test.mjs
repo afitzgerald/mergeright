@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { createSettings } from "../ui/settings.js";
+import { stubView } from "./settings-view-stub.mjs";
 
 test("device authorization waits before polling GitHub.com and honors slow down", async (t) => {
   globalThis.document = { addEventListener() {} };
@@ -9,8 +10,7 @@ test("device authorization waits before polling GitHub.com and honors slow down"
   t.mock.method(globalThis, "setTimeout", (poll, delay) => scheduled.push({ poll, delay }));
   t.mock.method(globalThis, "clearTimeout", () => {});
   const article = { querySelector: () => null };
-  const message = {};
-  const elements = new Map([[".settings-body", article], [".settings-header", {}], [".settings-message", message]]);
+  const elements = new Map([[".settings-body", article], [".settings-header", {}], [".settings-message", {}]]);
   const handlers = new Map();
   const dialog = {
     open: false,
@@ -33,16 +33,16 @@ test("device authorization waits before polling GitHub.com and honors slow down"
     };
     return responses.shift();
   };
-  await createSettings({ dialog, engine, desktop: true }).open(true);
+  const view = stubView();
+  await createSettings({ dialog, engine, desktop: true, mountView: view.mount }).open(true);
   const click = settings => handlers.get("click")({ target: { closest: () => ({ dataset: { settings } }) } });
   click("continue");
-  assert.doesNotMatch(article.innerHTML, /name="host"/);
-  assert.match(article.innerHTML, /data-settings="deviceCode"[^>]*>Sign in with GitHub<\/button>\s*<button[^>]*data-settings="chooseToken"[^>]*>Use a personal access token<\/button>/);
-  assert.match(article.innerHTML, /grant MergeRight access to each organization/);
+  assert.equal(view.ctx.flow, "signIn");
+  assert.equal(view.ctx.device, undefined);
+  assert.equal(view.ctx.state.oauthAvailable, true);
   click("deviceCode");
   await new Promise(resolve => setImmediate(resolve));
-  assert.match(article.innerHTML, /ABCD-1234/);
-  assert.match(article.innerHTML, /Organization access[\s\S]*<strong>Grant<\/strong>[\s\S]*<strong>Request<\/strong>/);
+  assert.equal(view.ctx.device.userCode, "ABCD-1234");
   assert.equal(scheduled[0].delay, 1_000);
   assert.equal(calls.length, 1);
   await scheduled[0].poll();
@@ -50,7 +50,7 @@ test("device authorization waits before polling GitHub.com and honors slow down"
   await scheduled[1].poll();
   assert.equal(scheduled[2].delay, 7_000);
   await scheduled[2].poll();
-  assert.equal(message.textContent, "Sign-in was denied on the authorization page.");
+  assert.equal(view.ctx.notice, "Sign-in was denied on the authorization page.");
   assert.deepEqual(calls, [
     ["deviceCode", { host: "https://github.com" }],
     ...Array.from({ length: 3 }, () => ["devicePoll", { host: "https://github.com", deviceCode: "fixture-device" }]),
@@ -101,18 +101,20 @@ test("phone onboarding stays modal through GitHub sign-in and lets users skip Li
     assert.equal(action, "requestNotifications");
     return true;
   };
-  const settings = createSettings({dialog, engine, desktop:false, onUpdate:async()=>{}});
+  const view = stubView();
+  const settings = createSettings({dialog, engine, desktop:false, onUpdate:async()=>{}, mountView: view.mount});
   await settings.open(true);
   assert.equal(dialog.modal, true);
-  assert.match(body.innerHTML, /data-settings="deviceCode"[^>]* disabled>Sign in with GitHub<\/button>/);
-  assert.match(body.innerHTML, /data-settings="chooseToken"[^>]*>Use a personal access token<\/button>/);
-  assert.match(body.innerHTML, /MERGERIGHT_GITHUB_CLIENT_ID/);
+  // Sign in with GitHub is disabled, with the build note, while the engine reports no OAuth app.
+  assert.equal(view.ctx.view, "onboarding");
+  assert.equal(view.ctx.flow, "signIn");
+  assert.equal(view.ctx.state.oauthAvailable, undefined);
   assert.equal(dialog.dispatchEvent(new Event("cancel", {cancelable:true})), false);
   settings.observeAccounts(0);
   assert.equal(dialog.open, true);
   settings.observeAccounts(1, "synced");
   assert.equal(dialog.modal, true);
-  assert.match(body.innerHTML, /data-settings="skipLinear"/);
+  assert.equal(view.ctx.flow, "linear");
   settings.observeAccounts(1, "synced");
   assert.equal(dialog.open, true);
   assert.deepEqual(calls, []);
@@ -142,11 +144,10 @@ for (const [formKind, actionName] of [["account", "addAccount"], ["linear", "con
       constructor(form) { return [["token", form.elements.token.value]]; }
     };
 
-    const message = {};
     const elements = new Map([
       [".settings-body", { querySelector: () => null }],
       [".settings-header", {}],
-      [".settings-message", message],
+      [".settings-message", {}],
     ]);
     const handlers = new Map();
     const dialog = {
@@ -165,7 +166,8 @@ for (const [formKind, actionName] of [["account", "addAccount"], ["linear", "con
       attempts.push(payload.token);
       return pending.promise;
     };
-    await createSettings({ dialog, engine, desktop: false, onUpdate: async () => {} }).open(formKind === "account");
+    const view = stubView();
+    await createSettings({ dialog, engine, desktop: false, onUpdate: async () => {}, mountView: view.mount }).open(formKind === "account");
     const submit = { disabled: true };
     const attributes = new Set();
     const token = { name: "token", value: "", dataset: {} };
@@ -192,7 +194,7 @@ for (const [formKind, actionName] of [["account", "addAccount"], ["linear", "con
     fill("");
     pending.reject("Token refused");
     await new Promise(resolve => setImmediate(resolve));
-    assert.equal(message.textContent, "Token refused");
+    assert.equal(view.ctx.notice, "Token refused");
     assert.equal(submit.disabled, true);
     fill("fixture-replacement");
     assert.equal(submit.disabled, false);
@@ -222,23 +224,24 @@ test("desktop onboarding explains the five buckets and offers Linear after devic
     accounts = [{ login: "octocat" }];
     return { authorized: true };
   };
-  await createSettings({ dialog, engine, desktop: true, onUpdate: async () => {} }).open(true);
+  const view = stubView();
+  await createSettings({ dialog, engine, desktop: true, onUpdate: async () => {}, mountView: view.mount }).open(true);
   const click = settings => handlers.get("click")({ target: { closest: () => ({ dataset: { settings } }) } });
+  const screen = () => [view.ctx.view, view.ctx.flow];
+  assert.deepEqual(screen(), ["onboarding", "welcome"]);
   click("concepts");
-  for (const bucket of ["Needs my review", "My pull requests", "Watching", "Following", "Drafts"]) {
-    assert.match(article.innerHTML, new RegExp(bucket));
-  }
+  assert.deepEqual(screen(), ["onboarding", "concepts"]);
   click("continue");
-  assert.match(article.innerHTML, /Connect GitHub/);
+  assert.deepEqual(screen(), ["onboarding", "signIn"]);
   click("concepts");
   click("welcome");
-  assert.match(article.innerHTML, /One inbox for every pull request/);
+  assert.deepEqual(screen(), ["onboarding", "welcome"]);
   click("continue");
   click("deviceCode");
   await new Promise(resolve => setImmediate(resolve));
   await scheduled.shift()();
-  assert.match(article.innerHTML, /Connect Linear/);
-  assert.match(article.innerHTML, /Step 4 of 4/);
+  assert.deepEqual(screen(), ["onboarding", "linear"]);
   click("skipLinear");
-  assert.match(article.innerHTML, /You're in, octocat/);
+  assert.deepEqual(screen(), ["onboarding", "done"]);
+  assert.equal(view.ctx.justSignedIn, "octocat");
 });

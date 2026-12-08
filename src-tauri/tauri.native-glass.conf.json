@@ -1,0 +1,20 @@
+{
+  "app": {
+    "macOSPrivateApi": true,
+    "windows": [
+      {
+        "label": "main",
+        "title": "MergeRight",
+        "width": 1280,
+        "height": 820,
+        "minWidth": 660,
+        "minHeight": 480,
+        "titleBarStyle": "Overlay",
+        "hiddenTitle": true,
+        "trafficLightPosition": { "x": 19, "y": 21 },
+        "acceptFirstMouse": true,
+        "transparent": true
+      }
+    ]
+  }
+}

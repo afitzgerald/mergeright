@@ -25,6 +25,9 @@ ships one version and one build number. `SKIP_TESTFLIGHT=1` or `SKIP_ANDROID=1` 
 part out. Only `./desktop publish` takes a new version. `Scripts/release.sh both` (and `ios`,
 `macos` or `zip`) ships the newest `mac-v` version again under a new build number, so an
 Apple-only release never uses a version the other platforms skip. `MAC_VERSION` overrides it.
+`./desktop publish` takes the newest `mac-v` version one patch up. For a minor or major release,
+set `version` in `src-tauri/tauri.conf.json` (for example to `0.2.0`) in the pull request that
+warrants it: a version there that is newer than every tag ships as written.
 
 Every release of a version carries the same notes: GitHub's generated notes since the previous
 version's `mac-v` tag. What's New shows them, then one section for each older version.

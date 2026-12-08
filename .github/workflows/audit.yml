@@ -1,0 +1,28 @@
+# Checks Cargo.lock and web/package-lock.json against the advisory databases (Scripts/audit.sh)
+# on every pull request and push to main, and weekly, since a new advisory can land on a lock
+# that has not changed.
+name: Audit
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  schedule:
+    - cron: "0 13 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  audit:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Install cargo-audit
+        run: cargo install cargo-audit --version 0.23.0 --locked
+
+      - name: Audit
+        run: Scripts/audit.sh

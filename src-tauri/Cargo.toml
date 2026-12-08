@@ -16,7 +16,7 @@ tauri-build = { version = "2", features = [] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 sha2 = "0.10"
-hunkwork = { version = "=0.1.0", path = "vendor/hunkwork" }
+hunkwork = { version = "=0.2.0", path = "vendor/hunkwork" }
 tauri = { version = "2", features = ["tray-icon", "image-png"] }
 tokio = { version = "1", features = ["sync", "time", "macros", "rt"] }
 chrono = { version = "0.4", features = ["serde"] }
@@ -65,6 +65,10 @@ objc2-user-notifications = { version = "0.3", default-features = false, features
 [features]
 custom-protocol = ["tauri/custom-protocol"]
 desktop-webdriver = ["dep:tauri-plugin-wdio-webdriver"]
+# Pilot: native sidebar material on macOS. Uses private API, so App Store builds must leave it off.
+# cargo tauri build --features native-glass --config src-tauri/tauri.native-glass.conf.json
+# The Tauri CLI may rewrite the tauri features line above during that build; do not commit that change.
+native-glass = ["tauri/macos-private-api"]
 
 [dev-dependencies]
 tokio = { version = "1", features = ["test-util"] }

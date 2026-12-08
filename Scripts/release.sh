@@ -123,6 +123,7 @@ if [[ $follows_mac = true ]]; then
     mkdir -p "$output_root"
     dir=$(mktemp -d "$output_root/MergeRight-$version.XXXXXX")
     cd "$source_dir"
+    [[ -d web/node_modules ]] || npm --prefix web ci
     if [ "$platform" = android ]; then
         build_android_apk "$version" "$dir"
         echo "Android $version APK: $dir"
@@ -139,15 +140,19 @@ if [[ $follows_mac = true ]]; then
     exit 0
 fi
 dir=${RUNNER_TEMP:-$(mktemp -d)}
+# cargo tauri build runs `npm run build` and needs the web dependencies.
+[[ -d web/node_modules ]] || npm --prefix web ci
 # Every build type ships one version. Only desktop, which publishes every platform, takes the
-# next one: the newest mac-v tag's, one patch up. An Apple-only release (both, ios, macos, zip)
+# next one: the newest mac-v tag's, one patch up, or tauri.conf.json's version when that is newer
+# (how a minor or major release is cut). An Apple-only release (both, ios, macos, zip)
 # ships the newest mac-v version again under a new build number, so it never uses a version
 # the other platforms skip. MAC_VERSION overrides both. Remote tags also cover releases whose
 # cask update still needs a retry. The notes start after the newest tag below that version.
 read -r mac_version previous_tag < <(git ls-remote --tags --refs origin 'refs/tags/mac-v*' |
     MAC_VERSION=${MAC_VERSION:-} PLATFORM=$platform python3 -c '
 import json, os, re, sys
-versions = [tuple(map(int, json.load(open("src-tauri/tauri.conf.json"))["version"].split(".")))]
+configured = tuple(map(int, json.load(open("src-tauri/tauri.conf.json"))["version"].split(".")))
+versions = [configured]
 tagged = []
 for line in sys.stdin:
     match = re.fullmatch(r"[0-9a-f]+\s+refs/tags/mac-v(\d+)\.(\d+)\.(\d+)", line.strip())
@@ -157,6 +162,9 @@ if os.environ["MAC_VERSION"]:
     version = tuple(map(int, os.environ["MAC_VERSION"].split(".")))
 elif os.environ["PLATFORM"] != "desktop" and tagged:
     version = max(tagged)
+elif configured > max(tagged, default=(0, 0, 0)):
+    # A minor or major bump, or a first release: the version in tauri.conf.json ships as written.
+    version = configured
 else:
     major, minor, patch = max(versions + tagged)
     version = (major, minor, patch + 1)

@@ -2,7 +2,9 @@
 
 The macOS and iOS builds use the following Rust packages. Versions and license identifiers come from the locked Cargo dependency graph. The license and notice texts below are grouped by content.
 
-The Markdown renderer bundles Mermaid 12.3.0 (MIT). The frontend includes `ui/vendor/mermaid-LICENSE.txt` and the vendor script retains its bundled third-party notices.
+The Markdown renderer bundles the Mermaid 12.4.1 tiny build (`@mermaid-js/tiny`, MIT). The build copies its `LICENSE` and `THIRD_PARTY_NOTICES` to `vendor/mermaid-LICENSE.txt` and `vendor/mermaid-THIRD_PARTY_NOTICES.txt`.
+
+The Vue controls and Saved Filters pilot bundles Nuxt UI and its runtime dependencies. The build generates their license texts in `ui/vendor/row-menu/LICENSE.md` alongside the compiled modules.
 
 The desktop interface bundles [Inter 4.1](https://github.com/rsms/inter/releases/tag/v4.1) under the SIL Open Font License 1.1. The license is in `ui/vendor/fonts/Inter-LICENSE.txt`.
 

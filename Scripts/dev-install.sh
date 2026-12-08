@@ -10,6 +10,7 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 mkdir -p .build
+[[ -d web/node_modules ]] || npm --prefix web ci
 
 case ${1:-} in
 ios)

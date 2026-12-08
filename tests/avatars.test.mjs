@@ -1,6 +1,10 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { createDetail } from "../ui/detail.js";
+import { avatar, source } from "../ui/detail-model.js";
+import { reviewersView } from "../ui/detail-model-phone.js";
+import { conversationView } from "../ui/detail-model-conversation.js";
+import { reviewerAvatar, reviewerRoster } from "../ui/reviewer-picker.js";
 
 // The detail draws GitHub avatars wherever the engine sends one.
 async function render(platform, detail, tab) {
@@ -16,6 +20,7 @@ async function render(platform, detail, tab) {
     handlers.get("click")({ target: { closest: () => ({ dataset: { detail: "tab", value: tab } }) } });
     await new Promise(resolve => setImmediate(resolve));
   }
+  render.state = view.state;
   return element.innerHTML;
 }
 
@@ -32,22 +37,33 @@ const detail = {
   preferences: { firstDetailTab: "conversation" },
 };
 
-// The phone's main view summarises reviewers in a line of text; kim shows on its Reviewers page.
-for (const [platform, people] of [["desktop", ["ada", "kim", "dana", "sam", "lee", "zoe"]], ["mobile", ["ada", "dana", "sam", "lee", "zoe"]]]) {
+// The PR header and the conversation are Vue sections: the avatars they draw come from
+// detail-model's avatar(), the reviewer roster and the conversation model. The phone's main view
+// summarises reviewers in a line of text; kim shows on its Reviewers page.
+for (const platform of ["desktop", "mobile"]) {
   test(`${platform} detail shows the GitHub avatar of each person it names`, async () => {
-    const html = await render(platform, detail);
-    for (const person of people) {
-      assert.match(html, new RegExp(`<img src="https://avatars\\.githubusercontent\\.com/u/${person}\\?v=4"`), person);
-    }
+    await render(platform, detail);
+    const state = render.state;
+    const timeline = conversationView(state).timeline;
+    // sam's comment, dana's textless review, lee's label event and zoe's push each carry a face.
+    const faces = timeline.map(entry => entry.item?.authorAvatar ?? entry.row?.avatarUrl);
+    assert.deepEqual(faces.sort(), ["dana", "lee", "sam", "zoe"].map(face));
+    for (const url of faces) assert.match(avatar("x", undefined, url), /<img src="https:\/\/avatars\.githubusercontent\.com\/u\/\w+\?v=4"/);
+    assert.match(avatar("ada", undefined, source(state).authorAvatarUrl), /<img src="https:\/\/avatars\.githubusercontent\.com\/u\/ada\?v=4"/);
+    const roster = reviewerRoster(source(state).author, state.data.reviewers, state.data.reviews);
+    assert.match(reviewerAvatar(roster.find(person => person.login === "kim")), /<img src="https:\/\/avatars\.githubusercontent\.com\/u\/kim\?v=4"/);
   });
 }
 
 test("a non-https avatar is not loaded; the monogram stays", async () => {
   const html = await render("desktop", { ...detail, pr: { ...detail.pr, authorAvatarUrl: "http://example.test/a.png" }, authorAvatar: "javascript:alert(1)" });
   assert.doesNotMatch(html, /src="(?:http:|javascript:)/);
+  assert.doesNotMatch(avatar("ada", undefined, render.state.data.authorAvatar), /<img/);
+  assert.doesNotMatch(avatar("ada", undefined, source(render.state).authorAvatarUrl), /<img/);
 });
 
 test("the iPhone Reviewers page shows each reviewer's avatar", async () => {
-  const html = await render("mobile", detail, "reviewers");
-  for (const person of ["kim", "dana"]) assert.match(html, new RegExp(`src="https://avatars\\.githubusercontent\\.com/u/${person}\\?v=4"`), person);
+  await render("mobile", detail, "reviewers");
+  const faces = reviewersView(render.state).rows.map(row => row.face).join("");
+  for (const person of ["kim", "dana"]) assert.match(faces, new RegExp(`src="https://avatars\\.githubusercontent\\.com/u/${person}\\?v=4"`), person);
 });

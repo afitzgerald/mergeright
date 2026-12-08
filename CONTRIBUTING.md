@@ -2,14 +2,19 @@
 
 ## Build and test
 
+[docs/ui.md](docs/ui.md) describes how the interface is built and its design system.
+
 ```sh
 cargo test --manifest-path src-tauri/Cargo.toml   # Rust engine
 node --test 'tests/*.test.mjs'                    # shared UI logic
 ```
 
-Run both before you open a pull request. `ui/` is plain JavaScript with no bundler, so there
-is no install step. The README has the macOS and iOS build commands. `docs/signing.md` covers
-code signing and TestFlight.
+Run both before you open a pull request. Vite builds `ui/` into `web/dist/`, and Tauri embeds
+`web/dist/`. Run `npm --prefix web ci` once. After that, `cargo tauri build` and `cargo tauri dev` run
+`npm --prefix web run build` for you. Plain `cargo check` and `cargo test` need `web/dist/` to exist,
+so run that build once first. `npm --prefix web test` runs the browser contracts.
+The README has the macOS and iOS build commands.
+`docs/signing.md` covers code signing and TestFlight.
 
 Put new logic that can fail without anyone noticing under a test: ranking rules, diff parsing,
 response mapping, caches. Trivial code needs none.
@@ -17,16 +22,16 @@ response mapping, caches. Trivial code needs none.
 ## Hunkwork
 
 MergeRight vendors Hunkwork
-[`v0.1.0`](https://github.com/afitzgerald/hunkwork/releases/tag/v0.1.0).
-The Rust files come from tag commit `5f3a70374bcaece07bc39bb314469ea620ef214e`.
+[`v0.2.0`](https://github.com/afitzgerald/hunkwork/releases/tag/v0.2.0).
+The Rust files come from tag commit `e5a26dca671b5e14da80089a85917aa2ff3253e4`.
 The web files come from the release tarball, with SHA-256
-`55ea7ef6ad5c871d2d2f043e8cc7db1a836cfb0c7fa669fbd77034bdb7eef131`.
+`dfb312de31971e8e210e5881eeac6dd35d7932913cc45dd1ee37fb35353e4778`.
 Normal builds use these copies directly.
 
 To update, run this from the MergeRight root with the desired release tag:
 
 ```sh
-tag=v0.1.0
+tag=v0.2.0
 asset="afitzgerald-hunkwork-web-${tag#v}.tgz"
 scratch=$(mktemp -d)
 git clone --depth 1 --branch "$tag" https://github.com/afitzgerald/hunkwork.git "$scratch/hunkwork" &&
@@ -57,6 +62,13 @@ node --test 'tests/*.test.mjs'
 Keep provider fetching and review state in MergeRight. GitHub already returns
 per-file patches; raw Git output can use `hunkwork::parse_git_diff` to produce the
 same file-change shape.
+
+## Dependencies
+
+[DEPENDENCIES.md](DEPENDENCIES.md) has the update steps and what is held back now, with the reasons.
+
+- **72-hour hold.** No crate, npm package or action newer than 72 hours goes in. `web/.npmrc` sets `min-release-age=3`, so `npm install` skips newer releases itself. Cargo has no such setting. CI runs `Scripts/dependency_age.sh` on every change to `Cargo.lock`, `web/package-lock.json` and the workflows. Run it locally after `cargo update`. An urgent security fix goes through with `MIN_AGE_HOURS=0`, and the pull request says so.
+- **Advisories.** `Scripts/audit.sh` runs `cargo audit` and `npm audit`. CI runs it on every change and weekly (`.github/workflows/audit.yml`). Install the tool once with `cargo install cargo-audit --version 0.23.0 --locked`. An advisory you accept for now goes in `.cargo/audit.toml`, with the reason and the date it goes.
 
 ## Ranking rules live in `docs/triage.md`
 

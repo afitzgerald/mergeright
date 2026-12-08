@@ -1,4 +1,3 @@
-import { escape } from "./markup.js";
 import { icon } from "./icons.js";
 
 const trailingSwipeWidth = 78;
@@ -6,17 +5,22 @@ const approveSwipeWidth = 70;
 const threshold = 40;
 const holdDuration = 500;
 
-export function createInboxActions({ rows, menu, mobile, findRow, hasQueuedDraft, run }) {
+export function createInboxActions({ rows, mobile, getDesktopMenu, getPhoneMenu, findRow, hasQueuedDraft, run }) {
   let open;
   let gesture;
   let suppressed;
+  let swallowTouchEnd = false;
   let menuRow;
+  let unmountPhoneMenu;
   const scrim = mobile ? document.createElement("div") : undefined;
-  if (scrim) {
+  const menu = mobile ? document.createElement("div") : undefined;
+  if (mobile) {
     scrim.className = "row-menu-scrim";
     scrim.hidden = true;
     scrim.setAttribute("aria-hidden", "true");
-    menu.before(scrim);
+    menu.className = "row-menu inbox-phone-row-menu phone-menu-surface";
+    menu.hidden = true;
+    document.body.append(scrim, menu);
   }
   const invoke = (action, id) => {
     const row = findRow(id);
@@ -24,6 +28,7 @@ export function createInboxActions({ rows, menu, mobile, findRow, hasQueuedDraft
     return run(action, row);
   };
   const canApprove = (row) => row.viewerCanReview === true && !hasQueuedDraft(row.id);
+  const rowButton = (id) => rows.querySelector(`[data-pr="${CSS.escape(id)}"]`);
   const shell = (id) => rows.querySelector(`[data-swipe-row="${CSS.escape(id)}"]`);
 
   function paint(element, offset, active = false) {
@@ -44,18 +49,12 @@ export function createInboxActions({ rows, menu, mobile, findRow, hasQueuedDraft
     open = undefined;
   }
 
-  function wrap(row, markup) {
-    if (!mobile) return markup;
-    const action = (id, title, glyph) => `<button type="button" data-row-action="${id}" tabindex="-1">${glyph}<span>${title}</span></button>`;
-    return `<div data-swipe-row="${escape(row.id)}" class="swipe-row">
-      ${canApprove(row) ? `<div class="swipe-actions leading" aria-hidden="true">${action("approve", "Approve",
-        `<span class="swipe-approve-icon">${icon("done", "", "checkmark.seal.fill")}</span>`)}</div>` : ""}
-      <div class="swipe-actions trailing" aria-hidden="true">${action("browser", "Open", icon("compass"))}${action("muteRepo", "Mute repo", icon("bell"))}</div>
-      ${markup}</div>`;
-  }
-
   function refresh() {
-    if (mobile && menuRow && !shell(menuRow)) closeMenu();
+    if (menuRow) {
+      const button = rowButton(menuRow);
+      if (!button) closeMenu();
+      else if (!mobile) button.classList.add("menu-open");
+    }
     if (open && (open.offset < 0 || canApprove(findRow(open.id) ?? {}))) paint(shell(open.id), open.offset);
     else closeSwipe();
   }
@@ -78,13 +77,14 @@ export function createInboxActions({ rows, menu, mobile, findRow, hasQueuedDraft
     scrim.replaceChildren(preview);
     scrim.hidden = false;
 
-    const { paddingTop, paddingBottom } = getComputedStyle(scrim);
+    const { paddingTop, paddingBottom, paddingLeft, paddingRight } = getComputedStyle(scrim);
     const top = parseFloat(paddingTop);
     const bottom = innerHeight - parseFloat(paddingBottom);
     const gap = 16;
     const clamp = (value, min, max) => Math.max(min, Math.min(value, max));
     const inset = preview.offsetHeight * (1 - scale) / 2;
     const previewHeight = preview.offsetHeight - 2 * inset;
+    menu.style.maxHeight = `${Math.max(0, bottom - top - previewHeight - gap)}px`;
     const menuHeight = menu.offsetHeight;
     const naturalTop = clamp(frame.top + inset, top, bottom - previewHeight);
     const spaceAbove = naturalTop - top - gap;
@@ -95,11 +95,17 @@ export function createInboxActions({ rows, menu, mobile, findRow, hasQueuedDraft
       : Math.min(bottom - previewHeight, Math.max(naturalTop, top + menuHeight + gap));
     const menuTop = below ? rowTop + previewHeight + gap : rowTop - menuHeight - gap;
     preview.style.top = `${rowTop - inset}px`;
-    menu.style.left = `${clamp(left, gap, innerWidth - menu.offsetWidth - gap)}px`;
+    menu.style.left = `${clamp(left, parseFloat(paddingLeft), innerWidth - menu.offsetWidth - parseFloat(paddingRight))}px`;
     menu.style.top = `${clamp(menuTop, top, bottom - menuHeight)}px`;
   }
 
-  function showMenu(row, x, y, source) {
+  function showMenu(row, x, y, source, keyboard) {
+    const mountPhoneMenu = mobile && getPhoneMenu?.();
+    const desktopMenu = !mobile && getDesktopMenu?.();
+    if (!mountPhoneMenu && !desktopMenu) return;
+    // The desktop row menu is shared with the detail pane: replace whatever it shows, whoever opened it.
+    if (mobile) closeMenu();
+    else desktopMenu.close();
     menuRow = row.id;
     const entries = mobile ? [
       ["copyLink", "Copy link", "link"], ["browser", "Open in browser", "compass"],
@@ -114,41 +120,86 @@ export function createInboxActions({ rows, menu, mobile, findRow, hasQueuedDraft
     // Context menu: plain titles on desktop, grouped by dividers (open/copy, review, mute).
     const group = (id) => /^(browser|copy)/.test(id) ? 0 : /^(approve|markRead)$/.test(id) ? 1 : 2;
     const items = entries.filter(Boolean);
-    menu.innerHTML = items.map(([id, title, glyph, symbol], index) =>
-      `${!mobile && index && group(id) !== group(items[index - 1][0]) ? '<hr role="separator">' : ""}<button type="button" role="menuitem" data-menu-action="${id}">${mobile ? icon(glyph, "", symbol) : ""}<span>${escape(title)}</span></button>`).join("");
-    menu.classList.remove("keyboard-navigation");
-    menu.hidden = false;
-    if (mobile) {
-      placePhoneMenu(source);
-    } else {
-      menu.style.left = `${Math.max(6, Math.min(x, innerWidth - menu.offsetWidth - 6))}px`;
-      menu.style.top = `${Math.max(6, Math.min(y, innerHeight - menu.offsetHeight - 6))}px`;
+    if (mountPhoneMenu) {
+      menu.classList.toggle("keyboard-navigation", keyboard);
+      menu.style.visibility = "hidden";
+      menu.hidden = false;
+      try {
+        unmountPhoneMenu = mountPhoneMenu(menu, {
+          label: "Pull request actions",
+          items: items.map(([id, title, glyph, symbol]) => ({
+            label: title,
+            glyph: icon(glyph, "", symbol),
+            onSelect() {
+              if (menuRow !== row.id) return;
+              closeMenu(true);
+              invoke(id, row.id);
+            },
+          })),
+          onReady() {
+            placePhoneMenu(rowButton(row.id) ?? source);
+            menu.style.visibility = "";
+          },
+          onClose: () => closeMenu(true),
+        });
+      } catch (error) {
+        closeMenu(true);
+        console.warn("Could not open the phone row menu", error);
+      }
+      return;
     }
-    if (mobile) menu.querySelector("button")?.focus({ preventScroll: true });
-    else {
-      menu.tabIndex = -1;
-      menu.focus({ preventScroll: true });
-      rows.querySelector(`[data-pr="${CSS.escape(row.id)}"]`)?.classList.add("menu-open");
+    const groups = [];
+    for (const [id, label] of items) {
+      (groups[group(id)] ??= []).push({ label, onSelect: () => {
+        if (menuRow !== row.id) return;
+        desktopMenu.close(true);
+        invoke(id, row.id);
+      } });
+    }
+    rowButton(row.id)?.classList.add("menu-open");
+    function onClose(restore) {
+      menuRow = undefined;
+      const button = rowButton(row.id);
+      button?.classList.remove("menu-open");
+      if (restore) button?.focus({ preventScroll: true });
+    }
+    try {
+      desktopMenu.open({
+        label: "Pull request actions", items: groups, anchor: () => new DOMRect(x, y, 0, 0), keyboard,
+        onClose,
+      });
+    } catch (error) {
+      closeMenu(true);
+      if (menuRow === row.id) onClose(true);
+      console.warn("Could not open the desktop row menu", error);
     }
   }
 
   function closeMenu(restoreFocus = false) {
+    if (!mobile) {
+      // Only a menu this list opened (menuRow, cleared by its onClose); the detail pane's is not ours.
+      if (menuRow) getDesktopMenu?.()?.close(restoreFocus);
+      return;
+    }
     const id = menuRow;
-    menu.hidden = true;
-    rows.querySelector(".menu-open")?.classList.remove("menu-open");
     menuRow = undefined;
-    if (scrim && !scrim.hidden) {
+    menu.hidden = true;
+    menu.style.visibility = "";
+    const unmount = unmountPhoneMenu;
+    unmountPhoneMenu = undefined;
+    unmount?.();
+    if (!scrim.hidden) {
       scrim.hidden = true;
       scrim.replaceChildren();
     }
-    if (restoreFocus && id) rows.querySelector(`[data-pr="${CSS.escape(id)}"]`)?.focus({ preventScroll: true });
+    if (restoreFocus && id) rowButton(id)?.focus({ preventScroll: true });
   }
 
   function cancelHold() {
     clearTimeout(gesture?.hold);
   }
 
-  function openRowMenu(row, x, y) {
+  function openRowMenu(row, x, y, keyboard = false) {
     const source = mobile ? shell(row.id)?.querySelector(".row") : undefined;
     if (mobile && !source) return;
     if (gesture?.id === row.id) {
@@ -157,7 +208,7 @@ export function createInboxActions({ rows, menu, mobile, findRow, hasQueuedDraft
     }
     if (menuRow === row.id) return;
     closeSwipe();
-    showMenu(row, x, y, source);
+    showMenu(row, x, y, source, keyboard);
   }
 
   rows.addEventListener("contextmenu", (event) => {
@@ -165,37 +216,36 @@ export function createInboxActions({ rows, menu, mobile, findRow, hasQueuedDraft
     const row = findRow(button?.dataset.pr);
     if (!row) return;
     event.preventDefault();
-    openRowMenu(row, event.clientX, event.clientY);
+    if (!mobile && !event.clientX && !event.clientY) {
+      const rect = button.getBoundingClientRect();
+      openRowMenu(row, rect.left, rect.bottom, true);
+    } else {
+      openRowMenu(row, event.clientX, event.clientY);
+    }
+  });
+  rows.addEventListener("keydown", event => {
+    if (event.defaultPrevented || event.isComposing ||
+        (event.key !== "ContextMenu" && !(event.shiftKey && event.key === "F10"))) return;
+    const button = event.target.closest("[data-pr]");
+    const row = findRow(button?.dataset.pr);
+    if (!row) return;
+    event.preventDefault();
+    const rect = button.getBoundingClientRect();
+    openRowMenu(row, rect.left, rect.bottom, true);
   });
   scrim?.addEventListener("click", () => closeMenu(true));
   scrim?.addEventListener("contextmenu", (event) => event.preventDefault());
-  menu.addEventListener("click", (event) => {
-    const action = event.target.closest("[data-menu-action]")?.dataset.menuAction;
-    if (!action || !menuRow) return;
-    const id = menuRow;
-    closeMenu(mobile);
-    invoke(action, id);
-  });
-  menu.addEventListener("keydown", (event) => {
-    const tab = mobile && event.key === "Tab";
-    if (!tab && !["ArrowUp", "ArrowDown"].includes(event.key)) return;
+  menu?.addEventListener("keydown", (event) => {
+    if (["ArrowUp", "ArrowDown", "Home", "End"].includes(event.key)) menu.classList.add("keyboard-navigation");
+    if (event.key !== "Tab") return;
     event.preventDefault();
+    event.stopPropagation();
     menu.classList.add("keyboard-navigation");
-    const buttons = [...menu.querySelectorAll("button")];
-    const step = event.key === "ArrowDown" || (tab && !event.shiftKey) ? 1 : -1;
+    const buttons = [...menu.querySelectorAll("[role=menuitem]")];
+    const step = event.shiftKey ? -1 : 1;
     const at = buttons.indexOf(document.activeElement);
     buttons[at < 0 ? (step > 0 ? 0 : buttons.length - 1) : (at + step + buttons.length) % buttons.length]?.focus();
-  });
-  document.addEventListener("pointerdown", (event) => {
-    if (!menu.hidden && !scrim?.contains(event.target) && !menu.contains(event.target)) closeMenu();
-    if (open && !event.target.closest(`[data-swipe-row="${CSS.escape(open.id)}"]`)) closeSwipe();
   }, true);
-  document.addEventListener("keydown", (event) => {
-    if (event.key !== "Escape" || (menu.hidden && !open)) return;
-    event.preventDefault();
-    closeMenu(true);
-    closeSwipe();
-  });
   rows.addEventListener("scroll", () => {
     cancelHold();
     closeMenu();
@@ -203,6 +253,16 @@ export function createInboxActions({ rows, menu, mobile, findRow, hasQueuedDraft
   }, { passive: true });
 
   if (mobile) {
+    document.addEventListener("pointerdown", (event) => {
+      if (!menu.hidden && !scrim.contains(event.target) && !menu.contains(event.target)) closeMenu();
+      if (open && !event.target.closest(`[data-swipe-row="${CSS.escape(open.id)}"]`)) closeSwipe();
+    }, true);
+    document.addEventListener("keydown", (event) => {
+      if (event.defaultPrevented || event.key !== "Escape" || !open) return;
+      event.preventDefault();
+      closeSwipe();
+    });
+    window.addEventListener("resize", () => closeMenu());
     rows.addEventListener("pointerdown", (event) => {
       cancelHold();
       const button = event.target.closest("[data-pr]");
@@ -242,13 +302,24 @@ export function createInboxActions({ rows, menu, mobile, findRow, hasQueuedDraft
       gesture = undefined;
       if (!held && !active) return;
       suppressed = { id, until: performance.now() + 400 };
-      if (held) return;
+      if (held) {
+        // The finger lifting after a long press must not reach the open menu as a tap: Android
+        // follows touchend with emulated mouse events, a focus move and a click, and the menu
+        // closes when focus leaves it. Cancelling the touchend drops those.
+        swallowTouchEnd = true;
+        return;
+      }
       // A completed swipe only reveals controls. The action requires its own tap.
       const snap = cancelled || Math.abs(offset) < threshold ? 0 : offset > 0 ? approveSwipeWidth : -2 * trailingSwipeWidth;
       open = snap ? { id, offset: snap } : undefined;
       paint(element, snap);
     }
     rows.addEventListener("pointerup", end);
+    rows.addEventListener("touchend", (event) => {
+      if (!swallowTouchEnd) return;
+      swallowTouchEnd = false;
+      event.preventDefault();
+    }, { passive: false });
     rows.addEventListener("pointercancel", (event) => end(event, true));
     rows.addEventListener("click", (event) => {
       const button = event.target.closest("button");
@@ -268,5 +339,6 @@ export function createInboxActions({ rows, menu, mobile, findRow, hasQueuedDraft
     }, true);
   }
 
-  return { wrap, refresh, close: () => { cancelHold(); closeSwipe(); closeMenu(); } };
+  // The rows themselves (and their swipe wrappers) are rendered by InboxList.vue.
+  return { canApprove, refresh, close: () => { cancelHold(); closeSwipe(); closeMenu(); } };
 }

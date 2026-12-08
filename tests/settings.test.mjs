@@ -1,16 +1,92 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { createSettings } from "../ui/settings.js";
+import { avatarLetter, avatarSource } from "../ui/settings-model.js";
+import { stubView } from "./settings-view-stub.mjs";
+
+for (const desktop of [true, false]) test(`${desktop ? "desktop" : "mobile"} account removal confirms within Settings and rejects a stale answer`, async () => {
+  globalThis.document = { addEventListener() {} };
+  globalThis.window = { addEventListener() {} };
+  const handlers = new Map();
+  const body = { querySelector: () => null, replaceChildren() {} };
+  const elements = new Map([
+    [".settings-body", body], [".settings-header", {}], [".settings-message", {}],
+  ]);
+  const dialog = {
+    open: false,
+    show() { this.open = true; },
+    showModal() { this.open = true; },
+    querySelector: selector => elements.get(selector),
+    addEventListener: (name, handler) => handlers.set(name, handler),
+  };
+  const removals = [];
+  const prompts = [];
+  let answer;
+  const settings = createSettings({
+    dialog, desktop, standalone: desktop, onUpdate: async () => {}, mountView: stubView().mount,
+    async engine(action, payload) {
+      if (action === "removeAccount") removals.push(payload);
+      if (action === "settings") return {
+        accounts: [{ id: "fixture-account", host: "https://github.com", login: "fixture", scopes: [] }],
+        preferences: {},
+      };
+    },
+    loadPilot: () => ({
+      confirmAction(options) {
+        prompts.push(options);
+        return new Promise(resolve => { answer = resolve; });
+      },
+    }),
+  });
+  const control = {
+    dataset: { settings: "removeAccount", value: "fixture-account" },
+    isConnected: true, focus() { this.focused = !this.disabled; },
+  };
+  const flush = () => new Promise(resolve => setImmediate(resolve));
+  const click = async () => {
+    handlers.get("click")({ target: { closest: () => control } });
+    await flush();
+  };
+
+  await settings.open();
+  await click();
+  assert.equal(prompts[0].container, dialog);
+  assert.equal(prompts[0].trigger, control);
+  assert.equal(prompts[0].confirmLabel, desktop ? "Remove fixture" : "Sign out fixture");
+  assert.equal(prompts[0].destructive, true);
+  if (desktop) {
+    assert.match(prompts[0].description, /token is deleted.*github\.com/);
+  } else {
+    assert.equal(prompts[0].presentation, "mobile");
+    assert.equal(prompts[0].description, "");
+  }
+  answer(false);
+  await flush();
+  assert.equal(control.focused, true);
+  assert.deepEqual(removals, []);
+
+  await click();
+  dialog.open = false;
+  handlers.get("close")();
+  await settings.open();
+  answer(true);
+  await flush();
+  assert.deepEqual(removals, []);
+
+  await click();
+  await click();
+  assert.equal(prompts.length, 3);
+  answer(true);
+  await flush();
+  assert.deepEqual(removals, [{ id: "fixture-account" }]);
+});
 
 test("iPhone Settings replaces the account monogram when sync finds its avatar", async () => {
   globalThis.document = { addEventListener() {} };
   globalThis.window = { addEventListener() {} };
   globalThis.CSS = { escape: value => value };
   const account = { id: "account", host: "https://github.com", login: "example", avatarUrl: "" };
-  const avatar = {};
-  const body = {
-    querySelector: selector => selector === '[data-settings-account="account"] .settings-avatar' ? avatar : null,
-  };
+  const body = { querySelector: () => null };
   const elements = new Map([
     [".settings-body", body], [".settings-header", {}], [".settings-message", {}],
   ]);
@@ -21,12 +97,14 @@ test("iPhone Settings replaces the account monogram when sync finds its avatar",
     addEventListener() {},
   };
   const engine = async action => action === "settings" ? { accounts: [account], preferences: {} } : undefined;
-  const settings = createSettings({ dialog, engine, desktop: false, onUpdate: async () => {} });
+  const view = stubView();
+  const settings = createSettings({ dialog, engine, desktop: false, onUpdate: async () => {}, mountView: view.mount });
   await settings.open();
-  assert.match(body.innerHTML, /<span class="settings-avatar" aria-hidden="true">E<\/span>/);
+  assert.equal(avatarSource(view.ctx.state.accounts[0]), undefined);
+  assert.equal(avatarLetter(view.ctx.state.accounts[0]), "E");
   const avatarUrl = "https://avatars.example.test/account.png";
   settings.observeAccounts(1, undefined, [{ ...account, avatarUrl }]);
-  assert.equal(avatar.outerHTML, `<img class="settings-avatar" alt="" src="${avatarUrl}">`);
+  assert.equal(avatarSource(view.ctx.state.accounts[0]), avatarUrl);
 });
 
 for (const desktop of [true, false]) {
@@ -56,22 +134,21 @@ for (const desktop of [true, false]) {
       }
       return {accounts:[], preferences};
     };
-    const settings = createSettings({dialog, engine, desktop, standalone:desktop, onUpdate:async () => {}});
+    const view = stubView();
+    const settings = createSettings({dialog, engine, desktop, standalone:desktop, onUpdate:async () => {}, mountView: view.mount});
     await settings.open();
     if (desktop) handlers.get("click")({
       target:{closest:() => ({dataset:{settings:"pane", value:"notifications"}})},
     });
-    assert.match(body.innerHTML, /data-preference="notifyOnCiFailure" checked/);
+    if (desktop) assert.equal(view.ctx.pane, "notifications");
+    assert.equal(view.ctx.state.preferences.notifyOnCiFailure, true);
     for (const checked of [false, true]) {
       handlers.get("change")({
         target:{type:"checkbox", checked, dataset:{preference:"notifyOnCiFailure"}},
       });
       await new Promise(resolve => setImmediate(resolve));
       assert.equal(preferences.notifyOnNewComment, true);
-      assert.equal(
-        /data-preference="notifyOnCiFailure" checked/.test(body.innerHTML),
-        checked,
-      );
+      assert.equal(view.ctx.state.preferences.notifyOnCiFailure, checked);
     }
     assert.deepEqual(changes, [{notifyOnCiFailure:false}, {notifyOnCiFailure:true}]);
   });
@@ -82,9 +159,8 @@ test("Mac Launch at Login restores a refused checkbox and clears the error on re
   globalThis.window = { addEventListener() {} };
   const handlers = new Map();
   const body = { querySelector: () => null };
-  const message = {};
   const elements = new Map([
-    [".settings-body", body], [".settings-header", {}], [".settings-message", message],
+    [".settings-body", body], [".settings-header", {}], [".settings-message", {}],
   ]);
   const dialog = {
     open: false,
@@ -102,23 +178,26 @@ test("Mac Launch at Login restores a refused checkbox and clears the error on re
     }
     return { accounts: [], preferences };
   };
-  const settings = createSettings({ dialog, engine, desktop: true, standalone: true, onUpdate: async () => {} });
+  const view = stubView();
+  const settings = createSettings({ dialog, engine, desktop: true, standalone: true, onUpdate: async () => {}, mountView: view.mount });
   await settings.open();
+  const checkbox = {type: "checkbox", checked: true, dataset: {preference: "launchAtLogin"}};
   const enable = async () => {
-    handlers.get("change")({
-      target: {type: "checkbox", checked: true, dataset: {preference: "launchAtLogin"}},
-    });
+    checkbox.checked = true;
+    handlers.get("change")({ target: checkbox });
     await new Promise(resolve => setImmediate(resolve));
   };
   await enable();
   assert.equal(preferences.launchAtLogin, false);
-  assert.doesNotMatch(body.innerHTML, /data-preference="launchAtLogin" checked/);
-  assert.equal(message.textContent, "The system refused login item registration.");
+  // The refusal reloads the saved values and puts the checkbox back.
+  assert.equal(view.ctx.state.preferences.launchAtLogin, false);
+  assert.equal(checkbox.checked, false);
+  assert.equal(view.ctx.notice, "The system refused login item registration.");
   deny = false;
   await enable();
   assert.equal(preferences.launchAtLogin, true);
-  assert.match(body.innerHTML, /data-preference="launchAtLogin" checked/);
-  assert.equal(message.hidden, true);
+  assert.equal(view.ctx.state.preferences.launchAtLogin, true);
+  assert.equal(view.ctx.notice, "");
 });
 
 test("queued Settings edits use the preceding saved preference", async () => {
@@ -151,7 +230,7 @@ test("queued Settings edits use the preceding saved preference", async () => {
     }
     return { accounts: [], preferences };
   };
-  const settings = createSettings({ dialog, engine, desktop: false, onUpdate: async () => {} });
+  const settings = createSettings({ dialog, engine, desktop: false, onUpdate: async () => {}, mountView: stubView().mount });
   await settings.open();
 
   const click = dataset => handlers.get("click")({
@@ -203,7 +282,7 @@ test("a list edit in Settings keeps entries saved elsewhere since it opened", as
     }
     return { accounts: [], preferences };
   };
-  const settings = createSettings({ dialog, engine, desktop: false, onUpdate: async () => {} });
+  const settings = createSettings({ dialog, engine, desktop: false, onUpdate: async () => {}, mountView: stubView().mount });
   await settings.open();
   // The main window mutes another repository while Settings is open.
   preferences = { mutedRepos: ["acme/old", "acme/new"] };
@@ -238,7 +317,7 @@ test("switching away from iPhone Settings preserves its list and scroll", async 
     : undefined;
   const visibility = [];
   const settings = createSettings({
-    dialog, engine, desktop: false, onUpdate: async () => {},
+    dialog, engine, desktop: false, onUpdate: async () => {}, mountView: stubView().mount,
     onTabVisibilityChange: () => visibility.push(settings.tabIsVisible()),
   });
   const click = dataset => handlers.get("click")({ target: { closest: () => ({ dataset }) } });
@@ -254,6 +333,7 @@ test("switching away from iPhone Settings preserves its list and scroll", async 
   assert.match(dialog.className, /settings-list/);
   assert.equal(body.scrollTop, 18);
   click({ settings: "back" });
+  await new Promise(resolve => setImmediate(resolve));
   assert.match(dialog.className, /settings-main/);
   assert.equal(body.scrollTop, 240);
   assert.deepEqual(visibility, [true, false, true]);

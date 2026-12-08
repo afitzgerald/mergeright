@@ -1,0 +1,49 @@
+# Interface
+
+The interface is Vue 3 on [Reka UI](https://reka-ui.com) with plain CSS. Vite builds `ui/` into `web/dist/`, which Tauri embeds (`npm --prefix web run build`).
+
+## Structure
+
+- `ui/App.vue` holds the page. `ui/main.js` mounts it, then imports `ui/app.js` for startup, native bridges and the code that still builds DOM by hand.
+- Regions are components in `ui/components/`. They read a `shallowReactive` store (`ui/store.js`) and call back through it.
+- The pull request detail pane keeps its own state (`ui/detail-state.js`, `ui/detail-store.js`). `ui/detail.js` coordinates it, with commands, events, gestures, menus and models in `ui/detail-*.js`.
+- Diffs are streamed by the vendored Hunkwork. Plain patch rows stay strings for speed. Rows with notes (thread cards, inline composers, file comments, outdated comments and context gaps) mount Vue through Hunkwork's `mount()` (`ui/diff-mount.js`), so drafts survive scrolling and repaints.
+- Pure logic stays in plain JavaScript modules, so `node --test` can import it without Vue.
+
+## Design system
+
+Shared chrome comes from [glass-controls](https://github.com/afitzgerald/glass-controls), which Moomux also uses: row menus, confirmations, the toolbar Refresh button and `tokens.css`. [liquid-glass.md](liquid-glass.md) explains the design rule behind it: glass for the controls that say where people can go and what they can do, and an opaque background for what they read or edit.
+
+- **Roles:** popover (menus), control group (toolbars, tab bars) and sheet (dialogs, phone sheets). Each role is a set of `--popover-*`, `--control-group-*` and `--sheet-*` variables.
+- **Shared values:** pressed fill, hairlines, toolbar and touch sizes, chrome type sizes, focus and disabled states, and motion durations and easing (`--chrome-*`).
+- **Solid fallback:** fills turn opaque and blur turns off under Reduce Transparency, more contrast, forced colours, or the Settings toggle (`<html data-chrome="solid">`, set before first paint by `chrome-boot.js`).
+- **Reduced motion:** durations become `0s` under Reduce Motion.
+- Content that people read or edit (diffs, conversations, forms) keeps its own opaque surfaces and never reads chrome tokens. Use a role variable rather than a raw `backdrop-filter`.
+- glass-controls tests its controls' behaviour itself. MergeRight tests its own commands and native integration.
+
+To change a shared value, release glass-controls and move the tag in `web/package.json`.
+
+## Still built by hand, and why
+
+- Static Hunkwork rows and file headings, the hot path.
+- Hosts on `document.body` that glass-controls mounts into.
+- Inbox search and mention suggestions, which are positioned against a text field.
+- The attachment viewer.
+- The sandboxed Mermaid frame (`ui/mermaid-frame.html`), which runs the npm "tiny" Mermaid build: no mindmap or architecture diagrams and no KaTeX.
+
+## Opt-in pilots
+
+Both are off by default.
+
+- **Native Mac sidebar material.** Build with `cargo tauri build --features native-glass --config src-tauri/tauri.native-glass.conf.json`. The window turns transparent and the sidebar shows the system material. The solid fallback turns it opaque. It needs macOS private API, so App Store and TestFlight builds must leave it off.
+- **Native iPhone tab bar.** Launch with `--native-tabs` (Edit Scheme → Run → Arguments, like `--demo`). `BottomTabs.vue` sends the tabs, badges and selection to a `mergeright_tabs` message handler, and `Platform.swift` draws a system `UITabBar`. Before shipping, it still needs a full-width layout, updates on rotation and Dynamic Type, hiding for keyboards and sheets, VoiceOver labels and tests.
+
+## Testing
+
+```sh
+npm --prefix web ci && npm --prefix web run build
+node --test 'tests/*.test.mjs'                 # logic, in Node
+CONTRACT_PORT=4250 npm --prefix web test      # components in Chromium and WebKit (web/contracts/)
+```
+
+The desktop smoke suite in the README drives the built app.

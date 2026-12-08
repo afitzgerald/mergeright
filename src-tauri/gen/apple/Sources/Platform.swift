@@ -160,6 +160,8 @@ private final class Platform: NSObject, UNUserNotificationCenterDelegate, UIScro
     private weak var mainView: UIView?
     private var flushTask: UIBackgroundTaskIdentifier = .invalid
     private var flushGeneration: UInt64 = 0
+    private var tabBar: UITabBar?
+    private var tabIDs: [String] = []
 
     func start() {
         UNUserNotificationCenter.current().delegate = self
@@ -225,8 +227,59 @@ private final class Platform: NSObject, UNUserNotificationCenterDelegate, UIScro
             statusTap.contentOffset.y = 1
             statusTap.delegate = self
             parent.insertSubview(statusTap, aboveSubview: webView)
+            if ProcessInfo.processInfo.arguments.contains("--native-tabs") { installTabBar(webView, in: parent) }
         }
         attachMainWindow()
+    }
+
+    // Pilot: `--native-tabs` swaps the page's tab bar for a system UITabBar. The page posts
+    // { selected, items: [{ id, title, symbol, badge }] } to the `mergeright_tabs` handler whenever it changes.
+    // A tap clicks the page's own hidden tab button, so the page keeps one code path for selection.
+    private func installTabBar(_ webView: WKWebView, in parent: UIView) {
+        webView.configuration.userContentController.add(self, name: "mergeright_tabs")
+        let bar = UITabBar()
+        bar.delegate = self
+        bar.translatesAutoresizingMaskIntoConstraints = false
+        parent.addSubview(bar)
+        NSLayoutConstraint.activate([
+            bar.leadingAnchor.constraint(equalTo: parent.safeAreaLayoutGuide.leadingAnchor),
+            bar.trailingAnchor.constraint(equalTo: parent.safeAreaLayoutGuide.trailingAnchor),
+            bar.bottomAnchor.constraint(equalTo: parent.safeAreaLayoutGuide.bottomAnchor),
+        ])
+        bar.isHidden = true
+        tabBar = bar
+        // The page may have loaded before the handler existed; ask it to post again.
+        webView.evaluateJavaScript("dispatchEvent(new Event('nativetabs'))")
+    }
+
+    fileprivate func updateTabs(_ body: [String: Any]) {
+        guard let bar = tabBar, let webView = mainView as? WKWebView, let parent = webView.superview,
+              let items = body["items"] as? [[String: Any]] else { return }
+        let ids = items.compactMap { $0["id"] as? String }
+        if ids != tabIDs {
+            tabIDs = ids
+            bar.items = items.enumerated().map { index, item in
+                UITabBarItem(title: item["title"] as? String, image: UIImage(systemName: item["symbol"] as? String ?? ""), tag: index)
+            }
+        }
+        for (item, source) in zip(bar.items ?? [], items) {
+            let count = source["badge"] as? Int ?? 0
+            item.badgeValue = count > 0 ? String(count) : nil
+        }
+        if let selected = body["selected"] as? String, let index = ids.firstIndex(of: selected) {
+            bar.selectedItem = bar.items?[index]
+        }
+        bar.isHidden = false
+        // Reserve the bar's height in the page, which sizes its bottom padding from --tab-footprint.
+        parent.layoutIfNeeded()
+        webView.evaluateJavaScript("document.documentElement.style.setProperty('--tab-footprint', '\(parent.bounds.height - bar.frame.minY)px')")
+    }
+
+    fileprivate func selectTab(_ item: UITabBarItem) {
+        guard tabIDs.indices.contains(item.tag) else { return }
+        let id = tabIDs[item.tag]
+        (mainView as? WKWebView)?.evaluateJavaScript(
+            "document.querySelector('.bottom-tabs [data-bucket=\"\(id)\"], .bottom-tabs [data-action=\"\(id)\"]')?.click(); dispatchEvent(new Event('nativetabs'))")
     }
 
     func scrollViewShouldScrollToTop(_ scrollView: UIScrollView) -> Bool {
@@ -348,6 +401,14 @@ private final class Platform: NSObject, UNUserNotificationCenterDelegate, UIScro
         _ center: UNUserNotificationCenter, willPresent notification: UNNotification
     ) async -> UNNotificationPresentationOptions {
         [.banner, .list, .sound]
+    }
+}
+
+extension Platform: UITabBarDelegate, WKScriptMessageHandler {
+    func tabBar(_ tabBar: UITabBar, didSelect item: UITabBarItem) { selectTab(item) }
+
+    func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage) {
+        if let body = message.body as? [String: Any] { updateTabs(body) }
     }
 }
 
