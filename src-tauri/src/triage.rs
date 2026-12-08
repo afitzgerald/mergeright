@@ -219,6 +219,23 @@ fn open(pr: &PullRequest) -> bool {
     pr.state.is_empty() || pr.state == "open"
 }
 
+/// Ready for review, nobody (person or team) asked to review it, and no human review or
+/// approval yet. Your own such PR needs a reviewer; anyone else's is open to you.
+pub(crate) fn unclaimed(pr: &PullRequest) -> bool {
+    open(pr)
+        && !pr.draft
+        && pr.reviewer_count == 0
+        && !pr.has_human_review.unwrap_or(pr.review_count > 0)
+        && !approved(pr)
+}
+
+/// Someone else's unclaimed PR that you have not already given a verdict on.
+fn open_to_review(pr: &PullRequest, mine: bool) -> bool {
+    !mine
+        && unclaimed(pr)
+        && !matches!(pr.viewer_review_state.as_str(), "approved" | "changes_requested")
+}
+
 fn needs_approval(pr: &PullRequest) -> bool {
     pr.review_decision == "review_required"
         || (matches!(pr.review_decision.as_str(), "" | "none")
@@ -577,7 +594,8 @@ fn explain_bucket(bucket: &str, pr: &PullRequest, bot_settling: bool) -> String 
     let rationale = match bucket {
         "needsMyReview" if pr.requested => "your review is requested.",
         "needsMyReview" if pr.rerequested => "a re-review was requested from you.",
-        "needsMyReview" => "you have a review pending on it.",
+        "needsMyReview" if pr.review_pending => "you have a review pending on it.",
+        "needsMyReview" => "it is ready for review and nobody has been asked to review it.",
         "mine" => "you opened it.",
         "drafts" => "it is still a draft.",
         "watching" if pr.conflicted => "its author has to resolve the conflicts first.",
@@ -631,13 +649,14 @@ pub fn rank<'a>(
         let red = is_red(check_rollup(pr));
         let author_blocked = !mine && (red || pr.conflicted || bot_settling);
         let owed = obligation(pr);
-        let bucket = if pr.followed && !owed {
+        let wants_me = (owed || open_to_review(pr, mine)) && (!author_blocked || urgency.is_some());
+        let bucket = if pr.followed && !owed && !wants_me {
             "following"
         } else if pr.draft {
             "drafts"
         } else if mine {
             "mine"
-        } else if owed && (!author_blocked || urgency.is_some()) {
+        } else if wants_me {
             "needsMyReview"
         } else {
             "watching"
@@ -819,12 +838,7 @@ pub fn rank<'a>(
                 activity_age,
                 format!("Rule 2: yours, with {feedback} to answer."),
             )
-        } else if mine
-            && !pr.draft
-            && pr.reviewer_count == 0
-            && !pr.has_human_review.unwrap_or(pr.review_count > 0)
-            && !approved(pr)
-        {
+        } else if mine && unclaimed(pr) {
             (
                 5,
                 format!("Yours, no reviewer requested · {lines} lines"),
@@ -1438,6 +1452,7 @@ mod tests {
             },
             PullRequest {
                 followed: true,
+                reviewer_count: 1,
                 ..sample(5, 2)
             },
         ];
@@ -1519,6 +1534,35 @@ mod tests {
             assert_eq!(groups[0]["title"], "Urgent");
             assert_eq!(groups[0]["rows"][0]["tier"], 8);
         }
+    }
+
+    #[test]
+    fn unrequested_ready_prs_need_my_review() {
+        let now = 20_000;
+        let prefs = Preferences {
+            followed_repos: vec!["acme/app".into()],
+            ..Preferences::default()
+        };
+        let open = PullRequest {
+            id: "open".into(),
+            repo: "acme/app".into(),
+            state: "open".into(),
+            checks: "success".into(),
+            has_human_review: Some(false),
+            created: now - 3600,
+            ..PullRequest::default()
+        };
+        let bucket = |pr: PullRequest| rank(std::slice::from_ref(&pr), &prefs, &[], now)[0].bucket;
+        assert_eq!(bucket(open.clone()), "needsMyReview");
+        assert_eq!(bucket(PullRequest { followed: true, ..open.clone() }), "needsMyReview");
+        assert_eq!(bucket(PullRequest { reviewer_count: 1, ..open.clone() }), "watching");
+        assert_eq!(bucket(PullRequest { has_human_review: Some(true), ..open.clone() }), "watching");
+        assert_eq!(bucket(PullRequest { review_decision: "approved".into(), ..open.clone() }), "watching");
+        assert_eq!(bucket(PullRequest { viewer_review_state: "changes_requested".into(), ..open.clone() }), "watching");
+        assert_eq!(bucket(PullRequest { checks: "failure".into(), ..open.clone() }), "watching");
+        assert_eq!(bucket(PullRequest { followed: true, reviewer_count: 1, ..open.clone() }), "following");
+        assert_eq!(bucket(PullRequest { followed: true, checks: "failure".into(), ..open.clone() }), "following");
+        assert_eq!(bucket(PullRequest { mine: true, ..open }), "mine");
     }
 
     #[test]
