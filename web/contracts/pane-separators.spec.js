@@ -54,10 +54,14 @@ test("the sidebar divider drags, steps, resets and keeps the list's bounds curre
   await expect(page.locator("body")).not.toHaveClass(/pane-resizing/);
   expect(await choice(page, "--sidebar-width-choice")).toBe("280px");
   await expect(list).toHaveAttribute("aria-valuemax", String(1200 - 280 - 140));
+  // The press focuses the handle, so the arrows resize straight after a drag. Both engines call
+  // that focus :focus-visible, so data-pointer hides the highlight until a key brings it back.
+  await expect(sidebar).toBeFocused();
+  await expect(sidebar).toHaveAttribute("data-pointer", "");
 
-  await sidebar.focus();
   await page.keyboard.press("ArrowLeft");
   expect(await choice(page, "--sidebar-width-choice")).toBe("270px");
+  await expect(sidebar).not.toHaveAttribute("data-pointer");
   await page.keyboard.press("Shift+ArrowRight");
   expect(await choice(page, "--sidebar-width-choice")).toBe("310px");
   await expect(list).toHaveAttribute("aria-valuemax", String(1200 - 310 - 140));

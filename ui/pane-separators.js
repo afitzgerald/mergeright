@@ -36,6 +36,10 @@ export function installPaneResizing(body) {
       },
     });
   });
+  // A press focuses the handle, and both engines count that focus as :focus-visible. Mark a
+  // pressed handle (the file list's divider too) so app.css skips its highlight until a key.
+  body.addEventListener("pointerdown", (event) => event.target.closest?.("[data-pane-resize]")?.setAttribute("data-pointer", ""), true);
+  body.addEventListener("keydown", (event) => event.target.removeAttribute?.("data-pointer"), true);
   const sync = () => { for (const each of syncs) each(); };
   window.addEventListener("resize", sync);
   return sync;
