@@ -126,7 +126,7 @@ limactl start --yes --timeout=45m --name=mergeright-windows --arch=aarch64 --cpu
   --set ".images = [{\"location\": \"$windows_iso\", \"arch\": \"aarch64\"}]" template:windows-11
 ```
 
-Set `windows_iso` to the path of the verified ISO. The VM is sized at Windows 11's minimum (2 cores, 4 GB, 64 GB); raise it only when a build needs more. First boot runs Windows Setup and can reboot several times before SSH is ready. Use `limactl screenshot mergeright-windows -o /tmp/windows-setup.png` to check the installer. After Setup finishes, reuse the VM with `limactl start mergeright-windows` and shut it down with `limactl stop mergeright-windows`.
+Set `windows_iso` to the path of the verified ISO. The VM is sized at Windows 11's minimum (2 cores, 4 GB, 64 GB); raise it only when a build needs more. Rosetta does not reach Windows guests. Windows' own x64 emulation runs the x64 builds. First boot runs Windows Setup and can reboot several times before SSH is ready. Use `limactl screenshot mergeright-windows -o /tmp/windows-setup.png` to check the installer. After Setup finishes, reuse the VM with `limactl start mergeright-windows` and shut it down with `limactl stop mergeright-windows`.
 
 Keep host storage available for both the ISO and the expanding guest disk during Setup. Lima configures a virtual disk of 64 GiB in the example. To keep the VM on another volume, set `LIMA_HOME` to a directory on that volume before creating it.
 
@@ -164,6 +164,19 @@ sudo apt install webkit2gtk-driver xvfb xauth
 xvfb-run -a -s '-screen 0 1440x1000x24' python3 tests/desktop-smoke.py /usr/bin/mergeright
 ```
 
+On a Mac, run the Ubuntu suite in Docker under [Colima](https://github.com/abiosoft/colima). Give the Colima profile `vmType: vz` and `rosetta: true`. A Linux VM starts at 2 CPUs and 4 GB; raise it only when a step needs more. Building the package does: like `./desktop`, start Colima with 8 GB and 4 CPUs for it. `Scripts/ubuntu-smoke.Dockerfile` installs the package with `webkit2gtk-driver`, `xvfb` and `xauth`. Run it with `--init`: without it, `xvfb-run` runs as PID 1 and hangs.
+
+```sh
+colima start --activate=false --vm-type vz --vz-rosetta --cpus 4 --memory 8
+docker --context colima buildx build --platform linux/arm64 -f Scripts/ubuntu.Dockerfile \
+  --build-arg VERSION=0.0.0 -o dist/ubuntu-smoke .
+docker --context colima build -f Scripts/ubuntu-smoke.Dockerfile -t mergeright-ubuntu-smoke .
+docker --context colima run --rm --init mergeright-ubuntu-smoke
+colima stop
+```
+
+The package is a release build. WebKitWebDriver drives it because the harness sets `TAURI_WEBVIEW_AUTOMATION`. Build `linux/arm64` on Apple Silicon. An amd64 build needs Rosetta and is slow; see [releasing](docs/releasing.md#publish-the-windows-and-ubuntu-installers).
+
 To watch the suite, run it from a terminal in the desktop session without Xvfb. Add `--step-delay 0.8` to pause after each click.
 
 ```sh
@@ -175,12 +188,24 @@ On macOS, use a desktop session and build with the optional embedded driver and 
 ```sh
 cargo tauri build --debug --no-bundle --features desktop-webdriver \
   --config '{"identifier":"com.fitzgeraldweb.mergeright.smoke"}' -- --locked
-python3 tests/desktop-smoke.py src-tauri/target/debug/mergeright
+caffeinate -d python3 tests/desktop-smoke.py src-tauri/target/debug/mergeright
 ```
 
 The macOS driver starts on loopback when the feature is enabled in a debug build and the harness supplies a port in demo mode.
 
-On Android, the suite runs a shorter phone flow: tabs, search, a pull request and its diff, a label, and Settings. Start one emulator or attach one device, and put `adb` on `PATH`. Use the [ChromeDriver](https://googlechromelabs.github.io/chrome-for-testing/) that matches the device's Android System WebView major version. Android apps take no arguments, so build demo mode into a debug APK with `MERGERIGHT_ANDROID_DEMO`. The harness installs the APK over a debug build of MergeRight. Android refuses to install it over a release APK, which is signed with another key. Uninstall that first, which also removes its sign-in.
+Keep the Mac unlocked and awake while the suite runs. `caffeinate -d` keeps the display on. WebKit stops painting behind the lock screen, so every wait would time out. The harness checks the lock first. On a locked screen it prints `SKIP (needs a human)` and exits with status 77. To check the lock yourself, run `ioreg -n Root -d1 -a | rg -A1 CGSSessionScreenIsLocked`; no output means the screen is unlocked.
+
+When a wait times out, the harness prints the open dialogs and inert elements. This includes glass-controls' shared alert, a Reka dialog with `role="alertdialog"` rather than a native `<dialog>`. Its OK button is `[data-pilot-confirm-accept]`.
+
+On Android, the suite runs a shorter phone flow: tabs, search, a pull request and its diff, a label, and Settings. Start one emulator or attach one device, and put `adb` on `PATH`. Run one emulator at a time, headless and small. 2048 MB is enough; raise it only with evidence. List the emulators with `emulator -list-avds`. If a phone is also connected, set `ANDROID_SERIAL` to the emulator (for example `emulator-5554`) so the harness never installs onto the phone.
+
+```sh
+emulator -avd <name> -no-window -no-audio -no-boot-anim -no-snapshot-save -memory 2048 -cores 2 &
+adb wait-for-device shell 'while [ "$(getprop sys.boot_completed)" != 1 ]; do sleep 1; done'
+# afterwards: adb emu kill
+```
+
+Use the [ChromeDriver](https://googlechromelabs.github.io/chrome-for-testing/) that matches the device's Android System WebView major version. Android apps take no arguments, so build demo mode into a debug APK with `MERGERIGHT_ANDROID_DEMO`. The harness installs the APK over a debug build of MergeRight. Android refuses to install it over a release APK, which is signed with another key. Uninstall that first, which also removes its sign-in.
 
 ```sh
 export JAVA_HOME="/Applications/Android Studio.app/Contents/jbr/Contents/Home"
