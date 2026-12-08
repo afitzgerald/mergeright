@@ -1,7 +1,7 @@
 <script setup>
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, useTemplateRef } from "vue";
 import { positionPicker } from "../position-picker.js";
-import { bindSheetHandle } from "../sheet-handle.js";
+import { bindSheetHandle } from "glass-controls";
 
 const props = defineProps({
   mode: { type: String, required: true },

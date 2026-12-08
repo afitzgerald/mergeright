@@ -257,7 +257,7 @@ export function createDetail({ element, state: shared = createDetailState(), flu
     readingZoom.mount(shared.selected ? element.querySelector(".review-content") : undefined, key, shared.settings[key]);
     if (!shared.selected) return;
     if (diff) attachStream(diff);
-    if (mobile && shared.inlineTarget) openIphoneInlineSheet(element, sheet);
+    if (mobile && shared.inlineTarget) openIphoneInlineSheet(element, sheet, loadPilot);
     labelPicker.position();
     reviewerPicker.position();
     const fileRows = element.querySelector(".mac-file-rows");
