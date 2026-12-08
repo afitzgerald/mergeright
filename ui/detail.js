@@ -196,7 +196,7 @@ export function createDetail({ element, state: shared = createDetailState(), flu
     pending.splitOffsets = splitScroll?.offsets();
     splitScroll = undefined;
     // Before suspend: it unmounts the Teleported sheet, taking its detent, scroll and caret along.
-    pending.inlineSheet = mobile ? captureIphoneInlineSheet(element) : undefined;
+    pending.inlineSheet = mobile ? captureIphoneInlineSheet(element) ?? pending.inlineSheet : undefined;
     stream.suspend();
     streamItems = [];
     if (!shared.selected || shared.tab !== "files" || !shared.path) {
@@ -253,6 +253,7 @@ export function createDetail({ element, state: shared = createDetailState(), flu
     if (!shared.selected) return;
     if (diff) attachStream(diff);
     if (mobile && shared.inlineTarget) openIphoneInlineSheet(element, pending.inlineSheet);
+    pending.inlineSheet = undefined;
     labelPicker.position();
     reviewerPicker.position();
     const fileRows = element.querySelector(".mac-file-rows");

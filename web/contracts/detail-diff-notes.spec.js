@@ -163,10 +163,34 @@ test("a repaint keeps the phone line sheet's detent, scroll and caret", async ({
   });
   expect(scroll).toBeGreaterThan(0);
   // A repaint (the font size) rebuilds the stream, and the sheet with it.
+  const before = await page.evaluate(() => window.view.state.paints);
   await page.evaluate(() => window.view.setDiffPreferences({ diffFontSize: 15 }));
-  await expect.poll(() => page.evaluate(() => window.view.state.paints)).toBeGreaterThan(0);
+  await expect.poll(() => page.evaluate(() => window.view.state.paints)).toBeGreaterThan(before);
   await expect(sheet).toHaveClass(/expanded/);
   await expect(field).toBeFocused();
   expect(await field.evaluate(element => [element.selectionStart, element.selectionEnd])).toEqual([7, 12]);
   expect(await sheet.locator(".iphone-inline-scroll").evaluate(element => element.scrollTop)).toBe(scroll);
+});
+
+test("two repaints in one tick keep the phone line sheet's capture", async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 340 });
+  await open(page, "mobile");
+  await page.locator(".phone-files-link").click();
+  await page.locator('[data-detail="file"][data-value="app.js"]').first().click();
+  await page.locator(".diff-row", { hasText: "line 102" }).locator(".diff-code").click();
+  const sheet = page.locator("dialog.iphone-inline-sheet[open]");
+  const field = sheet.locator("textarea");
+  await field.fill(Array.from({ length: 40 }, (_, index) => "note " + index).join("\n"));
+  await expect(sheet).toHaveClass(/expanded/);
+  await field.evaluate(element => element.setSelectionRange(7, 12));
+  const before = await page.evaluate(() => window.view.state.paints);
+  // The second repaint runs before Vue flushes the first one's unmount.
+  await page.evaluate(() => {
+    window.view.setDiffPreferences({ diffFontSize: 15 });
+    window.view.setDiffPreferences({ diffFontSize: 16 });
+  });
+  await expect.poll(() => page.evaluate(() => window.view.state.paints)).toBeGreaterThan(before);
+  await expect(sheet).toHaveClass(/expanded/);
+  await expect(field).toBeFocused();
+  expect(await field.evaluate(element => [element.selectionStart, element.selectionEnd])).toEqual([7, 12]);
 });

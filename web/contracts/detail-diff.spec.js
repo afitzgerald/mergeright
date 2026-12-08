@@ -40,7 +40,7 @@ const fixture = `
         threads: [{ id: "t1", resolved: false, path: "src/queue.rs", line: 1, comments: [{ author: "dana", body: "Why cache here?" }] },
           { id: "t2", resolved: false, path: "src/queue.rs", line: null, outdated: true, comments: [{ author: "dana", body: "Old line remark" }] },
           ...(binary ? [{ id: "t3", resolved: false, path: "assets/data.bin", line: null, outdated: true, comments: [{ author: "dana", body: "Binary remark" }] }] : [])] };
-      if (action === "write" && payload.kind === "commitFiles") return [files[1]];
+      if (action === "write" && payload.kind === "commitFiles") return [files.find(file => file.path === "src/cache/lru.rs")];
       return null;
     },
   });

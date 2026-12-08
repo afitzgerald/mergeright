@@ -165,9 +165,6 @@ export function createDiffStreamMarkup(ctx) {
     return threads.length || pending.length || composer ? slotMarkup(slots, "fileNotes", {threads, pending, composer}) : "";
   }
 
-  // The [line, side] pairs renderPatch hangs notes from for one row.
-  const locationsOf = pair => state.split ? [[pair[0], "LEFT"], [pair[1], "RIGHT"]] : [[pair[0], "LEFT"], [pair[0], "RIGHT"]];
-
   const draftFor = file => file.path === state.path ? state.inlineTarget : !mobile ? inlineDrafts.get(inlineKey(file.path)) : undefined;
 
   function notesFor(file, draft) {
@@ -227,16 +224,14 @@ export function createDiffStreamMarkup(ctx) {
     return `<section class="file-panel">${part === "all" ? header : ""}${part === "all" || part === "body" ? intro : ""}${body}</section>`;
   }
 
-  // A stream item for `build(slots)`, the panel's markup. With Vue content (`live`) the item mounts:
-  // hunkwork gives it the node, the markup goes in with a placeholder per slot, and the stream runs the
-  // returned cleanup (unmounting the slots' Vue trees) before it refills or drops the node. Plain
-  // panels stay `render()` strings.
-  function panelItem(base, live, build) {
-    if (!live) return {...base, render: () => build([])};
+  // A stream item for `build(slots)`, the panel's markup. The markup goes in with a placeholder per
+  // Vue component `build` drew into `slots`; the stream runs the returned cleanup (unmounting those
+  // Vue trees) before it refills or drops the node. A panel with no slots returns no cleanup.
+  function panelItem(base, build) {
     return {...base, mount(node) {
       const slots = [];
       node.innerHTML = build(slots);
-      return state.mountDiff?.slots(node, slots);
+      return slots.length ? state.mountDiff?.slots(node, slots) : undefined;
     }};
   }
 
@@ -256,20 +251,18 @@ export function createDiffStreamMarkup(ctx) {
       const fileNotes = !state.commit && (state.data.threads?.some(thread => thread.path === filePath && thread.subjectType === "FILE") ||
         state.queued.some(comment => comment.path === filePath && comment.subjectType === "FILE") ||
         filePath === state.path && state.inlineTarget?.subjectType === "FILE");
-      const outdated = !mobile && !state.commit && outdatedThreads(state, filePath).length > 0;
       if (isFoldedFile || full || preview || file.binary || !recovered.patch || onlyWhitespace(recovered)) {
         const previewHeight = kind === "image" ? (mobile ? 360 : 420) : (mobile ? 480 : 560);
         if (!isFoldedFile || startsFolded(file) || fileNotes) items.push(panelItem({key:JSON.stringify([filePath,"body"]), path:filePath,
           height:isFoldedFile ? 34 : preview ? previewHeight : 75,
           image:!isFoldedFile && !full && kind === "image" ? file : undefined,
-        }, fileNotes || outdated && !isFoldedFile && !full && !preview, slots => filePanel(file, bookmarks, "body", undefined, undefined, slots)));
+        }, slots => filePanel(file, bookmarks, "body", undefined, undefined, slots)));
         continue;
       }
-      if (file.previousPath || fileNotes || outdated) {
+      if (file.previousPath || fileNotes || outdatedThreads(state, filePath).length > 0 && !mobile && !state.commit) {
         items.push(panelItem({key:JSON.stringify([filePath,"intro"]), path:filePath, height:36},
-          fileNotes || outdated, slots => filePanel(file, bookmarks, "intro", undefined, undefined, slots)));
+          slots => filePanel(file, bookmarks, "intro", undefined, undefined, slots)));
       }
-      const notes = notesFor(recovered, draftFor(file));
       const context = diffContext.state(scope, recovered, state.hideWhitespace);
       const rows = patchRows(recovered, state.split, state.hideWhitespace);
       const gapKey = index => JSON.stringify([filePath, "gap", index]);
@@ -286,9 +279,7 @@ export function createDiffStreamMarkup(ctx) {
           const ids = new Set(chunk.flatMap(pair => pair.filter(Boolean).map(line => line.id)));
           const key = start === 0 && section.anchor != null ? gapKey(section.anchor) :
             JSON.stringify([filePath, "rows", chunk[0].find(Boolean).id]);
-          // Only chunks with threads, queued comments or the composer mount Vue; the rest are strings.
-          const live = notes.any && chunk.some(pair => notes.at(locationsOf(pair)) !== undefined);
-          items.push(panelItem({key, path:filePath, rows:ids, height:chunk.length * estimate}, live,
+          items.push(panelItem({key, path:filePath, rows:ids, height:chunk.length * estimate},
             slots => filePanel(file, bookmarks, "rows", chunk, context?.expansion?.lines, slots)));
         }
       }
