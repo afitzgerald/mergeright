@@ -926,7 +926,7 @@ button.reviewer-chip:hover { color: var(--accent); }
   background: color-mix(in srgb, var(--phone-review-secondary) 55%, transparent);
   color: var(--phone-review-secondary); font-size: 10px; font-weight: 600;
 }
-.mobile .detail .timeline-comment strong { overflow: hidden; color: var(--text); font-size: calc(15px * var(--reading-type-scale, 1)); font-weight: 600; white-space: nowrap; text-overflow: ellipsis; }
+.mobile .detail .timeline-comment > header > strong { overflow: hidden; color: var(--text); font-size: calc(15px * var(--reading-type-scale, 1)); font-weight: 600; white-space: nowrap; text-overflow: ellipsis; }
 .mobile .detail .timeline-comment .verdict { color: var(--muted); font-size: calc(12px * var(--reading-type-scale, 1)); }
 .mobile .detail .timeline-comment .verdict.negative { color: var(--danger); }
 .mobile .detail .timeline-comment .bot-tag { padding: 1px 4px; border-radius: 999px; color: var(--muted); background: color-mix(in srgb, var(--muted) 18%, transparent); font-size: 11px; }
