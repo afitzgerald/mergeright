@@ -16,7 +16,7 @@ const fixture = `
   import { detailStore } from "/detail-store.js";
   import { createDetail } from "/detail.js";
   import { loadControls } from "/controls.js";
-  import "/select-focus.js";
+  (await loadControls()).markPointerSelects();
   const params = new URLSearchParams(location.search);
   const platform = params.get("platform") ?? "mac";
   document.body.className = platform === "mobile" ? platform : "desktop " + platform;
