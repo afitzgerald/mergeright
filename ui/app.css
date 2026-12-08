@@ -86,7 +86,7 @@ body { margin: 0; font-family: var(--ui-font); background: var(--surface); color
 body.desktop:not(.mac) { --ui-font: Inter, system-ui, sans-serif; }
 button, input, select { font: inherit; color: inherit; }
 button { cursor: pointer; }
-button:focus-visible, input:focus-visible, select:focus-visible { outline: var(--chrome-focus-width) solid var(--accent); outline-offset: var(--chrome-focus-offset); }
+button:focus-visible, input:focus-visible, select:focus-visible:not([data-pointer]) { outline: var(--chrome-focus-width) solid var(--accent); outline-offset: var(--chrome-focus-offset); }
 /* A dialog's autofocus counts as focus-visible in WebKit; a tap shouldn't leave a ring on its first button. */
 .mobile :is(button, a)[autofocus]:focus-visible { outline: none; }
 button:disabled { cursor: default; opacity: var(--chrome-disabled-opacity); }

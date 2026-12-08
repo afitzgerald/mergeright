@@ -16,6 +16,7 @@ const fixture = `
   import { detailStore } from "/detail-store.js";
   import { createDetail } from "/detail.js";
   import { loadControls } from "/controls.js";
+  import "/select-focus.js";
   const params = new URLSearchParams(location.search);
   const platform = params.get("platform") ?? "mac";
   document.body.className = platform === "mobile" ? platform : "desktop " + platform;
@@ -103,6 +104,34 @@ test("the ticket handles initial loading, fallback, and activity with safe marku
   await events.click();
   await expect(ticket.locator("[data-ticket-expanded]")).toBeFocused();
   await expect(ticket.locator('[data-ticket-comment="reply"]')).toHaveCount(0);
+});
+
+test("a clicked native field shows no focus ring until a key is pressed", async ({ page }) => {
+  const ticket = await open(page, "?platform=generic");
+  const status = ticket.getByLabel("Status", { exact: true });
+  const menu = status.locator("..");
+  const outline = () => menu.evaluate(element => getComputedStyle(element).outlineStyle);
+  await status.dispatchEvent("pointerdown");
+  await status.focus();
+  await status.selectOption("todo");
+  await expect(status).toBeFocused();
+  expect(await outline()).toBe("none");
+  await status.press("Shift");
+  expect(await outline()).toBe("solid");
+  await page.keyboard.press("Shift+Tab");
+  await status.dispatchEvent("pointerdown");
+  await page.keyboard.press("Tab");
+  await expect(status).toBeFocused();
+  expect(await outline()).toBe("solid");
+  // Any other select (settings, commit picker) uses the global app.css ring.
+  await page.evaluate(() => document.body.insertAdjacentHTML("beforeend", '<select id="plain"><option>a</option></select>'));
+  const plain = page.locator("#plain");
+  const ring = () => plain.evaluate(element => getComputedStyle(element).outlineStyle);
+  await plain.dispatchEvent("pointerdown");
+  await plain.focus();
+  expect(await ring()).not.toBe("solid");
+  await plain.press("Shift");
+  expect(await ring()).toBe("solid");
 });
 
 test("native fields edit only the selected property and support completion and date entry", async ({ page }) => {

@@ -974,7 +974,7 @@ button.reviewer-chip:hover { color: var(--accent); }
 .phone-commit-picker > .ui-icon { flex: none; width: 13px; height: 13px; }
 .phone-commit-picker > .ui-icon:first-child { margin-inline-end: 15px; color: var(--muted); }
 .phone-commit-picker > select { position: absolute; inset: 0; width: 100%; height: 100%; opacity: 0; cursor: pointer; }
-.phone-commit-picker:has(select:focus-visible) { outline: 2px solid var(--accent); outline-offset: -2px; }
+.phone-commit-picker:has(select:focus-visible:not([data-pointer])) { outline: 2px solid var(--accent); outline-offset: -2px; }
 .phone-commit-banner {
   display: flex; align-items: center; gap: 7px; flex: none; min-height: 32px; padding: 0 16px;
   background: var(--review-panel); color: var(--muted); font-size: calc(12px * var(--phone-type-scale, 1));
