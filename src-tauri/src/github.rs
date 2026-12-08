@@ -307,7 +307,11 @@ impl JsonReply {
             );
         }
         let has_errors = self.errors().next().is_some();
-        let body = self.body?;
+        // A gateway error page (502/504 HTML) is not JSON; report the status, not the parse error.
+        let body = match self.body {
+            Err(_) if !self.status.is_success() => Value::Null,
+            body => body?,
+        };
         if !self.status.is_success() || has_errors {
             return Err(provider_error(self.status, &body, token).into());
         }
@@ -4030,7 +4034,7 @@ mod tests {
             )
             .await
             .unwrap_err();
-        assert_eq!(error.message, "The provider sent an invalid JSON response");
+        assert_eq!(error.message, "GitHub returned HTTP 502 Bad Gateway");
         assert!(!error.offline);
         assert!(error.retry_at.is_none());
         assert_eq!(server.join().unwrap().len(), 2);
