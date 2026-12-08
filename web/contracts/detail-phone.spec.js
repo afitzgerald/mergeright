@@ -7,6 +7,8 @@ const iphone = {
   viewport: { width: 390, height: 844 }, deviceScaleFactor: 3, isMobile: true, hasTouch: true,
   userAgent: "Mozilla/5.0 (iPhone; CPU iPhone OS 17_5 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.5 Mobile/15E148 Safari/604.1",
 };
+const reviewHeading = "The plan price and the add-on list use different service filters when calculating the bill";
+const reviewBody = `**${reviewHeading}**\n\nPlease add a test.`;
 
 const fixture = platform => `
 <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -42,7 +44,7 @@ const fixture = platform => `
         preferences: { firstDetailTab: "conversation" }, teamApproval: { required: 2, approvals: 1, team: "backend" },
         stack: [base, { ...pr, author: "ada" }],
         reviewers: [{ login: "kim", name: "Kim Park" }],
-        reviews: [{ author: "dana", authorName: "Dana Cruz", state: "CHANGES_REQUESTED", body: "Please add a test.", createdAt: stamp }] };
+        reviews: [{ author: "dana", authorName: "Dana Cruz", state: "CHANGES_REQUESTED", body: ${JSON.stringify(reviewBody)}, createdAt: stamp }] };
       if (action === "fileFailures") return [{ checkId: "unit", checkName: "unit tests", headline: "queue_test failed", category: "testFailure",
         excerpt: ["assertion failed: left == right"], stepName: "cargo test", logUrl: "https://ci.example.test/runs/7" }];
       return null;
@@ -72,6 +74,24 @@ async function open(page, platform) {
 
 test.describe("on an iPhone", () => {
   test.use(iphone);
+
+  test("bold review text wraps within the comment", async ({ page }) => {
+    await open(page, "mobile");
+    const heading = page.locator(".timeline-comment .markdown strong").filter({ hasText: reviewHeading }).first();
+    await expect(heading).toBeVisible();
+    const lines = await heading.evaluate(element => {
+      const range = document.createRange();
+      range.selectNodeContents(element);
+      const body = element.closest(".markdown").getBoundingClientRect();
+      return Array.from(range.getClientRects(), line => line.left >= body.left && line.right <= body.right);
+    });
+    expect(lines.length).toBeGreaterThan(1);
+    expect(lines.every(Boolean)).toBe(true);
+    if (process.env.COMMENT_WRAP_SHOT) {
+      await heading.scrollIntoViewIfNeeded();
+      await page.screenshot({ path: process.env.COMMENT_WRAP_SHOT });
+    }
+  });
 
   test("the phone chrome, verdict, failures and reviewers render from the Vue sections", async ({ page }) => {
     await open(page, "mobile");
