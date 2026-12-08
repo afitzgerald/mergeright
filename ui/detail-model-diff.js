@@ -1,6 +1,6 @@
 // What the diff's chrome shows (search bar, change walk, diff options, outdated comments), from the
 // shared detail state. Plain JS: Node tests read it through `view.state`; DetailDiff and its
-// children render it. The diff rows themselves are strings hunkwork draws (see detail-diff-stream.js).
+// children render it. The diff items are hunkwork's: strings, or mounted Vue when they produce slots (see detail-diff-stream.js).
 import { filePreviewKind } from "./file-preview.js";
 import { changeGroups } from "./vendor/hunkwork/index.js";
 import { fileList, isFolded, reviewingChanges, scopedFiles } from "./detail-model-files.js";

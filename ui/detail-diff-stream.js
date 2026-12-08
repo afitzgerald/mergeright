@@ -1,9 +1,9 @@
 // The diff stream's item list and the markup of its items. Patch rows, file headings and static
-// notices are strings hunkwork sets with `innerHTML` (the hot path). An item with interactive
-// content (threads, the comment composer, queued comments, context gaps) gives hunkwork a
-// `mount(node)` instead: its markup carries a placeholder per Vue component (`slots`), and
-// state.mountDiff renders them. The chrome around the stream (search bar, change walk, options) is
-// Vue too (DetailDiff).
+// notices are strings hunkwork sets with `innerHTML` (the hot path). An item whose markup holds
+// interactive content (threads, the comment composer, queued comments, outdated strips) draws a
+// placeholder per Vue component into `slots` and gets a `mount(node)` instead; state.mountDiff
+// renders the slots, and items that produce none stay plain strings. Context gaps mount Vue too.
+// The chrome around the stream (search bar, change walk, options) is Vue as well (DetailDiff).
 import { escape } from "./markup.js";
 import { icon } from "./icons.js";
 import { filePreviewKind, renderFilePreview } from "./file-preview.js";
@@ -204,15 +204,17 @@ export function createDiffStreamMarkup(ctx) {
       }
     }
     const marked = bookmarks.includes(file.path);
-    const previewTool = !mobile && !isFoldedFile && kind === "markdown" ? markdownPreviewTool(state, showingPreview) : undefined;
-    const header = `<header class="file-heading"${file.status === "removed" ? ' data-removed' : ""}>${reviewButton(isFoldedFile ? "Expand file" : "Collapse file","foldFile",isFoldedFile ? "chevron" : "down",{hiddenTitle:true})}
+    const wantsHeader = part === "header" || part === "all";
+    const previewTool = wantsHeader && !mobile && !isFoldedFile && kind === "markdown" ? markdownPreviewTool(state, showingPreview) : undefined;
+    const header = !wantsHeader ? "" : `<header class="file-heading"${file.status === "removed" ? ' data-removed' : ""}>${reviewButton(isFoldedFile ? "Expand file" : "Collapse file","foldFile",isFoldedFile ? "chevron" : "down",{hiddenTitle:true})}
         <h3 title="${escape(file.path)}">${mobile ? `<bdi>${escape(file.path)}</bdi>` : escape(file.path)}</h3>${mobile ? "" : fileStatusBadge(file.status)}${diffStats(file, true)}
         ${!state.commit ? reviewButton("Comment on file", "fileComment", "bubble", {value:file.path, hiddenTitle:true}) : ""}
         ${previewTool ? reviewButton(previewTool.title, previewTool.action, previewTool.glyph, previewTool) : ""}
         ${reviewButton(marked ? "Remove bookmark" : "Bookmark", "bookmark", "bookmark", {kind:"file-bookmark",value:file.path,hiddenTitle:true,pressed:marked,symbol:marked ? "bookmark.fill" : "bookmark"})}</header>`;
     if (part === "header") return header;
     const draft = draftFor(file);
-    const intro = `${file.previousPath ? `<p class="muted">Renamed from ${escape(file.previousPath)}</p>` : ""}${fileConversation(file.path, draft, slots)}
+    const wantsIntro = part === "intro" || part === "body" || part === "all";
+    const intro = !wantsIntro ? "" : `${file.previousPath ? `<p class="muted">Renamed from ${escape(file.previousPath)}</p>` : ""}${fileConversation(file.path, draft, slots)}
       ${!mobile && !isFoldedFile && contents === undefined && !showingPreview ? outdatedStrip(file.path, slots) : ""}`;
     if (part === "intro") return `<section class="file-panel">${intro}</section>`;
     const size = Number(file.additions ?? 0) + Number(file.deletions ?? 0);
@@ -221,7 +223,7 @@ export function createDiffStreamMarkup(ctx) {
       : contents === undefined ? preview ?? unavailable ?? patchView(shown, notesFor(shown, draft), state.split, state.wrap, highlightsSyntax, state.hideWhitespace, {
         target: draft?.subjectType === "FILE" ? undefined : draft, mobile, allowsComments: !state.commit, rows, context, slots,
       }) : `<pre class="patch full-file"><code>${highlightsSyntax ? highlightFile(contents, file.path) : escape(contents)}</code></pre>`;
-    return `<section class="file-panel">${part === "all" ? header : ""}${part === "all" || part === "body" ? intro : ""}${body}</section>`;
+    return `<section class="file-panel">${part === "all" ? header : ""}${wantsIntro ? intro : ""}${body}</section>`;
   }
 
   // A stream item for `build(slots)`, the panel's markup. The markup goes in with a placeholder per
@@ -231,7 +233,7 @@ export function createDiffStreamMarkup(ctx) {
     return {...base, mount(node) {
       const slots = [];
       node.innerHTML = build(slots);
-      return slots.length ? state.mountDiff?.slots(node, slots) : undefined;
+      return state.mountDiff?.slots(node, slots);
     }};
   }
 
@@ -250,7 +252,7 @@ export function createDiffStreamMarkup(ctx) {
       items.push({key:headerKey(filePath), path:filePath, height:mobile ? 40 : 31, render:() => filePanel(file, bookmarks, "header")});
       const fileNotes = !state.commit && (state.data.threads?.some(thread => thread.path === filePath && thread.subjectType === "FILE") ||
         state.queued.some(comment => comment.path === filePath && comment.subjectType === "FILE") ||
-        filePath === state.path && state.inlineTarget?.subjectType === "FILE");
+        draftFor(file)?.subjectType === "FILE");
       if (isFoldedFile || full || preview || file.binary || !recovered.patch || onlyWhitespace(recovered)) {
         const previewHeight = kind === "image" ? (mobile ? 360 : 420) : (mobile ? 480 : 560);
         if (!isFoldedFile || startsFolded(file) || fileNotes) items.push(panelItem({key:JSON.stringify([filePath,"body"]), path:filePath,
@@ -259,7 +261,7 @@ export function createDiffStreamMarkup(ctx) {
         }, slots => filePanel(file, bookmarks, "body", undefined, undefined, slots)));
         continue;
       }
-      if (file.previousPath || fileNotes || outdatedThreads(state, filePath).length > 0 && !mobile && !state.commit) {
+      if (file.previousPath || fileNotes || !mobile && !state.commit && outdatedThreads(state, filePath).length > 0) {
         items.push(panelItem({key:JSON.stringify([filePath,"intro"]), path:filePath, height:36},
           slots => filePanel(file, bookmarks, "intro", undefined, undefined, slots)));
       }
