@@ -4,7 +4,7 @@
 import { computed } from "vue";
 import { icon } from "../icons.js";
 import { releaseNotesTitle, tokenLists } from "../settings-model.js";
-import { vModalDialog } from "./modal-dialog.js";
+import { vModalDialog } from "glass-controls";
 import SettingsAccountForm from "./SettingsAccountForm.vue";
 import SettingsAction from "./SettingsAction.vue";
 import SettingsDesktopPane from "./SettingsDesktopPane.vue";

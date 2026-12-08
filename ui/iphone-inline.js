@@ -1,4 +1,3 @@
-import { bindSheetHandle } from "./sheet-handle.js";
 
 // The iPhone line comment sheet is DiffPhoneSheet.vue; this file drives it once it is on the page.
 const sheetState = new WeakMap();
@@ -22,7 +21,7 @@ export function captureIphoneInlineSheet(root) {
   };
 }
 
-export function openIphoneInlineSheet(root, previous) {
+export function openIphoneInlineSheet(root, previous, loadControls) {
   const sheet = root.querySelector(".iphone-inline-sheet");
   if (!sheet) return;
   const document = sheet.ownerDocument;
@@ -122,7 +121,8 @@ export function openIphoneInlineSheet(root, previous) {
   viewport?.addEventListener("resize", updateViewport, scope);
   viewport?.addEventListener("scroll", updateViewport, scope);
 
-  bindSheetHandle(handle, {
+  // The shared controls load at startup (the toolbar uses them), so this binds at once in practice.
+  loadControls?.().then(controls => controls?.bindSheetHandle(handle, {
     signal: events.signal,
     preserveFocus: true,
     onTap: () => updateDetent(!sheet.classList.contains("expanded")),
@@ -136,7 +136,7 @@ export function openIphoneInlineSheet(root, previous) {
       sheet.style.setProperty("--inline-drag-offset", `${distance}px`);
     },
     onDragEnd: () => sheet.style.removeProperty("--inline-drag-offset"),
-  });
+  }));
 
   sheet.showModal();
   setExpanded(Boolean(saved?.expanded));

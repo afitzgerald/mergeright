@@ -200,3 +200,18 @@ test("two repaints in one tick keep the phone line sheet's capture", async ({ pa
   await sheetReopened(page);
   await expectSheetRestored(page, opened);
 });
+
+test("the phone line sheet's handle switches the detent with a tap and a swipe", async ({ page }) => {
+  const { sheet } = await openLineSheet(page);
+  const handle = sheet.locator(".iphone-inline-handle");
+  await handle.click();
+  await expect(sheet).not.toHaveClass(/expanded/);
+  await handle.click();
+  await expect(sheet).toHaveClass(/expanded/);
+  const box = await handle.boundingBox();
+  await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2 + 60);
+  await page.mouse.up();
+  await expect(sheet).not.toHaveClass(/expanded/);
+});

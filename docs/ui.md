@@ -12,14 +12,14 @@ The interface is Vue 3 on [Reka UI](https://reka-ui.com) with plain CSS. Vite bu
 
 ## Design system
 
-Shared chrome comes from [glass-controls](https://github.com/afitzgerald/glass-controls), which Moomux also uses: row menus, confirmations, the toolbar Refresh button and `tokens.css`. [liquid-glass.md](liquid-glass.md) explains the design rule behind it: glass for the controls that say where people can go and what they can do, and an opaque background for what they read or edit.
+Shared chrome comes from [glass-controls](https://github.com/afitzgerald/glass-controls), which Moomux also uses: row menus, confirmations, the toolbar Refresh button and `tokens.css`, plus the plain-JS behaviours: pane dividers, sheet grab handles, `v-modal-dialog`, pull to refresh, the iOS status-bar tap and the pointer mark on selects. Its README also lists behaviours Moomux contributed that MergeRight can adopt when it needs them: drawer dismissal, Android Back and an Android select sheet. [liquid-glass.md](liquid-glass.md) explains the design rule behind it: glass for the controls that say where people can go and what they can do, and an opaque background for what they read or edit.
 
 - **Roles:** popover (menus), control group (toolbars, tab bars) and sheet (dialogs, phone sheets). Each role is a set of `--popover-*`, `--control-group-*` and `--sheet-*` variables.
 - **Shared values:** pressed fill, hairlines, toolbar and touch sizes, chrome type sizes, focus and disabled states, and motion durations and easing (`--chrome-*`).
 - **Solid fallback:** fills turn opaque and blur turns off under Reduce Transparency, more contrast, forced colours, or the Settings toggle (`<html data-chrome="solid">`, set before first paint by `chrome-boot.js`).
 - **Reduced motion:** durations become `0s` under Reduce Motion.
 - Content that people read or edit (diffs, conversations, forms) keeps its own opaque surfaces and never reads chrome tokens. Use a role variable rather than a raw `backdrop-filter`.
-- glass-controls tests its controls' behaviour itself. MergeRight tests its own commands and native integration.
+- glass-controls tests its controls and behaviours itself. MergeRight tests its own commands and native integration.
 
 To change a shared value, release glass-controls and move the tag in `web/package.json`.
 
