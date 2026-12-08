@@ -4,6 +4,7 @@
 import { computed } from "vue";
 import { icon } from "../icons.js";
 import { releaseNotesTitle, tokenLists } from "../settings-model.js";
+import { vModalDialog } from "./modal-dialog.js";
 import SettingsAccountForm from "./SettingsAccountForm.vue";
 import SettingsAction from "./SettingsAction.vue";
 import SettingsDesktopPane from "./SettingsDesktopPane.vue";
@@ -34,8 +35,6 @@ const head = computed(() => {
   }
   return { title: "Settings", right: desktop ? close : undefined };
 });
-// The Add Account sheet is a modal dialog, opened once it is in the document.
-const showSheet = (element) => { if (element && !element.open) element.showModal(); };
 </script>
 
 <template>
@@ -74,7 +73,7 @@ const showSheet = (element) => { if (element && !element.open) element.showModal
         <span class="settings-pane-icon" aria-hidden="true" v-html="icon(symbol)"></span>{{ title }}</button>
     </nav></aside>
     <div class="settings-content"><SettingsDesktopPane :ctx="ctx" /></div>
-    <dialog v-if="ctx.view === 'addAccount'" :ref="showSheet" class="settings-account-sheet" aria-labelledby="settings-account-sheet-title" @cancel.prevent="ctx.onSheetCancel">
+    <dialog v-if="ctx.view === 'addAccount'" v-modal-dialog class="settings-account-sheet" aria-labelledby="settings-account-sheet-title" @cancel.prevent="ctx.onSheetCancel">
       <SettingsAccountForm :ctx="ctx" /><p class="settings-account-sheet-message" role="status" :hidden="!ctx.notice">{{ ctx.notice }}</p>
     </dialog>
   </template>
