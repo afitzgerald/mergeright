@@ -279,7 +279,7 @@ private final class Platform: NSObject, UNUserNotificationCenterDelegate, UIScro
         guard tabIDs.indices.contains(item.tag) else { return }
         let id = tabIDs[item.tag]
         (mainView as? WKWebView)?.evaluateJavaScript(
-            "document.querySelector('.bottom-tabs [data-bucket=\"\(id)\"], .bottom-tabs [data-action=\"\(id)\"]')?.click()")
+            "document.querySelector('.bottom-tabs [data-bucket=\"\(id)\"], .bottom-tabs [data-action=\"\(id)\"]')?.click(); dispatchEvent(new Event('nativetabs'))")
     }
 
     func scrollViewShouldScrollToTop(_ scrollView: UIScrollView) -> Bool {

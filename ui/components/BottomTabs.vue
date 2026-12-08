@@ -1,5 +1,5 @@
 <script setup>
-import { computed, watchEffect } from "vue";
+import { computed, onUnmounted, watch } from "vue";
 import { icon } from "../icons.js";
 import { store } from "../store.js";
 import { tabs } from "./phone-tabs.js";
@@ -14,24 +14,22 @@ function badge(id) {
 
 // `--native-tabs` (iOS): the host draws a system tab bar. It adds a message handler, and each post
 // from here updates it. Selection comes back as a click on the button below, which app.css hides.
-// The effect re-runs on every snapshot replacement, so it posts only when the payload changed; the
-// host's `nativetabs` event asks for it again regardless.
-let lastPosted;
-function postToNative(force) {
+// `payload` tracks the snapshot whether or not the handler exists yet, so a changed payload posts
+// once. The host's `nativetabs` event (sent on install, and after a tap, since UITabBar moves its own
+// selection) posts the current payload again regardless, which also corrects `--tab-footprint`.
+const payload = computed(() => store.snapshot && JSON.stringify({
+  selected: active.value,
+  items: tabs.map(([id, title, symbol]) => ({ id, title, symbol, badge: badge(id) })),
+}));
+function post() {
   const handler = window.webkit?.messageHandlers?.mergeright_tabs;
-  if (!handler || !store.snapshot) return;
+  if (!handler || !payload.value) return;
   document.documentElement.dataset.nativeTabs = "";
-  const message = {
-    selected: active.value,
-    items: tabs.map(([id, title, symbol]) => ({ id, title, symbol, badge: badge(id) })),
-  };
-  const json = JSON.stringify(message);
-  if (force !== true && json === lastPosted) return;
-  lastPosted = json;
-  handler.postMessage(message);
+  handler.postMessage(JSON.parse(payload.value));
 }
-watchEffect(() => postToNative());
-addEventListener("nativetabs", () => postToNative(true));
+watch(payload, post, { immediate: true });
+addEventListener("nativetabs", post);
+onUnmounted(() => removeEventListener("nativetabs", post));
 </script>
 
 <template>
