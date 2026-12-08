@@ -10,6 +10,8 @@ import InboxList from "./components/InboxList.vue";
 // each converted region replaces its part with a component that reads `store`.
 import Sidebar from "./components/Sidebar.vue";
 import DetailPane from "./components/DetailPane.vue";
+import SelectSheet from "./components/SelectSheet.vue";
+import { android } from "./settings-model.js";
 </script>
 
 <template>
@@ -38,5 +40,6 @@ import DetailPane from "./components/DetailPane.vue";
     <p class="settings-message review-message" role="status" hidden></p>
     <div class="settings-body"></div>
   </dialog>
+  <SelectSheet v-if="android" />
   <Toast />
 </template>
