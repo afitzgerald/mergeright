@@ -122,11 +122,11 @@ Lima 2.3 provides an experimental Windows template. The template installs from a
 brew install qemu swtpm
 windows_iso="$HOME/.lima/_downloads/Windows11-Arm64-en-us.iso"
 shasum -a 256 "$windows_iso"
-limactl start --yes --timeout=45m --name=mergeright-windows --arch=aarch64 --cpus=4 --memory=8 --disk=64 \
+limactl start --yes --timeout=45m --name=mergeright-windows --arch=aarch64 --cpus=2 --memory=4 --disk=64 \
   --set ".images = [{\"location\": \"$windows_iso\", \"arch\": \"aarch64\"}]" template:windows-11
 ```
 
-Set `windows_iso` to the path of the verified ISO. First boot runs Windows Setup and can reboot several times before SSH is ready. Use `limactl screenshot mergeright-windows -o /tmp/windows-setup.png` to check the installer. After Setup finishes, reuse the VM with `limactl start mergeright-windows` and shut it down with `limactl stop mergeright-windows`.
+Set `windows_iso` to the path of the verified ISO. The VM is sized at Windows 11's minimum (2 cores, 4 GB, 64 GB); raise it only when a build needs more. First boot runs Windows Setup and can reboot several times before SSH is ready. Use `limactl screenshot mergeright-windows -o /tmp/windows-setup.png` to check the installer. After Setup finishes, reuse the VM with `limactl start mergeright-windows` and shut it down with `limactl stop mergeright-windows`.
 
 Keep host storage available for both the ISO and the expanding guest disk during Setup. Lima configures a virtual disk of 64 GiB in the example. To keep the VM on another volume, set `LIMA_HOME` to a directory on that volume before creating it.
 
