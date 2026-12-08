@@ -401,8 +401,11 @@ def run(binary, native_driver, step_delay=0, android_package=None):
                 )
             raise RuntimeError(f"adb install failed:\n{installed.stdout}{installed.stderr}")
         command = [str(native_driver or "chromedriver"), f"--port={port}"]
+        # Keep the app's data: some Android builds refuse `pm clear` from adb, and clearing would
+        # also sign a developer's phone out. Demo mode reads fixtures, so saved state does not matter.
         capabilities = {"goog:chromeOptions": {
             "androidPackage": android_package, "androidActivity": ".MainActivity",
+            "androidKeepAppDataDir": True,
         }}
     elif mac:
         env["TAURI_WEBDRIVER_PORT"] = str(port)

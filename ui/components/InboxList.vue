@@ -69,6 +69,10 @@ onMounted(() => {
   }, { passive: true });
 });
 
+// A new search changes what the rows mean: close an open swipe or row menu, so the first tap on a
+// result opens it instead of only closing a swipe left on that row.
+watch(() => store.query, () => store.rowActions?.close());
+
 // Rows that move between sections are remounted: keep keyboard focus on the same pull request.
 let focusedPR;
 onBeforeUpdate(() => { focusedPR = document.activeElement?.dataset.pr; });

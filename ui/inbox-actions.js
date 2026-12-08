@@ -9,6 +9,7 @@ export function createInboxActions({ rows, mobile, getDesktopMenu, getPhoneMenu,
   let open;
   let gesture;
   let suppressed;
+  let swallowTouchEnd = false;
   let menuRow;
   let unmountPhoneMenu;
   const scrim = mobile ? document.createElement("div") : undefined;
@@ -301,13 +302,24 @@ export function createInboxActions({ rows, mobile, getDesktopMenu, getPhoneMenu,
       gesture = undefined;
       if (!held && !active) return;
       suppressed = { id, until: performance.now() + 400 };
-      if (held) return;
+      if (held) {
+        // The finger lifting after a long press must not reach the open menu as a tap: Android
+        // follows touchend with emulated mouse events, a focus move and a click, and the menu
+        // closes when focus leaves it. Cancelling the touchend drops those.
+        swallowTouchEnd = true;
+        return;
+      }
       // A completed swipe only reveals controls. The action requires its own tap.
       const snap = cancelled || Math.abs(offset) < threshold ? 0 : offset > 0 ? approveSwipeWidth : -2 * trailingSwipeWidth;
       open = snap ? { id, offset: snap } : undefined;
       paint(element, snap);
     }
     rows.addEventListener("pointerup", end);
+    rows.addEventListener("touchend", (event) => {
+      if (!swallowTouchEnd) return;
+      swallowTouchEnd = false;
+      event.preventDefault();
+    }, { passive: false });
     rows.addEventListener("pointercancel", (event) => end(event, true));
     rows.addEventListener("click", (event) => {
       const button = event.target.closest("button");
