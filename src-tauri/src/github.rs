@@ -2153,12 +2153,7 @@ fn map_pull_request(
             .map(|review| time(&review["submittedAt"]))
             .filter(|date| *date > 0),
         head_committed_at: (head_at > 0).then_some(head_at),
-        bot_reviewed_at: reviews
-            .iter()
-            .filter(|review| bot_actor(&review["author"]))
-            .map(|review| time(&review["submittedAt"]))
-            .filter(|date| *date > 0)
-            .max(),
+        bot_reviewed_at: bot_reviewed_at(&reviews, rollup),
         has_decisive_review: reviews.iter().any(|review| verdict(text(&review["state"]))),
         has_human_review: Some(reviews.iter().any(|review| {
             let author = &review["author"];
@@ -2219,6 +2214,26 @@ fn rereview_requested(node: &Value, requested: &[String]) -> bool {
         && standing_reviews(reviews).iter()
             .filter(|(_, (_, state))| *state == "CHANGES_REQUESTED")
             .all(|(login, _)| requested.iter().any(|name| name.eq_ignore_ascii_case(login)))
+}
+
+/// The latest time a review bot looked at the PR. A bot that re-reviews a push and finds
+/// nothing new posts no review, only a finished check run on the head commit from its app.
+fn bot_reviewed_at(reviews: &[Value], rollup: &Value) -> Option<i64> {
+    let bots: HashSet<&str> = reviews
+        .iter()
+        .map(|review| &review["author"])
+        .filter(|author| bot_actor(author))
+        .map(|author| text(&author["login"]).trim_end_matches("[bot]"))
+        .collect();
+    let reviewed = reviews
+        .iter()
+        .filter(|review| bot_actor(&review["author"]))
+        .map(|review| time(&review["submittedAt"]));
+    let checked = nodes(&rollup["contexts"])
+        .iter()
+        .filter(|check| bots.contains(text(&check["checkSuite"]["app"]["slug"])))
+        .map(|check| time(&check["completedAt"]));
+    reviewed.chain(checked).filter(|date| *date > 0).max()
 }
 
 fn bot_actor(author: &Value) -> bool {
@@ -4936,6 +4951,16 @@ mod tests {
         assert!(row.requested && row.rerequested);
         assert!(row.head_committed_at.unwrap() > row.bot_reviewed_at.unwrap());
         assert_eq!(row.approver_names, ["Ada", "bob", "ci-bot"]);
+        // The bot re-reviewed the push and found nothing: a check run, no new review.
+        let mut rereviewed = node.clone();
+        rereviewed["commits"]["nodes"][0]["commit"]["statusCheckRollup"] = json!({"contexts":{"nodes":[
+            {"__typename":"CheckRun","name":"Review","status":"COMPLETED","completedAt":"2026-01-01T05:00:00Z",
+             "checkSuite":{"app":{"slug":"ci-bot"}}},
+            {"__typename":"CheckRun","name":"Build","status":"COMPLETED","completedAt":"2026-01-01T06:00:00Z",
+             "checkSuite":{"app":{"slug":"github-actions"}}}
+        ]}});
+        let row = map(&rereviewed);
+        assert_eq!(row.bot_reviewed_at, Some(time(&json!("2026-01-01T05:00:00Z"))));
         node["viewerLatestReview"]["state"] = json!("APPROVED");
         let row = map(&node);
         assert!(!row.requested && !row.rerequested);
