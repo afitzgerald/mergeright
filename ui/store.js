@@ -27,8 +27,6 @@ export const store = shallowReactive({
   phoneMoveToast: undefined,
   // True while the Settings sheet is the active phone tab.
   settingsTabVisible: false,
-  // Set to show the sync error dialog; the dialog clears it on close.
-  syncErrorMessage: undefined,
   // Shortcut list markup, fetched once; `shortcutsOpen` shows the dialog.
   shortcutsHtml: "",
   shortcutsOpen: false,

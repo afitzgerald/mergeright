@@ -2,7 +2,6 @@
 import BottomTabs from "./components/BottomTabs.vue";
 import Banners from "./components/Banners.vue";
 import Toast from "./components/Toast.vue";
-import SyncErrorDialog from "./components/SyncErrorDialog.vue";
 import KeyboardShortcutsDialog from "./components/KeyboardShortcutsDialog.vue";
 import Toolbar from "./components/Toolbar.vue";
 import InboxList from "./components/InboxList.vue";
@@ -29,7 +28,6 @@ import { android } from "./settings-model.js";
   </main>
 
   <BottomTabs />
-  <SyncErrorDialog />
   <KeyboardShortcutsDialog />
   <div id="saved-filters-host"></div>
   <dialog id="settings-dialog" aria-labelledby="settings-title">
