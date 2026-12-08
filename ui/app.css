@@ -278,7 +278,7 @@ body.focus-mode:not(.mobile) { --toolbar-offset: 0px; --list-edge: 0px; }
 .inbox { min-width: 0; min-height: 0; position: relative; display: flex; flex-direction: column; border-right: 1px solid var(--line); }
 .pane-resize { position: absolute; z-index: 4; inset: 0 -4px 0 auto; width: 8px; cursor: col-resize; touch-action: none; }
 .pane-resize::before { content: ""; position: absolute; inset: 0 3px 0 auto; width: 1px; background: transparent; }
-.pane-resize:is(:hover, :focus-visible, .resizing)::before { background: var(--accent); }
+.pane-resize:is(:hover, :focus-visible:not([data-pointer]), .resizing)::before { background: var(--accent); }
 .pane-resize:focus-visible { outline: none; }
 .pane-resizing, .pane-resizing * { cursor: col-resize !important; user-select: none !important; }
 .compact [data-pane-resize="sidebar"], .mobile .pane-resize { display: none; }
