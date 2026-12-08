@@ -1760,7 +1760,8 @@ async fn load_inbox_rows(
                 pr.awaiting_rereview = unresolved == 0 && rereview_requested(node, &pr.requested_logins);
             }
         }
-        if team_only && !pr.requested {
+        // The org-wide search also keeps PRs that nobody has been asked to review.
+        if team_only && !pr.requested && !crate::triage::unclaimed(&pr) {
             continue;
         }
         if has_more_nodes(&node["labels"], pr.labels.len()) {
@@ -5190,7 +5191,10 @@ mod tests {
         assert_eq!(budget.unwrap().remaining, 795);
         assert_eq!(omitted(&pages), 0);
 
-        let involved = inbox_page_fixture(52, 2, 2, None);
+        let mut involved = inbox_page_fixture(52, 2, 2, None);
+        for node in involved["search"]["nodes"].as_array_mut().unwrap() {
+            node["reviewRequests"]["totalCount"] = json!(1);
+        }
         let account = Account {
             id: "account".into(),
             login: "viewer".into(),

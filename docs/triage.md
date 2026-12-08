@@ -69,10 +69,10 @@ The first rule that matches wins. The five buckets are `needsMyReview`, `mine`, 
 
 | # | Rule | Bucket |
 |---|---|---|
-| 1 | From a followed repo, and no review is owed by you | Following |
+| 1 | From a followed repo, no review is owed by you, and rule 4 does not apply | Following |
 | 2 | Any draft, requested or not | Drafts |
 | 3 | You opened it | My pull requests |
-| 4 | A review is owed by you, and the author is not holding it back (below) or it has an urgent label | Needs my review |
+| 4 | A review is owed by you, or it is open to review (below), and the author is not holding it back (below) or it has an urgent label | Needs my review |
 | 5 | Anything else that is not hidden | Watching |
 
 **A review is owed by you** (`obligation`) when any of these hold:
@@ -94,6 +94,12 @@ An open pull request can still appear in Watching. Once GitHub confirms a merge,
 removes the pull request from the inbox and closes its detail view. The confirmation survives
 restarts and applies across signed-in accounts on the same host, so a stale search result can't
 bring the pull request back.
+
+**Open to review** (`open_to_review`) means someone else's open, non-draft pull request with no
+review request (person or team), no human review, no approval, and no verdict of yours. It is
+the same test (`unclaimed`) that puts your own pull request in Needs a reviewer. The inbox finds
+these in followed repositories, in pull requests that involve you, and in the org-wide search
+across your organizations (`github.inbox.team_search`), which otherwise keeps only team requests.
 
 **The author is holding it back** (`author_blocked`) on someone else's open pull request when
 it has conflicts, a red build, or a review bot is still settling. An urgent label overrides this.

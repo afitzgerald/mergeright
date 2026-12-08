@@ -6082,6 +6082,7 @@ mod tests {
             requested,
             state: "open".into(),
             checks: "success".into(),
+            reviewer_count: 1,
             ..Default::default()
         };
         let baseline = [
@@ -6743,7 +6744,9 @@ mod tests {
             json!(["openkit/*"])
         );
         let following = invoke(&engine, "snapshot", json!({})).await;
-        assert_eq!(bucket_ids(&following, "following").len(), 3);
+        assert_eq!(bucket_ids(&following, "following"), ["demo:402", "demo:403"]);
+        // Nobody was asked to review demo:401, so it is open to you.
+        assert!(bucket_ids(&following, "needsMyReview").contains(&"demo:401".to_owned()));
         let search = invoke(
             &engine,
             "snapshot",
@@ -7599,8 +7602,8 @@ mod tests {
         let engine = fixture();
         let follow = json!({"preferences":{"followedRepos":["openkit/*"]}});
         invoke(&engine, "saveSettings", follow).await;
-        let id = "demo:401".to_owned();
-        let approve = json!({"id":"demo:401","kind":"review","event":"APPROVE"});
+        let id = "demo:402".to_owned();
+        let approve = json!({"id":"demo:402","kind":"review","event":"APPROVE"});
         invoke(&engine, "write", approve.clone()).await;
         let held = invoke(&engine, "snapshot", json!({})).await;
         assert!(!bucket_ids(&held, "following").contains(&id));

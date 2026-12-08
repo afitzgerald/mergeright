@@ -10,10 +10,11 @@ import { installMacTitlebar } from "./mac-titlebar.js";
 import { mountSavedFilters } from "./screens/saved-filters-entry.js";
 import { createInboxSearch } from "./inbox-search.js";
 import { loadControls } from "./controls.js";
-import { bindPullRefresh, installStatusBarTap, markTouchInput } from "glass-controls";
+import { bindPullRefresh, installAndroidBack, installStatusBarTap, markTouchInput } from "glass-controls";
 import { store, visibleSyncError } from "./store.js";
 import { tabs } from "./components/phone-tabs.js";
 import { desktop, mac } from "./platform.js";
+import { android } from "./settings-model.js";
 
 document.body.classList.toggle("mobile", !desktop);
 if (!desktop) markTouchInput();
@@ -24,6 +25,9 @@ window.addEventListener("focus", () => document.body.classList.add("window-activ
 window.addEventListener("blur", () => document.body.classList.remove("window-active"));
 // iOS sends `statusbartap` when the status bar is tapped (Platform.swift).
 installStatusBarTap();
+// MainActivity asks window.mergerightAndroidBack() before Back reaches the WebView history: it closes
+// an open menu, then cancels the top modal sheet through the sheet's own cancel handling.
+if (android) installAndroidBack("mergerightAndroidBack");
 
 const { invoke } = window.__TAURI__.core;
 if (mac) {
