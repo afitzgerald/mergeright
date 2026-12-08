@@ -60,9 +60,9 @@ build_android_apk() (
     # tauri's build script writes the Kotlin glue (TauriActivity and friends) into this project,
     # and a fresh checkout such as ./desktop publish's has none. The script reads where to write
     # from WRY_ANDROID_KOTLIN_FILES_OUT_DIR but does not declare it (rerun-if-env-changed), so
-    # kache treats a run recorded in another checkout as a match: it replays that run, or seeds
-    # its unit into this target, and the glue never lands here. When the glue is missing, clean
-    # tauri and run build scripts uncached for this one build. Compiles still use kache.
+    # kache treats a run recorded in another checkout as a match and replays it, and the glue
+    # never lands here. When the glue is missing, clean tauri and run build scripts uncached
+    # for this one build. Compiles still use kache.
     if ! compgen -G "src-tauri/gen/android/app/src/main/java/*/*/*/generated/TauriActivity.kt" >/dev/null; then
         cargo clean --manifest-path src-tauri/Cargo.toml --release --target aarch64-linux-android -p tauri
         export KACHE_BUILD_SCRIPT_CACHE=0
