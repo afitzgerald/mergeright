@@ -189,14 +189,17 @@ export function createDetail({ element, state: shared = createDetailState(), flu
     session.contextRenderPending = false;
     plainDiff = "";
     plainSlots = [];
-    const open = menu.current();
-    pending.restoreMenu = open?.id === shared.selected && open?.generation === session.request && open?.tab === shared.tab ? open : undefined;
+    // A second prepare() in the same tick sees an already-suspended pane, so capture once per paint.
+    if (!pending.waiting) {
+      const open = menu.current();
+      pending.restoreMenu = open?.id === shared.selected && open?.generation === session.request && open?.tab === shared.tab ? open : undefined;
+      pending.splitOffsets = splitScroll?.offsets();
+      // Before suspend: it unmounts the Teleported sheet, taking its detent, scroll and caret along.
+      pending.inlineSheet = mobile ? captureIphoneInlineSheet(element) : undefined;
+    }
     menu.close();
     mentions.clear();
-    pending.splitOffsets = splitScroll?.offsets();
     splitScroll = undefined;
-    // Before suspend: it unmounts the Teleported sheet, taking its detent, scroll and caret along.
-    pending.inlineSheet = mobile ? captureIphoneInlineSheet(element) ?? pending.inlineSheet : undefined;
     stream.suspend();
     streamItems = [];
     if (!shared.selected || shared.tab !== "files" || !shared.path) {
@@ -247,13 +250,14 @@ export function createDetail({ element, state: shared = createDetailState(), flu
   shared.afterPaint = ({ diff }) => {
     if (!pending.waiting) return;
     pending.waiting = false;
+    const sheet = pending.inlineSheet;
+    pending.inlineSheet = undefined;
     syncFileDivider?.();
     const key = pending.readingKey;
     readingZoom.mount(shared.selected ? element.querySelector(".review-content") : undefined, key, shared.settings[key]);
     if (!shared.selected) return;
     if (diff) attachStream(diff);
-    if (mobile && shared.inlineTarget) openIphoneInlineSheet(element, pending.inlineSheet);
-    pending.inlineSheet = undefined;
+    if (mobile && shared.inlineTarget) openIphoneInlineSheet(element, sheet);
     labelPicker.position();
     reviewerPicker.position();
     const fileRows = element.querySelector(".mac-file-rows");

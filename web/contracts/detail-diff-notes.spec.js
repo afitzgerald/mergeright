@@ -146,7 +146,8 @@ test("the phone's line sheet and threads draw from Vue", async ({ page }) => {
   expect(await page.evaluate(() => window.view.state.inlineTarget.body)).toBe("From the phone");
 });
 
-test("a repaint keeps the phone line sheet's detent, scroll and caret", async ({ page }) => {
+// Opens the phone's line sheet on "line 102", fills it with a long note and selects a caret range.
+async function openLineSheet(page) {
   await page.setViewportSize({ width: 390, height: 340 });
   await open(page, "mobile");
   await page.locator(".phone-files-link").click();
@@ -162,35 +163,40 @@ test("a repaint keeps the phone line sheet's detent, scroll and caret", async ({
     return element.scrollTop;
   });
   expect(scroll).toBeGreaterThan(0);
-  // A repaint (the font size) rebuilds the stream, and the sheet with it.
-  const before = await page.evaluate(() => window.view.state.paints);
-  await page.evaluate(() => window.view.setDiffPreferences({ diffFontSize: 15 }));
-  await expect.poll(() => page.evaluate(() => window.view.state.paints)).toBeGreaterThan(before);
+  // Marks the sheet so a test can tell when the repaint has replaced it with a reopened one.
+  await sheet.evaluate(element => { window.oldSheet = element; });
+  return { sheet, field, scroll };
+}
+
+// Waits for the pane to patch and reopen the sheet: the old element is gone, a new one is open.
+const sheetReopened = page => page.waitForFunction(() => {
+  const next = document.querySelector("dialog.iphone-inline-sheet[open]");
+  return next && next !== window.oldSheet;
+});
+
+async function expectSheetRestored(page, { sheet, field, scroll }) {
   await expect(sheet).toHaveClass(/expanded/);
   await expect(field).toBeFocused();
   expect(await field.evaluate(element => [element.selectionStart, element.selectionEnd])).toEqual([7, 12]);
   expect(await sheet.locator(".iphone-inline-scroll").evaluate(element => element.scrollTop)).toBe(scroll);
+}
+
+test("a repaint keeps the phone line sheet's detent, scroll and caret", async ({ page }) => {
+  const opened = await openLineSheet(page);
+  // A repaint (the font size) suspends the stream, which unmounts the sheet at once; the capture
+  // taken first is what the reopened sheet restores.
+  await page.evaluate(() => window.view.setDiffPreferences({ diffFontSize: 15 }));
+  await sheetReopened(page);
+  await expectSheetRestored(page, opened);
 });
 
 test("two repaints in one tick keep the phone line sheet's capture", async ({ page }) => {
-  await page.setViewportSize({ width: 390, height: 340 });
-  await open(page, "mobile");
-  await page.locator(".phone-files-link").click();
-  await page.locator('[data-detail="file"][data-value="app.js"]').first().click();
-  await page.locator(".diff-row", { hasText: "line 102" }).locator(".diff-code").click();
-  const sheet = page.locator("dialog.iphone-inline-sheet[open]");
-  const field = sheet.locator("textarea");
-  await field.fill(Array.from({ length: 40 }, (_, index) => "note " + index).join("\n"));
-  await expect(sheet).toHaveClass(/expanded/);
-  await field.evaluate(element => element.setSelectionRange(7, 12));
-  const before = await page.evaluate(() => window.view.state.paints);
-  // The second repaint runs before Vue flushes the first one's unmount.
+  const opened = await openLineSheet(page);
+  // The second repaint runs against an already-suspended pane, so only the first capture is real.
   await page.evaluate(() => {
     window.view.setDiffPreferences({ diffFontSize: 15 });
     window.view.setDiffPreferences({ diffFontSize: 16 });
   });
-  await expect.poll(() => page.evaluate(() => window.view.state.paints)).toBeGreaterThan(before);
-  await expect(sheet).toHaveClass(/expanded/);
-  await expect(field).toBeFocused();
-  expect(await field.evaluate(element => [element.selectionStart, element.selectionEnd])).toEqual([7, 12]);
+  await sheetReopened(page);
+  await expectSheetRestored(page, opened);
 });
