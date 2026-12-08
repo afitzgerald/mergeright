@@ -7,6 +7,7 @@ import json
 import math
 import os
 from pathlib import Path
+import plistlib
 import signal
 import socket
 import subprocess
@@ -384,6 +385,29 @@ def stop_process(process):
         process.wait()
 
 
+def mac_screen_locked():
+    # WebKit stops painting behind the lock screen, so every wait would time out.
+    registry = subprocess.run(["ioreg", "-n", "Root", "-d1", "-a"], capture_output=True).stdout
+    with suppress(Exception):
+        return any(user.get("CGSSessionScreenIsLocked")
+                   for user in plistlib.loads(registry).get("IOConsoleUsers", []))
+    return False
+
+
+def print_open_dialogs(driver):
+    # glass-controls' shared alert is a Reka dialog (role="alertdialog"), not a native <dialog>.
+    with suppress(Exception):
+        print("Open dialogs and inert elements:", json.dumps(driver.js("""
+            const describe = e => e.tagName.toLowerCase() + (e.id ? '#' + e.id : '') +
+                (e.className && typeof e.className === 'string' ? '.' + e.className.trim().split(/\\s+/).join('.') : '') +
+                ' ' + JSON.stringify(e.textContent.replace(/\\s+/g, ' ').trim().slice(0, 120));
+            return {
+                dialogs: [...document.querySelectorAll('dialog[open], [role="dialog"], [role="alertdialog"]')].map(describe),
+                inert: [...document.querySelectorAll('[inert]')].map(describe),
+            };
+        """), indent=2), file=sys.stderr)
+
+
 def run(binary, native_driver, step_delay=0, android_package=None):
     mac = sys.platform == "darwin" and not android_package
     port = unused_port()
@@ -407,6 +431,9 @@ def run(binary, native_driver, step_delay=0, android_package=None):
             "androidPackage": android_package, "androidActivity": ".MainActivity",
             "androidKeepAppDataDir": True,
         }}
+        # adb honours ANDROID_SERIAL; ChromeDriver needs it spelled out to pick the same device.
+        if os.environ.get("ANDROID_SERIAL"):
+            capabilities["goog:chromeOptions"]["androidDeviceSerial"] = os.environ["ANDROID_SERIAL"]
     elif mac:
         env["TAURI_WEBDRIVER_PORT"] = str(port)
         command = [str(binary), "--demo"]
@@ -453,6 +480,9 @@ def run(binary, native_driver, step_delay=0, android_package=None):
                         if os.name == "nt":
                             driver.command("POST", "/window/maximize", {})
                         smoke(driver, mac)
+                except Exception:
+                    print_open_dialogs(driver)
+                    raise
                 finally:
                     with suppress(DriverError, OSError):
                         driver.command("DELETE", "")
@@ -478,4 +508,7 @@ if __name__ == "__main__":
         parser.error(f"Application executable not found: {options.binary}")
     if not math.isfinite(options.step_delay) or options.step_delay < 0:
         parser.error("--step-delay must be a finite number of seconds at or above zero")
+    if sys.platform == "darwin" and not options.android and mac_screen_locked():
+        print("SKIP (needs a human): the screen is locked, so WebKit does not paint. Unlock it and rerun.")
+        sys.exit(77)
     run(options.binary.resolve(), options.native_driver, options.step_delay, options.android)

@@ -58,14 +58,14 @@ build_android_apk() (
     trap 'rm -f "$config/version.json"; rmdir "$config"' EXIT
     printf '{"version":"%s"}\n' "$version" > "$config/version.json"
     # tauri's build script writes the Kotlin glue (TauriActivity and friends) into this project,
-    # and a fresh checkout such as ./desktop publish's has none. That script does not declare
-    # where it writes, so once it has run for another checkout in a shared target folder,
-    # Cargo does not run it again; a caching rustc wrapper (such as kache) replays it from
-    # elsewhere too. Without the glue Gradle fails, so build without the wrapper and clean
-    # tauri when the glue is missing.
-    export RUSTC_WRAPPER="" CARGO_BUILD_RUSTC_WRAPPER=""
+    # and a fresh checkout such as ./desktop publish's has none. The script reads where to write
+    # from WRY_ANDROID_KOTLIN_FILES_OUT_DIR but does not declare it (rerun-if-env-changed), so
+    # kache treats a run recorded in another checkout as a match and replays it, and the glue
+    # never lands here. When the glue is missing, clean tauri and run build scripts uncached
+    # for this one build. Compiles still use kache.
     if ! compgen -G "src-tauri/gen/android/app/src/main/java/*/*/*/generated/TauriActivity.kt" >/dev/null; then
         cargo clean --manifest-path src-tauri/Cargo.toml --release --target aarch64-linux-android -p tauri
+        export KACHE_BUILD_SCRIPT_CACHE=0
     fi
     cargo tauri android build --apk --target aarch64 --config "$config/version.json"
     mkdir -p "$out"

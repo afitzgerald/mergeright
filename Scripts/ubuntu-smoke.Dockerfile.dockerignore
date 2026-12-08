@@ -1,0 +1,3 @@
+*
+!dist/ubuntu-smoke/*.deb
+!tests/desktop-smoke.py
