@@ -4,12 +4,13 @@ import { createDetail } from "./detail.js";
 import { detailStore } from "./detail-store.js";
 import { createSettings } from "./settings.js";
 import { createInboxActions } from "./inbox-actions.js";
-import { installPaneResizing } from "./pane-resize.js";
+import { installPaneResizing } from "./pane-separators.js";
 import { pushedPRChange } from "./phone-push.js";
 import { installMacTitlebar } from "./mac-titlebar.js";
 import { mountSavedFilters } from "./screens/saved-filters-entry.js";
 import { createInboxSearch } from "./inbox-search.js";
 import { loadControls } from "./controls.js";
+import { bindPullRefresh, installStatusBarTap } from "glass-controls";
 import { store, visibleSyncError } from "./store.js";
 import { tabs } from "./components/phone-tabs.js";
 import { desktop, mac } from "./platform.js";
@@ -20,12 +21,8 @@ document.body.classList.toggle("mac", mac);
 document.body.classList.toggle("window-active", document.hasFocus());
 window.addEventListener("focus", () => document.body.classList.add("window-active"));
 window.addEventListener("blur", () => document.body.classList.remove("window-active"));
-// iOS sends this when the status bar is tapped (Platform.swift). Scroll the pane in the middle of the screen.
-window.addEventListener("statusbartap", () => {
-  for (let node = document.elementFromPoint(innerWidth / 2, innerHeight / 2); node; node = node.parentElement) {
-    if (node.scrollTop > 0) return node.scrollTo({ top: 0, behavior: "smooth" });
-  }
-});
+// iOS sends `statusbartap` when the status bar is tapped (Platform.swift).
+installStatusBarTap();
 
 const { invoke } = window.__TAURI__.core;
 if (mac) {
@@ -646,19 +643,11 @@ if (desktop) {
   }
 } else {
   listen("ios://accounts-changed", () => refreshView().catch(report)).catch(report);
-  let pullStart;
-  rows.addEventListener("touchstart", (event) => {
-    pullStart = rows.scrollTop <= 0 && event.touches.length === 1 ? event.touches[0] : undefined;
-  }, { passive: true });
-  rows.addEventListener("touchend", (event) => {
-    const end = event.changedTouches[0];
-    if (pullStart && end && end.clientY - pullStart.clientY > 75 && Math.abs(end.clientX - pullStart.clientX) < 60 &&
-        !isSyncing() && !store.snapshot?.storageError) {
-      dispatch("refresh").catch(report);
-    }
-    pullStart = undefined;
-  }, { passive: true });
-  rows.addEventListener("touchcancel", () => { pullStart = undefined; }, { passive: true });
+  bindPullRefresh(rows, {
+    threshold: 75,
+    isRefreshing: () => isSyncing() || Boolean(store.snapshot?.storageError),
+    refresh: () => dispatch("refresh").catch(report),
+  });
 }
 
 await refreshView();

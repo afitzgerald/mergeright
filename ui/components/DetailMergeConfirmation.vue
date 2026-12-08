@@ -1,5 +1,5 @@
 <script setup>
-import { vModalDialog } from "./modal-dialog.js";
+import { vModalDialog } from "glass-controls";
 import { computed } from "./detail-computed.js";
 import { mergeConfirmationView } from "../detail-model-merge.js";
 

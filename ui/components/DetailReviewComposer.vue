@@ -1,10 +1,9 @@
 <script setup>
-import { vModalDialog } from "./modal-dialog.js";
 import { onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { computed } from "./detail-computed.js";
 import ReviewButton from "./ReviewButton.vue";
 import { markdown } from "../markup.js";
-import { bindSheetHandle } from "../sheet-handle.js";
+import { bindSheetHandle, vModalDialog } from "glass-controls";
 import { composerView } from "../detail-model-drafts.js";
 
 // The review composer: the Mac inline form (summary editor, queued line comments, Comment /
