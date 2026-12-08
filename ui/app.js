@@ -10,12 +10,13 @@ import { installMacTitlebar } from "./mac-titlebar.js";
 import { mountSavedFilters } from "./screens/saved-filters-entry.js";
 import { createInboxSearch } from "./inbox-search.js";
 import { loadControls } from "./controls.js";
-import { bindPullRefresh, installStatusBarTap } from "glass-controls";
+import { bindPullRefresh, installStatusBarTap, markTouchInput } from "glass-controls";
 import { store, visibleSyncError } from "./store.js";
 import { tabs } from "./components/phone-tabs.js";
 import { desktop, mac } from "./platform.js";
 
 document.body.classList.toggle("mobile", !desktop);
+if (!desktop) markTouchInput();
 document.body.classList.toggle("desktop", desktop);
 document.body.classList.toggle("mac", mac);
 document.body.classList.toggle("window-active", document.hasFocus());
@@ -505,7 +506,9 @@ async function dispatch(action) {
     case "showSyncError": {
       const error = visibleSyncError();
       if (!error) return;
-      store.syncErrorMessage = error;
+      const controls = await loadControls();
+      if (typeof controls?.alertAction !== "function") throw new Error("Could not open the sync error.");
+      await controls.alertAction({ title: "Sync failed", message: String(error) });
       return;
     }
     case "dismissSyncError":

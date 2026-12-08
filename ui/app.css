@@ -87,8 +87,9 @@ body.desktop:not(.mac) { --ui-font: Inter, system-ui, sans-serif; }
 button, input, select { font: inherit; color: inherit; }
 button { cursor: pointer; }
 button:focus-visible, input:focus-visible, select:focus-visible:not([data-pointer]) { outline: var(--chrome-focus-width) solid var(--accent); outline-offset: var(--chrome-focus-offset); }
-/* A dialog's autofocus counts as focus-visible in WebKit; a tap shouldn't leave a ring on its first button. */
-.mobile :is(button, a)[autofocus]:focus-visible { outline: none; }
+/* A dialog's autofocus counts as focus-visible in WebKit; a tap shouldn't leave a ring on its first button.
+   markTouchInput clears .touch-input on Tab, so a hardware keyboard still shows it. */
+.touch-input :is(button, a)[autofocus]:focus-visible { outline: none; }
 button:disabled { cursor: default; opacity: var(--chrome-disabled-opacity); }
 .ui-icon { width: 1em; height: 1em; display: inline-block; flex: none; vertical-align: -.12em; }
 .tone-blue { --tone: var(--accent); }
@@ -290,15 +291,6 @@ body.focus-mode:not(.mobile) { --toolbar-offset: 0px; --list-edge: 0px; }
 .banner-error > span { flex: 1; }
 .banner-error button { border: 0; background: none; color: inherit; padding: 4px; }
 .sync-error { border: 0; background: none; color: var(--warning); width: 100%; height: 100%; padding: 0; }
-.sync-error-dialog {
-  max-width: min(340px, calc(100vw - 32px)); padding: 20px; border: 1px solid var(--sheet-border); border-radius: var(--sheet-radius);
-  background: var(--sheet-fill); color: var(--sheet-fg); box-shadow: var(--sheet-shadow);
-  -webkit-backdrop-filter: var(--sheet-blur); backdrop-filter: var(--sheet-blur);
-}
-.sync-error-dialog::backdrop { background: var(--sheet-scrim); }
-.sync-error-dialog h2 { margin: 0; font-size: 17px; }
-.sync-error-dialog form { text-align: center; }
-.sync-error-dialog p { overflow-wrap: anywhere; }
 .saved-filters-dialog {
   width: min(440px, calc(100vw - 28px)); max-height: calc(100dvh - 36px);
   padding: 18px; border: 1px solid var(--line); border-radius: 14px;
