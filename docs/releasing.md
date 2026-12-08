@@ -119,9 +119,9 @@ set, and ad hoc otherwise. The script does not notarize it. See [signing.md](sig
 (the wrapper finds the only Developer ID Application identity in your keychain) and the
 `mergeright-notary` keychain profile described in [signing.md](signing.md).
 
-Each release increments the patch component of the higher of the configured app version and
-the highest published `mac-vX.Y.Z` tag. Every package, the cask, and the GitHub releases use
-that version. The numeric build number still identifies the bundled What's New notes.
+Each release ships the version in `src-tauri/tauri.conf.json` when it is newer than every
+published `mac-vX.Y.Z` tag. Otherwise it takes the highest tag one patch up. Every package, the
+cask, and the GitHub releases use that version. The numeric build number still identifies the bundled What's New notes.
 
 The script staples and validates the app before creating the final ZIP. It publishes that
 ZIP to the private GitHub release, then writes `Casks/mergeright.rb` on `main` using the
