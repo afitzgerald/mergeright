@@ -27,7 +27,7 @@
   max-width: 100%; width: 100%; padding: 7px 8px; border: 1px solid var(--line); border-radius: 6px; background: var(--sidebar); color: var(--text); font: inherit;
 }
 .review-block textarea { min-height: 72px; resize: vertical; }
-.review-block textarea:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.review-block textarea:focus-visible { outline: var(--chrome-focus-width) solid var(--accent); outline-offset: var(--chrome-focus-offset); }
 .secondary { min-height: 29px; padding: 4px 8px; border: 1px solid var(--line); border-radius: 6px; background: var(--surface); color: var(--text); white-space: nowrap; }
 .secondary:hover { background: var(--hover); }
 .activity-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
@@ -77,7 +77,7 @@
 .patch .thread { margin: 4px; }
 .inline-composer { padding: 8px; margin: 8px 0; border: 1px solid var(--line); border-radius: 7px; }
 #settings-dialog { max-width: min(690px, calc(100vw - 28px)); width: 690px; max-height: min(780px, calc(100dvh - 38px)); padding: 0; border: 1px solid var(--line); border-radius: 12px; color: var(--text); background: var(--surface); box-shadow: 0 16px 50px #0005; }
-#settings-dialog::backdrop { background: #0006; }
+#settings-dialog::backdrop { background: var(--sheet-scrim); }
 .settings-header { position: sticky; inset: 0 0 auto; z-index: 2; display: flex; align-items: center; justify-content: space-between; padding: 11px 15px; border-bottom: 1px solid var(--line); background: var(--surface); }
 .settings-header h2 { margin: 0; font-size: 18px; }
 .settings-body { padding: 14px 16px 20px; }
@@ -89,6 +89,20 @@
 .mobile.detail-open .bottom-tabs { visibility: hidden; }
 .mobile .review-header { padding: 10px 15px 13px; }
 .mobile .review-header h2 { font-size: 25px; }
+/* Let the title's touch hold open the app menu without WebKit also selecting a word. */
+.mobile .title-touch-hold { -webkit-touch-callout: none; -webkit-user-select: none; user-select: none; }
+.mobile .detail-phone-menu {
+  --menu-left: max(6px, env(safe-area-inset-left));
+  --menu-right: max(6px, env(safe-area-inset-right));
+  --menu-top: max(6px, env(safe-area-inset-top));
+  --menu-bottom: max(6px, env(safe-area-inset-bottom));
+  left: clamp(var(--menu-left), var(--menu-x), calc(100% - var(--menu-width, 0px) - var(--menu-right)));
+  top: clamp(var(--menu-top), var(--menu-y), calc(100% - var(--menu-height, 0px) - var(--menu-bottom)));
+  max-width: calc(100% - var(--menu-left) - var(--menu-right));
+  max-height: calc(100% - var(--menu-top) - var(--menu-bottom));
+}
+/* The fixed host positions the menu; Android otherwise composites its static contents at the wrong scale. */
+.detail-phone-menu [data-reka-popper-content-wrapper] { will-change: auto !important; }
 .mobile .review-content { padding: 13px 13px 22px; }
 .mobile .review-tabs { padding-inline: 8px; }
 .mobile .review-tabs button { min-height: 45px; padding-inline: 8px; }
@@ -162,7 +176,7 @@
 .detail.has-selection {
   display: flex; flex-direction: column; align-items: stretch; overflow: hidden; min-height: 0;
   background: var(--detail); --review-panel: color-mix(in srgb, var(--detail), var(--text) 7%);
-  --review-rule: color-mix(in srgb, var(--text) 12%, transparent);
+  --review-rule: var(--chrome-hairline);
 }
 .detail .ui-icon { width: 15px; height: 15px; flex-shrink: 0; vertical-align: middle; }
 .detail .review-content { flex: 1; min-width: 0; min-height: 0; overflow: auto; overscroll-behavior: contain; padding: 12px 14px 22px; }
@@ -226,10 +240,9 @@
 .pr-label-status { display: flex; align-items: center; gap: 7px; margin: 2px 0; color: var(--muted); }
 .pr-label-progress {
   width: 12px; height: 12px; flex: none; border: 2px solid color-mix(in srgb, currentColor, transparent 70%);
-  border-top-color: currentColor; border-radius: 50%; animation: pr-label-spin .75s linear infinite;
+  border-top-color: currentColor; border-radius: 50%; animation: pr-label-spin calc(var(--chrome-spin-duration) * .75) linear infinite;
 }
 @keyframes pr-label-spin { to { transform: rotate(1turn); } }
-@media (prefers-reduced-motion: reduce) { .pr-label-progress { animation: none; } }
 .pr-label-picker.label-sheet {
   inset: auto 8px 8px; margin: 0; width: auto; max-width: none; height: calc(50dvh + 14px);
   max-height: calc(100dvh - max(16px, env(safe-area-inset-top)) - 8px);
@@ -237,7 +250,7 @@
 }
 .mobile .pr-label-picker.phone-material-surface { background: var(--phone-material-fill); }
 .pr-label-picker.label-sheet.expanded { height: calc(100dvh - max(16px, env(safe-area-inset-top)) - 8px); }
-.pr-label-picker.label-sheet::backdrop { background: #0006; }
+.pr-label-picker.label-sheet::backdrop { background: var(--sheet-scrim); }
 .label-sheet h2 { font-size: 17px; }
 .label-sheet header button, .label-sheet .pr-label-error button { background: none; border: 0; color: var(--accent); }
 .label-sheet header button { padding: 0 0 0 12px; }
@@ -247,7 +260,7 @@
 .label-sheet .pr-label-list .pr-label-create { align-items: flex-start; padding-top: 0; }
 .label-sheet .pr-label-list .ui-icon { width: 20px; height: 20px; }
 .mobile .pr-label-picker.label-sheet::backdrop {
-  background: var(--phone-label-sheet-backdrop);
+  background: var(--sheet-scrim-phone);
 }
 .pr-label-detent {
   display: grid; place-items: center; align-self: center; width: 72px; height: 12px; padding: 0;
@@ -283,7 +296,7 @@ button.reviewer-chip:hover { color: var(--accent); }
   box-sizing: border-box; max-width: calc(100vw - 16px); border: 1px solid var(--line); border-radius: 12px;
   padding: 12px; color: var(--text); background: var(--panel); box-shadow: 0 12px 34px #0004;
 }
-.reviewer-picker::backdrop { background: #0007; }
+.reviewer-picker::backdrop { background: var(--sheet-scrim); }
 .reviewer-popover { position: fixed; inset: auto; margin: 0; width: 320px; z-index: 15; }
 .reviewer-confirmation { width: min(360px, calc(100vw - 16px)); }
 .reviewer-sheet {
@@ -350,6 +363,7 @@ button.reviewer-chip:hover { color: var(--accent); }
 .reviewer-confirm-actions { display: flex; justify-content: end; gap: 8px; }
 .reviewer-confirm-actions button { min-height: 30px; padding: 4px 10px; }
 .reviewer-sheet .reviewer-confirm-actions button { min-height: 44px; }
+.pilot-confirm [data-slot="description"] { white-space: pre-line; }
 .reviewer-list { padding: 0 2px; }
 .reviewer-list-group { padding: 0 12px; background: var(--review-panel); border-radius: 13px; }
 .reviewer-list-group > p { margin: 0; padding: 13px 0; }
@@ -517,9 +531,8 @@ button.reviewer-chip:hover { color: var(--accent); }
 .detail .phone-check-status .ui-icon { width: 21px; height: 21px; }
 .phone-check-status.pending { color: light-dark(#ff8d28, #ff9230); }
 .phone-check-status.negative { color: light-dark(#ff383c, #ff4245); }
-.phone-check-status.pending .ui-icon { animation: check-clock-spin 1.5s linear infinite; }
+.phone-check-status.pending .ui-icon { animation: check-clock-spin calc(var(--chrome-spin-duration) * 1.5) linear infinite; }
 @keyframes check-clock-spin { to { transform: rotate(1turn); } }
-@media (prefers-reduced-motion: reduce) { .phone-check-status.pending .ui-icon { animation: none; } }
 .phone-check-text { flex: 1; min-width: 0; display: grid; gap: 2px; }
 .phone-check-text > span {
   display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical;
@@ -592,9 +605,9 @@ button.reviewer-chip:hover { color: var(--accent); }
 .mobile .detail .phone-header .phone-label-trigger .ui-icon { width: 19px; height: 19px; }
 .mobile .phone-header + .phone-files-link { margin-bottom: 17px; }
 .mobile .phone-files-link { display: flex; align-items: center; width: 100%; gap: 8px; margin: 15px 0 15px; border: 0; border-radius: 10px; background: color-mix(in srgb, light-dark(#008cff, #0091ff) 12%, var(--surface)); color: var(--text); text-align: start; padding: 14px; }
-.mobile:has(:is(.pr-label-picker.label-sheet, .phone-review-composer, .merge-confirmation, .phone-pr-confirmation)[open]) .phone-files-link { background: var(--phone-files-label-sheet-fill); }
+.mobile:has(:is(.pr-label-picker.label-sheet, .phone-review-composer, .merge-confirmation)[open], .phone-pr-prompt .pilot-confirm) .phone-files-link { background: var(--phone-files-label-sheet-fill); }
 /* A confirmation dialog dims UIKit tint behind it: the selected tab goes gray. */
-.mobile:has(:is(.merge-confirmation, .phone-pr-confirmation)[open]) .bottom-tabs button[aria-current="page"] { color: var(--muted); }
+.mobile:has(.merge-confirmation[open], .phone-pr-prompt .pilot-confirm) .bottom-tabs button[aria-current="page"] { color: var(--muted); }
 .mobile .phone-files-link strong { flex: 1; font-size: calc(17px * var(--reading-type-scale, 1)); }
 .mobile .phone-files-link small { color: var(--muted); font-size: calc(15px * var(--reading-type-scale, 1)); }
 .mobile .phone-files-link .ui-icon:first-child { color: var(--accent); width: 20px; height: 20px; }
@@ -680,7 +693,7 @@ button.reviewer-chip:hover { color: var(--accent); }
   white-space: normal; overflow-wrap: anywhere; text-align: start;
 }
 .mobile .detail .phone-actions .review-menu :is(.review-control, .merge-methods > summary):active {
-  background: color-mix(in srgb, var(--text) 10%, transparent);
+  background: var(--chrome-pressed);
 }
 .mobile .detail .phone-actions .review-menu .review-control.negative { color: var(--danger); }
 .phone-actions .review-menu > hr { width: 100%; margin: 10px 0; border: 0; border-top: 1px solid #8884; }
@@ -698,7 +711,7 @@ button.reviewer-chip:hover { color: var(--accent); }
 /* The method list stacks as its own material card over a dimmed menu. */
 .phone-actions .review-menu .merge-methods[open] {
   border-radius: var(--phone-menu-radius); background: var(--phone-material-fill);
-  -webkit-backdrop-filter: blur(var(--phone-material-blur)) saturate(1.3); backdrop-filter: blur(var(--phone-material-blur)) saturate(1.3);
+  -webkit-backdrop-filter: var(--chrome-nofilter, blur(var(--phone-material-blur)) saturate(1.3)); backdrop-filter: var(--chrome-nofilter, blur(var(--phone-material-blur)) saturate(1.3));
   box-shadow: var(--phone-material-shadow);
 }
 /* Dark: the stacked card is a second material, lighter than the menu, and the menu behind lightens too. */
@@ -711,66 +724,46 @@ button.reviewer-chip:hover { color: var(--accent); }
 .mobile .detail .phone-actions .review-menu .merge-methods[open] > summary { font-weight: 600; padding-inline-end: 12px; }
 .phone-actions .review-menu .merge-methods[open] .merge-submenu-chevron { inset-inline-end: -2px; }
 .phone-actions .review-menu .merge-methods[open] .phone-merge-methods > p { padding-top: 11px; border-top: 1px solid #8884; }
-.mobile .phone-pr-confirmation {
-  --pr-confirm-anchor-left: calc(100vw - 63px);
-  --pr-confirm-anchor-y: calc(100dvh - var(--tab-footprint) - 52px);
-  --pr-confirm-bottom: max(16px, calc(100dvh - var(--pr-confirm-anchor-y) + 13px));
-  position: fixed; inset: auto auto var(--pr-confirm-bottom) 50%; transform: translateX(-50%);
-  width: var(--phone-pr-confirmation-width); max-height: max(100px, calc(100dvh - var(--pr-confirm-bottom) - max(16px, env(safe-area-inset-top))));
-  margin: 0; padding: 0; border: 1px solid #8885; border-radius: var(--phone-pr-confirmation-radius); overflow: visible;
+.phone-pr-prompt .pilot-confirm.pilot-confirm-mobile {
+  --prompt-top: max(16px, env(safe-area-inset-top));
+  --prompt-gap: 12px;
+  --prompt-bottom: max(16px, env(safe-area-inset-bottom), min(
+    calc(100dvh - var(--prompt-top) - 160px), calc(100dvh - var(--pr-prompt-y) + var(--prompt-gap))
+  ));
+  --prompt-left: max(16px, env(safe-area-inset-left));
+  --prompt-right: max(16px, env(safe-area-inset-right));
+  inset: auto var(--prompt-right) var(--prompt-bottom) var(--prompt-left);
+  width: min(270px, calc(100vw - var(--prompt-left) - var(--prompt-right)));
+  max-height: calc(100dvh - var(--prompt-bottom) - var(--prompt-top));
+  padding: 18px 14px 14px; border-radius: 26px;
 }
-.mobile .phone-pr-confirmation::after {
-  content: ""; position: absolute; bottom: -13px; left: calc(50% - 13px);
-  width: 26px; height: 13px; clip-path: polygon(0 0, 100% 0, 50% 100%);
-  background: var(--phone-material-fill); pointer-events: none;
+.phone-pr-prompt-beside .pilot-confirm.pilot-confirm-mobile {
+  --prompt-gap: -72px;
+  --prompt-right: max(16px, env(safe-area-inset-right), calc(100vw - var(--pr-prompt-x) + 12px));
+  margin-right: 0;
 }
-.mobile .phone-pr-close {
-  --pr-confirm-anchor-overlap: 78px;
-  --pr-confirm-bottom: max(16px, calc(100dvh - var(--pr-confirm-anchor-y) - var(--pr-confirm-anchor-overlap)));
-  width: min(var(--phone-pr-confirmation-width), calc(var(--pr-confirm-anchor-left) - 28px));
-  left: auto; right: calc(100vw - var(--pr-confirm-anchor-left) + 12px); transform: none;
-}
-.mobile .phone-pr-close::after {
-  bottom: calc(var(--pr-confirm-anchor-overlap) - 13px); left: auto; right: -13px;
-  width: 13px; height: 26px; clip-path: polygon(0 0, 100% 50%, 0 100%);
-}
-.mobile .phone-pr-confirmation::backdrop { background: #0002; }
-.mobile .phone-pr-confirmation .reviewer-confirm-body {
-  max-height: inherit; overflow: auto; padding: 20px 15px 14px; border-radius: inherit;
-}
-.mobile .phone-pr-confirmation :is(h2, p) { margin-inline: 14px; overflow-wrap: anywhere; }
-.mobile .phone-pr-confirmation h2 { font-size: 17px; font-weight: 600; line-height: 22px; }
-.mobile .phone-pr-confirmation h2:focus { outline: none; }
-/* UIKit keeps a lone word off the alert message's last line ("It can be reopened | on GitHub."). */
-.mobile .phone-pr-confirmation p { margin-block: 6px 18px; font-size: 15px; line-height: 20px; }
-.phone-pr-confirmation .confirm-tail, .reviewer-confirmation .confirm-tail { display: block; }
-.mobile .phone-pr-confirmation .confirm-tail { text-wrap: pretty; }
-.mobile .phone-pr-confirmation .reviewer-confirm-actions { display: grid; justify-content: stretch; }
-.mobile .phone-pr-confirmation button,
+.phone-pr-prompt .pilot-confirm-backdrop { background: #0002; }
 .mobile .merge-confirmation form button {
   min-height: 48px; padding: 6px 8px; border: 0; border-radius: 26px;
   color: var(--text); font-size: var(--phone-navigation-text-size); font-weight: 400;
 }
-.mobile .phone-pr-confirmation button,
 .mobile .merge-confirmation form :is(.primary, .negative) {
   background: var(--phone-pr-confirmation-action-fill);
 }
-.mobile .phone-pr-confirmation button.negative,
 .mobile .merge-bypass-confirmation form .negative {
   color: var(--phone-pr-confirmation-danger);
 }
-.mobile .phone-pr-confirmation [value="cancel"]:not(:focus-visible) { position: absolute; clip-path: inset(50%); }
 .mobile .detail .review-sheet { position: fixed; inset: auto 0 0; margin: 0; width: 100%; max-width: 100%; max-height: min(80dvh, 620px); overflow: auto; padding: 18px 16px max(20px, env(safe-area-inset-bottom)); border: 1px solid var(--review-rule); border-radius: 28px 28px 0 0; color: var(--text); background: var(--review-panel); }
 .mobile.detail .review-sheet.phone-material-surface {
   border-color: var(--phone-material-stroke); background: var(--phone-material-fill);
   box-shadow: var(--phone-material-shadow);
 }
-.review-sheet::backdrop { background: #0008; }
+.review-sheet::backdrop { background: var(--sheet-scrim-phone); }
 .detail .merge-confirmation {
   width: min(258px, calc(100vw - 32px)); margin: auto; padding: 17px 15px 14px;
-  color: var(--text); border: 1px solid color-mix(in srgb, var(--text) 15%, transparent);
-  border-radius: 26px; background: color-mix(in srgb, var(--panel) 91%, var(--text));
-  box-shadow: 0 12px 34px #0004;
+  color: var(--sheet-fg); border: 1px solid var(--sheet-border);
+  border-radius: 26px; background: var(--sheet-fill); box-shadow: var(--sheet-shadow);
+  -webkit-backdrop-filter: var(--sheet-blur); backdrop-filter: var(--sheet-blur);
 }
 .merge-confirmation h3 { margin: 2px 4px 8px; font-size: 13px; font-weight: 600; line-height: 1.3; }
 .merge-confirmation p { margin: 0 4px 14px; font-size: 13px; }
@@ -779,19 +772,12 @@ button.reviewer-chip:hover { color: var(--accent); }
 .desktop .detail .merge-confirmation form .primary { color: white; background: var(--accent); }
 .merge-confirmation form .secondary { background: color-mix(in srgb, var(--text) 8%, transparent); }
 .merge-confirmation form .negative { background: color-mix(in srgb, var(--danger) 16%, transparent); }
-.merge-confirmation::backdrop { background: #0004; }
-/* The Mac confirmation dims the window to about 45% of text brightness and 77% of the
-   background in dark mode: an overlay of rgb(22 22 22) at 61%. */
-.desktop .merge-confirmation::backdrop { background: light-dark(#0004, rgb(22 22 22 / 61%)); }
+.merge-confirmation::backdrop { background: var(--sheet-scrim); }
 .mobile .detail .merge-confirmation {
-  --merge-glass: #fff;
+  --merge-glass: var(--sheet-solid);
   inset: auto 0 calc(var(--tab-footprint) + 65px); width: var(--phone-pr-confirmation-width);
   margin-inline: auto; padding: 22px 14px 17px; overflow: visible;
-  border-radius: var(--phone-pr-confirmation-radius); background: color-mix(in srgb, var(--merge-glass) 93%, transparent);
-  backdrop-filter: blur(20px) saturate(1.35);
-}
-@media (prefers-color-scheme: dark) {
-  .mobile .detail .merge-confirmation { --merge-glass: #38383a; }
+  border-radius: var(--phone-pr-confirmation-radius); background: var(--sheet-fill);
 }
 .mobile .detail:has(.merge-confirmation[open]) .phone-actions [data-detail="mergeForm"].merge-prominent {
   background: color-mix(in srgb, var(--text) 45%, var(--panel)); color: var(--text);
@@ -801,7 +787,7 @@ button.reviewer-chip:hover { color: var(--accent); }
   content: ""; border-radius: 4px; transform: rotate(45deg); background: var(--merge-glass);
   pointer-events: none;
 }
-.mobile .merge-confirmation::backdrop { background: #0002; }
+.mobile .merge-confirmation::backdrop { background: var(--sheet-scrim-phone); }
 .mobile .merge-confirmation h3, .mobile .merge-confirmation > p { margin-inline: 14px; font-size: 16px; }
 .mobile .merge-confirmation h3:focus { outline: none; }
 .mobile .merge-confirmation > p { margin-block-end: 20px; color: var(--muted); }
@@ -814,9 +800,9 @@ button.reviewer-chip:hover { color: var(--accent); }
 .mobile .detail .phone-review-composer {
   inset: auto 8px var(--review-bottom, max(8px, calc(env(safe-area-inset-bottom) - 28px)));
   width: auto; height: calc(min(52dvh, 575px, var(--review-viewport-height, 100dvh) - 78px) - 3px); max-height: none; padding: 14px 12px 14px;
-  border: 1px solid #8886; border-radius: 37px;
-  background: light-dark(rgb(245 246 249 / 72%), rgb(100 100 102 / 70%));
-  -webkit-backdrop-filter: blur(20px) saturate(1.9); backdrop-filter: blur(20px) saturate(1.9);
+  border: 1px solid var(--sheet-border); border-radius: var(--sheet-radius-phone);
+  background: var(--sheet-fill);
+  -webkit-backdrop-filter: var(--sheet-blur); backdrop-filter: var(--sheet-blur);
   box-shadow: inset 0 1px 2px #fff3;
 }
 .mobile .detail .phone-review-composer.expanded {
@@ -830,7 +816,7 @@ button.reviewer-chip:hover { color: var(--accent); }
   content: ""; width: 58px; height: 4px; border-radius: 2px; background: #8889;
 }
 /* The review sheet dims the page behind it to about half (text 255 -> 133 in dark mode). */
-.phone-review-composer::backdrop { background: light-dark(#0004, rgb(0 0 0 / 48%)); }
+.phone-review-composer::backdrop { background: var(--sheet-scrim-phone); }
 .phone-review-composer form { height: 100%; display: flex; flex-direction: column; gap: 6px; }
 .phone-review-composer .composer-header {
   display: grid; grid-template-columns: minmax(75px, 1fr) auto minmax(75px, 1fr); align-items: center;
@@ -1225,7 +1211,9 @@ body:not(.mobile) .detail .file-list { border-inline-end: 1px solid var(--review
 .desktop .detail .file-scope > summary { padding-inline-end: 5px; }
 body.desktop .detail .file-list { padding: 0 0 8px; }
 .desktop .detail .mac-file-list { gap: 0; }
-.desktop .detail .file-tools { height: 16px; min-height: 0; margin: 8px 10px 6px; font-size: 12px; }
+/* One line that grows with reading zoom; a long summary truncates instead of running into the filter. */
+.desktop .detail .file-tools { flex-wrap: nowrap; min-height: 16px; margin: 8px 10px 6px; font-size: 12px; }
+.desktop .detail .file-tools > small { min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 /* File list header: caption text in a 6pt-padded field on secondary 12%. */
 .desktop .detail .file-filter {
   min-height: 0; gap: 6px; margin: 0 10px 8px; padding: 4px 6px; border: 0; border-radius: 6px;
@@ -1524,7 +1512,7 @@ body:not(.mobile) .detail .diff-row:has(.diff-comment) .diff-number { cursor: po
   padding: 0;
   overflow: hidden;
   border: 0;
-  border-radius: 36px 36px 0 0;
+  border-radius: var(--sheet-radius-phone) var(--sheet-radius-phone) 0 0;
   color: var(--text);
   background: var(--review-panel);
   font: 16px/1.35 system-ui, sans-serif;
@@ -1538,8 +1526,8 @@ body:not(.mobile) .detail .diff-row:has(.diff-comment) .diff-number { cursor: po
   height: calc(50dvh + 14px - var(--inline-drag-offset, 0px));
   border: 1px solid var(--review-rule);
   border-radius: 40px;
-  background: rgb(246 246 249 / 78%);
-  backdrop-filter: blur(18px) saturate(150%);
+  background: var(--sheet-fill);
+  -webkit-backdrop-filter: var(--sheet-blur); backdrop-filter: var(--sheet-blur);
 }
 @media (orientation: landscape) {
   .detail :is(.iphone-inline-sheet, .outdated-sheet)[open] {
@@ -1552,14 +1540,8 @@ body:not(.mobile) .detail .diff-row:has(.diff-comment) .diff-number { cursor: po
     right: max(8px, env(safe-area-inset-right));
   }
 }
-@media (prefers-color-scheme: dark) {
-  .detail :is(.iphone-inline-sheet, .outdated-sheet)[open]:not(.expanded) { background: rgb(56 56 58 / 62%); }
-}
-@media (prefers-reduced-transparency: reduce) {
-  .detail :is(.iphone-inline-sheet, .outdated-sheet)[open]:not(.expanded) { background: var(--review-panel); backdrop-filter: none; }
-}
 .detail :is(.iphone-inline-sheet, .outdated-sheet):focus { outline: none; }
-.iphone-inline-sheet::backdrop, .outdated-sheet::backdrop { background: #0007; }
+.iphone-inline-sheet::backdrop, .outdated-sheet::backdrop { background: var(--sheet-scrim-phone); }
 .iphone-inline-handle {
   display: grid;
   place-items: center;
@@ -1727,7 +1709,7 @@ body:not(.mobile) .detail .diff-row:has(.diff-comment) .diff-number { cursor: po
 }
 .diff-thread-reply button { min-height: 22px; padding: 2px 6px; border: 0; background: var(--review-panel); }
 .desktop .detail .diff-thread-reply button { min-height: 24px; padding-inline: 12px; }
-.desktop .detail .diff-thread-reply textarea { background: color-mix(in srgb, var(--patch-surface), #000 25%); border-color: color-mix(in srgb, var(--text) 10%, transparent); }
+.desktop .detail .diff-thread-reply textarea { background: color-mix(in srgb, var(--patch-surface), #000 25%); border-color: var(--chrome-pressed); }
 /* Diff thread: the collapsed resolved row is callout (12pt); the status label is caption semibold. */
 .desktop .detail details.diff-thread.resolved:not([open]) > summary { font-size: 12px; gap: 6px; }
 .desktop .detail .diff-thread > header { gap: 7px; }
@@ -1747,7 +1729,7 @@ body:not(.mobile) .detail .diff-row:has(.diff-comment) .diff-number { cursor: po
 }
 .desktop .detail .outdated-strip > summary { display: flex; align-items: center; gap: 6px; min-height: 22px; list-style: none; }
 .desktop .detail .outdated-strip > summary::-webkit-details-marker { display: none; }
-.desktop .detail .outdated-strip > summary > .ui-icon { width: 10px; height: 10px; transition: transform .15s; }
+.desktop .detail .outdated-strip > summary > .ui-icon { width: 10px; height: 10px; transition: transform var(--chrome-duration-fast); }
 .desktop .detail .outdated-strip[open] > summary > .ui-icon { transform: rotate(90deg); }
 .desktop .detail .file-heading [data-detail="toggleMarkdownPreview"] { flex: none; margin-inline-start: auto; color: var(--muted); }
 .desktop .detail .file-heading [data-detail="toggleMarkdownPreview"] + .file-bookmark { margin-inline-start: 0; }
@@ -1853,7 +1835,7 @@ body:not(.mobile) .detail .diff-row:has(.diff-comment) .diff-number { cursor: po
 .mac-review-composer .composer-ref { color: var(--muted); font-size: 12px; flex: 1; }
 .mac-review-composer .composer-preview { display: flex; align-items: center; flex-direction: row; gap: 6px; font-size: 12px; }
 .mac-review-composer .composer-preview input { appearance: none; width: 26px; height: 15px; border-radius: 8px; background: color-mix(in srgb, var(--muted) 35%, transparent); position: relative; margin: 0; }
-.mac-review-composer .composer-preview input::after { content: ""; position: absolute; inset: 1px auto 1px 1px; width: 13px; border-radius: 50%; background: #fff; transition: transform .1s; }
+.mac-review-composer .composer-preview input::after { content: ""; position: absolute; inset: 1px auto 1px 1px; width: 13px; border-radius: 50%; background: #fff; transition: transform var(--chrome-duration-fast); }
 .mac-review-composer .composer-preview input:checked { background: var(--accent); }
 .mac-review-composer .composer-preview input:checked::after { transform: translateX(11px); }
 .mac-review-composer form { flex: 1; display: flex; flex-direction: column; min-height: 0; }
@@ -1932,7 +1914,7 @@ body:not(.mobile) .detail .diff-row:has(.diff-comment) .diff-number { cursor: po
 .desktop .detail .thread-card { padding: 8px min(8px, 5%); border-radius: 6px; background: color-mix(in srgb, var(--muted) 7%, transparent); }
 .desktop .detail .thread-card > summary { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; min-width: 0; list-style: none; cursor: default; font-size: 10px; overflow-wrap: anywhere; }
 .desktop .detail .thread-card > summary::-webkit-details-marker { display: none; }
-.desktop .detail .thread-card > summary > .ui-icon:first-child { width: 9px; height: 9px; color: var(--muted); transition: transform .12s; }
+.desktop .detail .thread-card > summary > .ui-icon:first-child { width: 9px; height: 9px; color: var(--muted); transition: transform var(--chrome-duration-fast); }
 .desktop .detail .thread-card[open] > summary > .ui-icon:first-child { transform: rotate(90deg); }
 .desktop .detail .thread-card-line { font-weight: 500; }
 .desktop .detail .thread-card-status { display: inline-flex; align-items: center; gap: 4px; color: var(--pink); font-weight: 600; }
@@ -1957,3 +1939,9 @@ body:not(.mobile) .detail .diff-row:has(.diff-comment) .diff-number { cursor: po
 .desktop .detail .thread-card-reply button { max-width: 100%; padding-inline: min(12px, 10%); white-space: normal; overflow-wrap: anywhere; }
 .desktop .detail .unresolved-threads { margin-bottom: 14px; }
 .desktop .detail .thread-card-reply textarea { flex-basis: min(12ch, 100%); background: color-mix(in srgb, var(--text) 7%, transparent); }
+
+/* A control running its command shows as busy; the section's own disabled state is Vue's to set. */
+.detail button[aria-busy="true"] { opacity: .55; pointer-events: none; }
+
+/* A Vue component mounted into a diff item draws inside this placeholder without a box of its own. */
+.diff-slot { display: contents; }

@@ -22,10 +22,7 @@ function sync({id, serial: next, pointer}) {
   } else {
     delete page.dataset.labelPointer;
   }
-  if (id) {
-    void picker.open(id);
-    document.querySelector("[data-label-done]")?.focus({preventScroll: true});
-  }
+  if (id) void picker.open(id);
 }
 
 await listen("desktop://label-panel", ({payload}) => sync(payload));

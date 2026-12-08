@@ -1,3 +1,4 @@
+.ticket-view, .ticket-panel .ticket-icon { display: contents; }
 .detail .ticket-panel {
   display: grid; align-content: start; gap: 18px; max-width: none; min-width: 0;
   padding: 4px 2px; container: ticket / inline-size;
@@ -26,20 +27,16 @@
   background: transparent; text-align: start;
 }
 .ticket-menu-trigger[aria-expanded="true"] { opacity: .72; }
-.ticket-popup {
-  position: fixed; inset: auto; margin: 0; width: max-content; max-width: calc(100vw - 12px);
-  padding: 4px 6px; border: 1px solid #8885; border-radius: 12px; overflow: auto;
-  background: light-dark(rgb(247 247 247 / 94%), rgb(58 59 59 / 95%)); color: var(--text);
-  -webkit-backdrop-filter: blur(12px) saturate(1.2); backdrop-filter: blur(12px) saturate(1.2);
-  box-shadow: 0 6px 17px #0005, inset 0 1px 4px #fff2;
-  font-size: 13px;
+.pilot-row-menu:has(.ticket-picker-item) { overscroll-behavior: contain; }
+.pilot-row-menu .ticket-picker-item[role="menuitemcheckbox"] {
+  display: flex; align-items: center; justify-content: space-between; gap: 8px;
+  min-height: 25px; padding: 3px 10px; border-radius: 7px;
+  overflow-wrap: anywhere;
 }
-.ticket-popup button {
-  display: block; width: 100%; min-height: 24px; padding: 3px 9px;
-  border: 0; border-radius: 5px; background: transparent; text-align: start; overflow-wrap: anywhere;
+.pilot-row-menu .ticket-picker-item[role="menuitemcheckbox"]:is([data-highlighted], :focus-visible) {
+  outline: 1px solid Highlight; background: Highlight; color: HighlightText;
 }
-.ticket-popup button:is(:hover, :focus-visible) { background: var(--accent); color: white; outline: none; }
-.ticket-popup hr { width: auto; border-color: #8885; margin: 5px 9px; }
+.pilot-row-menu .ticket-picker-item[aria-checked="true"] [data-slot="itemTrailing"]::after { content: "✓" / ""; }
 .ticket-pill {
   display: inline-block; min-width: 0; padding: 1px 6px; border-radius: 4px;
   color: var(--text);
@@ -178,14 +175,12 @@
 .ticket-date [data-ticket-action="clearDue"] .ui-icon circle { fill: currentColor; stroke: none; }
 .ticket-date [data-ticket-action="clearDue"] .ui-icon path { stroke: var(--detail); stroke-width: 1.3; }
 .mobile .ticket-panel { padding: 16px; }
-.mobile .ticket-menu-trigger, .mobile .ticket-popup button { -webkit-tap-highlight-color: transparent; }
-.mobile .ticket-popup {
+.mobile .ticket-menu-trigger, .mobile .ticket-picker-item { -webkit-tap-highlight-color: transparent; }
+.mobile .pilot-row-menu:has(.ticket-picker-item) {
   width: var(--phone-menu-width); padding: 9px 23px; border-radius: var(--phone-menu-radius);
   font-size: calc(var(--phone-menu-label-size) * var(--reading-type-scale, 1));
 }
-.mobile .ticket-popup button { min-height: var(--phone-menu-row-height); padding: 4px; border-radius: 12px; }
-.mobile .ticket-popup button:hover:not(:focus-visible) { background: transparent; color: inherit; }
-.mobile .ticket-popup hr { margin: 10px 0; }
+.mobile .pilot-row-menu .ticket-picker-item { min-height: var(--phone-menu-row-height); padding: 4px; border-radius: 12px; }
 .mobile .ticket-fields, .mobile .ticket-pair { row-gap: 9px; }
 .mobile .ticket-fields { font-size: calc(16px * var(--reading-type-scale, 1)); line-height: 1.2; }
 /* The ticket description takes the iOS body style (17pt). */

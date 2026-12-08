@@ -26,6 +26,17 @@ const SEARCH_INDEX_GRACE: i64 = 120;
 const COMMIT_FILES_CAP: usize = 40;
 const CHECK_WATCH_INTERVAL: Duration = Duration::from_secs(15);
 
+/// "0.1.29 (777731)" for a release, "0.1.0" for a local build. The release sets the version
+/// through Tauri's config and the build number through XC_BUILD, so Cargo's version is only the
+/// fallback without an app (tests).
+fn app_version(app: Option<&AppHandle>) -> String {
+    let version = app.map_or_else(|| env!("CARGO_PKG_VERSION").to_owned(), |app| app.package_info().version.to_string());
+    match option_env!("XC_BUILD").filter(|build| !build.is_empty()) {
+        Some(build) => format!("{version} ({build})"),
+        None => version,
+    }
+}
+
 fn saved_filters(stored: &Stored) -> Vec<SavedFilter<&str>> {
     let mut filters: Vec<_> = triage::BUILTIN_FILTERS
         .into_iter()
@@ -1643,6 +1654,7 @@ impl Engine {
             "linearConfigured":state.linear_configured,
             "oauthAvailable":github_credentials::client_id().is_some(),
             "whatsNewAvailable":!crate::whats_new::bundled().is_empty(),
+            "appVersion":app_version(self.0.app.as_ref()),
             "syncedAt":state.stored.synced_at,
             "syncError":state.error,
             "credentialMissing":credential_missing,

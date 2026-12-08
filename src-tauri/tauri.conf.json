@@ -1,10 +1,12 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
   "productName": "MergeRight",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "identifier": "com.fitzgeraldweb.mergeright",
   "build": {
-    "frontendDist": "../ui"
+    "frontendDist": "../web/dist",
+    "beforeBuildCommand": "npm run build",
+    "beforeDevCommand": { "script": "npm run build", "wait": true }
   },
   "app": {
     "withGlobalTauri": true,

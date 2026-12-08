@@ -93,7 +93,7 @@ From an Ubuntu 24.04 desktop session, install Rust, then run these commands from
 ```sh
 sudo apt update
 sudo apt install build-essential cmake file pkg-config libwebkit2gtk-4.1-dev \
-  libxdo-dev libssl-dev libayatana-appindicator3-dev librsvg2-dev libsecret-1-dev gnome-keyring
+  libssl-dev libayatana-appindicator3-dev librsvg2-dev libsecret-1-dev gnome-keyring
 cargo install tauri-cli --version '^2' --locked
 cargo tauri build --debug -- --locked
 sudo apt install ./src-tauri/target/debug/bundle/deb/*.deb
@@ -185,7 +185,8 @@ On Android, the suite runs a shorter phone flow: tabs, search, a pull request an
 ```sh
 export JAVA_HOME="/Applications/Android Studio.app/Contents/jbr/Contents/Home"
 export ANDROID_HOME="$HOME/Library/Android/sdk" NDK_HOME="$ANDROID_HOME/ndk/<version>"
-(cd src-tauri && MERGERIGHT_ANDROID_DEMO=1 cargo tauri android build --debug --apk --target aarch64)
+npm --prefix web ci   # once; run the build from the repository root so Tauri finds web/package.json
+MERGERIGHT_ANDROID_DEMO=1 cargo tauri android build --debug --apk --target aarch64
 python3 tests/desktop-smoke.py --android --native-driver /path/to/chromedriver \
   src-tauri/gen/android/app/build/outputs/apk/universal/debug/app-universal-debug.apk
 ```

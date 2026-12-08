@@ -2,6 +2,70 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
 import { createDetail } from "../ui/detail.js";
+import { authorMonogram, commentAuthor, conversationView, inlineCommentTime } from "../ui/detail-model-conversation.js";
+import { composerHeading } from "../ui/diff-comment.js";
+import { checksView, rankBadge, rankLines, relativeAge, source, tabEntries, ticketSnapshot } from "../ui/detail-model.js";
+import { emptyFileList, fileListView, fileStepperView, filesNotice, reviewingChanges, scopeBanner, scopedFiles } from "../ui/detail-model-files.js";
+import { changeWalkView, diffTools, outdatedSummary, outdatedThreads } from "../ui/detail-model-diff.js";
+import { composerView } from "../ui/detail-model-drafts.js";
+import { actionBarView, mergeConfirmationView, securityBannerView } from "../ui/detail-model-merge.js";
+import { failuresView, loadStatusView, navigationView, overviewView, reviewersView, stackView } from "../ui/detail-model-phone.js";
+import { reviewerRoster, reviewerStatuses } from "../ui/reviewer-picker.js";
+import { paneLayout } from "../ui/detail-model-layout.js";
+
+// DetailPane.vue draws every section from the shared detail state (ui/components), and Node cannot load
+// Vue. paneLayout() says which sections the pane draws, in order; the sections' own views come from the
+// models, read through the state.
+function sectionsOf(state) {
+  const layout = paneLayout(state);
+  if (!layout.selected) return [];
+  return [
+    layout.mobile && "phoneNavigation",
+    layout.chrome && ["header", "banners", "actionBar"], layout.inlineComposer && "reviewComposer", layout.chrome && "tabs",
+    layout.phoneDiff && ["diffFind", "outdated", "diffMenu"],
+    layout.overview && ["header", "banners", "phoneOverview"], layout.panel,
+    layout.status && "loadStatus", layout.footerActions && "actionBar", layout.stepper && "fileStepper",
+    layout.commentForm && "commentForm", layout.sheet === "merge" ? "mergeConfirmation" : layout.sheet && "reviewComposer",
+    layout.outdatedSheet && "outdatedSheet",
+  ].flat().filter(Boolean);
+}
+const shows = (open, name) => open.sections().includes(name);
+// The header, tab strip, checks list, conversation and phone sections are Vue sections (ui/components), which Node cannot
+// load. These read what they render from the shared detail state through ui/detail-model.js.
+const selectedTab = open => tabEntries(open.state).find(tab => tab.selected)?.id;
+// The Files list, its banner and notices are Vue sections too; these read the same model.
+const listed = open => fileListView(open.state).listed.map(file => file.path);
+const filesNoticeFor = ({ state }) => {
+  const files = scopedFiles(state);
+  return filesNotice(state, files.length, files.some(file => file.path === state.path));
+};
+// The diff's search bar, change walk, options and outdated bar and sheet are Vue sections too. So are the notes
+// under its rows (threads, queued comments, the composer): open.slots(kind) reads what the diff would mount.
+const fileCount = open => changeWalkView(open.state).count;
+const outdatedSheet = open => open.state.outdatedSheetPath
+  ? outdatedThreads(open.state, open.state.outdatedSheetPath) : [];
+const noteThreads = open => open.slots("notes").flatMap(slot => slot.props.existing.map(entry => entry.thread.id));
+const toolFor = (open, path, action) => diffTools(open.state, scopedFiles(open.state).find(file => file.path === path)).find(tool => tool.action === action);
+const conversation = open => conversationView(open.state);
+const overview = open => overviewView(open.state, source(open.state));
+const verdictRows = open => { const { verdict } = overview(open); return [...verdict.loud, ...verdict.quiet]; };
+const navigation = open => navigationView(open.state, source(open.state));
+const stackCards = open => stackView(open.state).cards?.map(card => card.item.id);
+// The action bar, merge sheet and security banner are Vue sections too: tests read the buttons
+// the action bar draws (a ReviewButton spec each) and the sheet and banner views from the model.
+const bar = open => actionBarView(open.state);
+function buttons(open) {
+  const view = bar(open);
+  if (!view) return [];
+  if (view.finished) return [view.merge];
+  const row = view.mobile ? [view.main, view.secondaryApprove, view.requestChanges]
+    : [view.approve, view.main, view.merge, view.stackLink, ...view.choices?.items ?? []];
+  return [...row, view.updateBranch, view.queueAction, ...view.menu.flatMap(item => item.methods?.items ?? [item])]
+    .filter(item => item && item !== "hr");
+}
+const find = (open, action, value) => buttons(open).find(item => item.action === action && (value === undefined || item.value === value));
+const prominentMerge = open => buttons(open).some(item => item.kind?.includes("merge-prominent"));
+const checkRows = open => checksView(open.state).groups.flatMap(([, rows]) => rows);
 
 function detailScreen(platform, firstDetailTab, focused = false, engineOverride, onSelect, gestures) {
   const classes = new Set([platform]);
@@ -32,13 +96,20 @@ function detailScreen(platform, firstDetailTab, focused = false, engineOverride,
       linear: id === linkedId ? { title: "A linked issue" } : null,
     })),
   });
+  // The diff body is drawn by hunkwork into a Vue island, which Node does not mount: read it as one string.
+  const paint = () => element.innerHTML + view.diffHtml();
   const open = async (id, row, route) => {
     await view.open(id, row, route);
-    return element.innerHTML;
+    return paint();
   };
-  open.html = () => element.innerHTML;
+  open.html = paint;
+  // The Vue components the diff would mount: [{ kind, props }], read from the Node path's placeholders.
+  open.slots = kind => view.diffSlots().filter(slot => !kind || slot.kind === kind);
+  open.sections = () => sectionsOf(view.state);
+  open.layout = () => paneLayout(view.state);
   open.query = (query) => { element.querySelector = query; };
   open.queryAll = (query) => { element.querySelectorAll = query; };
+  open.state = view.state;
   open.applyChecks = view.applyChecks;
   open.refreshCheckDurations = view.refreshCheckDurations;
   open.shortcut = view.shortcut;
@@ -50,16 +121,121 @@ function detailScreen(platform, firstDetailTab, focused = false, engineOverride,
     const control = { dataset: { detail, value } };
     handlers.get("click")({ target: { closest: () => control } });
     await new Promise(resolve => setImmediate(resolve));
-    return element.innerHTML;
+    return paint();
   };
   open.dispatch = async (type, event) => {
     handlers.get(type)(event);
     await new Promise(resolve => setImmediate(resolve));
-    return element.innerHTML;
+    return paint();
   };
   open.linkIssue = (id) => { linkedId = id; };
   return open;
 }
+
+for (const platform of ["desktop", "mobile"]) test(`${platform} Close PR confirms the selected fixture and ignores a stale answer`, async () => {
+  const writes = [];
+  const prompts = [];
+  let answer;
+  let pendingBundle;
+  let releaseBundle;
+  let failure;
+  let head = "original";
+  const bundle = {
+    confirmAction(options) {
+      prompts.push(options);
+      return new Promise(resolve => { answer = resolve; });
+    },
+  };
+  const open = detailScreen(platform, "conversation", false, async (action, payload) => {
+    if (action === "write") writes.push(payload);
+    if (action !== "detail") return null;
+    return { pr: { id: payload.id, repo: "fixture/repo", number: 7, title: "Fixture PR", author: "reviewer", updatedSha: head } };
+  }, undefined, {
+    loadPilot: () => {
+      if (failure === "missing") return undefined;
+      if (failure === "mount") return { confirmAction: async () => { throw new Error("Mount failed"); } };
+      return pendingBundle ?? bundle;
+    },
+  });
+  const summary = {
+    isConnected: true, focus() {},
+    getBoundingClientRect: () => ({ left: 350, top: 600, height: 36 }),
+  };
+  const position = new Map();
+  const containers = [];
+  globalThis.document.createElement = () => ({
+    style: { setProperty: (key, value) => position.set(key, value) },
+    remove() { this.removed = true; },
+  });
+  globalThis.document.body.append = container => containers.push(container);
+  const elements = new Map([
+    [".pr-action-menu > summary", summary],
+  ]);
+  open.query(selector => elements.get(selector));
+  const menu = { open: true, querySelector: () => summary };
+  const control = {
+    dataset: { detail: "close" },
+    closest: selector => selector.includes(".pr-action-menu") ? menu : null,
+  };
+  const click = () => open.dispatch("click", { target: { closest: () => control } });
+  const flush = () => new Promise(resolve => setImmediate(resolve));
+
+  await open("fixture-a");
+  failure = "missing";
+  await click();
+  assert.match(open.state.message, /Could not open the confirmation/);
+  failure = "mount";
+  await click();
+  assert.match(open.state.message, /Mount failed/);
+  assert.deepEqual(writes, []);
+  failure = undefined;
+
+  await click();
+  assert.equal(menu.open, false);
+  assert.deepEqual(prompts[0], {
+    title: "Close fixture/repo #7?", description: "Fixture PR\nIt can be reopened on GitHub.",
+    confirmLabel: "Close pull request", destructive: true, trigger: summary,
+    ...(platform === "mobile" ? { presentation: "mobile", dismissOnOutside: true, container: containers.at(-1) } : {}),
+  });
+  if (platform === "mobile") {
+    assert.match(containers.at(-1).className, /phone-pr-prompt-beside/);
+    assert.equal(position.get("--pr-prompt-x"), "350px");
+    assert.equal(position.get("--pr-prompt-y"), "618px");
+  }
+  answer(false);
+  await flush();
+  assert.deepEqual(writes, []);
+
+  pendingBundle = new Promise(resolve => { releaseBundle = resolve; });
+  await click();
+  await open("fixture-b");
+  releaseBundle(bundle);
+  pendingBundle = undefined;
+  await flush();
+  assert.equal(prompts.length, 1);
+
+  await click();
+  await open("fixture-a");
+  await open("fixture-b");
+  answer(true);
+  await flush();
+  assert.deepEqual(writes, []);
+
+  await click();
+  head = "new-head";
+  await open("fixture-b", { updatedSha: head });
+  answer(true);
+  await flush();
+  assert.deepEqual(writes, []);
+
+  await click();
+  await click();
+  assert.equal(prompts.length, 4);
+  answer(true);
+  await flush();
+  assert.deepEqual(writes, [{ id: "fixture-b", kind: "close" }]);
+  assert.ok(containers.every(container => container.removed));
+});
 
 test("phone detail swipes request the next or previous PR without taking over back, scrolling, or controls", async (t) => {
   const actions = [];
@@ -105,32 +281,42 @@ test("swiping to a re-review keeps its overview open", async () => {
     pr: { id, updatedSha: "new", rerequested: true },
     files: [{ path: "example.js", patch: "@@ -1 +1 @@\n-old\n+new" }],
   } : null);
-  assert.match(await open("tapped"), /data-detail="backDetail"/);
-  assert.match(await open("swiped", undefined, { id: "swiped", overview: true }), /class="phone-files-link"/);
+  await open("tapped");
+  assert.equal(navigation(open).back.action, "backDetail");
+  await open("swiped", undefined, { id: "swiped", overview: true });
+  assert.ok(shows(open, "phoneOverview"));
 });
 
 for (const platform of ["desktop", "mobile"]) {
   test(platform + " opens a deep-linked Linear ticket even when its pull request is already open", async () => {
     const open = detailScreen(platform, "conversation", true);
-    assert.match(await open("linked", undefined, { ticket: true }), /class="review-block ticket-panel"/);
-    assert.doesNotMatch(await open.click("tab", "conversation"), /class="review-block ticket-panel"/);
-    assert.match(await open("linked", undefined, { ticket: true }), /class="review-block ticket-panel"/);
+    await open("linked", undefined, { ticket: true });
+    assert.ok(shows(open, "ticket"));
+    await open.click("tab", "conversation");
+    assert.ok(!shows(open, "ticket"));
+    await open("linked", undefined, { ticket: true });
+    assert.ok(shows(open, "ticket"));
   });
 
   test(platform + " opens linked issues and falls back for an unlinked PR", async () => {
     const open = detailScreen(platform, "ticket");
-    const linked = await open("linked");
-    assert.match(linked, /class="review-block ticket-panel"/);
-    assert.match(linked, /aria-selected="true" data-detail="tab" data-value="ticket"/);
-    assert.ok(linked.indexOf('data-value="ticket"') < linked.indexOf('data-value="conversation"'));
-    const unlinked = await open("unlinked");
-    assert.doesNotMatch(unlinked, /class="review-block ticket-panel"|data-value="ticket"/);
-    assert.match(unlinked, /A pull request description/);
-    if (platform === "desktop") assert.match(unlinked, /class="desktop-comment"/);
+    await open("linked");
+    assert.ok(shows(open, "ticket"));
+    if (platform === "desktop") {
+      assert.deepEqual(tabEntries(open.state).slice(0, 2).map(tab => [tab.id, tab.selected]), [["ticket", true], ["conversation", false]]);
+    } else {
+      assert.deepEqual(overview(open).tabs.map(tab => [tab.id, tab.selected]), [["ticket", true], ["conversation", false]]);
+    }
+    await open("unlinked");
+    assert.ok(!shows(open, "ticket"));
+    if (platform === "mobile") assert.deepEqual(overview(open).tabs, []);
+    assert.ok(!tabEntries(open.state).some(tab => tab.id === "ticket"));
+    assert.equal(conversation(open).body, "A pull request description");
+    if (platform === "desktop") assert.ok(shows(open, "commentForm"));
   });
 }
 
-test("Mac file stepping preserves focus and the selected range in the scoped file filter", async () => {
+test("Mac file stepping stays inside the scoped file filter", async () => {
   const paths = ["keep-a.js", "omit-b.js", "keep-c.js"];
   const open = detailScreen("desktop", "files", false, async action => action === "detail" ? {
     pr:{id:"p"}, preferences:{firstDetailTab:"files"},
@@ -139,14 +325,11 @@ test("Mac file stepping preserves focus and the selected range in the scoped fil
   await open("p");
   const matches = selector => selector.includes("[data-file-filter]");
   await open.dispatch("input", {target:{value:"keep", matches}});
-  const calls = [];
-  open.query(selector => selector === "[data-file-filter]" ? {
-    focus:opts=>calls.push(opts), setSelectionRange:(...range)=>calls.push(range),
-  } : null);
-  document.activeElement = {matches, selectionStart:1, selectionEnd:3, selectionDirection:"backward"};
+  // The filter field persists across the repaint, so focus and selection stay in the browser
+  // contract (detail-files.spec.js).
   await open.shortcut("nextFile");
-  assert.match(open.html(), /data-value="keep-c.js" title="keep-c.js" aria-current="true"/);
-  assert.deepEqual(calls, [{preventScroll:true}, [1,3,"backward"]]);
+  assert.equal(open.state.path, "keep-c.js");
+  assert.deepEqual(listed(open), ["keep-a.js", "keep-c.js"]);
 });
 
 test("the Mac file filter narrows the diff stream but keeps the open file", async () => {
@@ -155,11 +338,13 @@ test("the Mac file filter narrows the diff stream but keeps the open file", asyn
     pr:{id:"p"}, preferences:{firstDetailTab:"files"},
     files:paths.map(path=>({path,patch:"@@ -1 +1 @@\n-old\n+new"})),
   } : null);
-  assert.match(await open("p"), /class="diff-file-count">4 files</);
+  await open("p");
+  assert.equal(fileCount(open), 4);
   const matches = selector => selector.includes("[data-file-filter]");
-  assert.match(await open.dispatch("input", {target:{value:"keep", matches}}), /class="diff-file-count">2 files</);
+  await open.dispatch("input", {target:{value:"keep", matches}});
+  assert.equal(fileCount(open), 2);
   await open.click("file", "omit-b.js");
-  assert.match(open.html(), /class="diff-file-count">3 files</);
+  assert.equal(fileCount(open), 3);
 });
 
 test("an outdated anchored thread stays in changed-code comments on Mac and iPhone", async () => {
@@ -172,26 +357,34 @@ test("an outdated anchored thread stays in changed-code comments on Mac and iPho
       comments:[{author:"reviewer", body:"On earlier code", createdAt, url}]}],
   } : null;
   const mac = detailScreen("desktop", "files", false, fixture);
-  const macDiff = await mac("p");
-  assert.match(macDiff, /outdated-strip[\s\S]*On earlier code/);
+  await mac("p");
+  const [strip] = mac.slots("outdated");
+  assert.equal(strip.props.summary.threads[0].comments[0].body, "On earlier code");
   const phone = detailScreen("mobile", "files", false, fixture);
   await phone("p");
   await phone.click("tab", "files");
   const diff = await phone.click("file", file.path);
-  assert.match(diff, /class="outdated-bar"/);
-  const sheet = await phone.click("inlineForm", "RIGHT:1");
-  assert.doesNotMatch(sheet, /iphone-inline-sheet[\s\S]*On earlier code/);
-  const changed = await phone.click("outdated");
-  for (const markup of [macDiff, changed]) {
+  assert.equal(outdatedSummary(phone.state, file.path).title, "1 comment on changed code");
+  await phone.click("inlineForm", "RIGHT:1");
+  assert.deepEqual(phone.slots("notes")[0].props.sheet.threads, []);
+  await phone.click("outdated");
+  assert.equal(phone.state.outdatedSheetPath, file.path);
+  const [changed] = outdatedSheet(phone);
+  assert.equal(changed.id, "aged");
+  for (const comment of [strip.props.summary.threads[0].comments[0], changed.comments[0]]) {
+    const markup = inlineCommentTime(comment, false);
     assert.ok(markup.includes(`<time datetime="${createdAt}" title="`));
     assert.match(markup, /<a href="https:\/\/example\.test\/comment"[^>]*>1m<\/a><\/time>/);
   }
 });
 
 test("Mac respects a saved Conversation preference and opens Files in focus mode", async () => {
-  assert.match(await detailScreen("desktop", "conversation")("linked"),
-    /aria-selected="true" data-detail="tab" data-value="conversation"/);
-  assert.match(await detailScreen("desktop", "conversation", true)("linked"), /aria-label="Filter path"/);
+  const saved = detailScreen("desktop", "conversation");
+  await saved("linked");
+  assert.equal(selectedTab(saved), "conversation");
+  const focused = detailScreen("desktop", "conversation", true);
+  await focused("linked");
+  assert.equal(paneLayout(focused.state).panel, "files");
 });
 
 test("Mac diff bylines and collapsed summaries use display names and fall back to the login", async () => {
@@ -204,15 +397,14 @@ test("Mac diff bylines and collapsed summaries use display names and fall back t
       {author:"missing_name", authorName:"", body:"Second comment"},
     ]}],
   } : null;
-  const mac = await detailScreen("desktop", "files", false, fixture)("p");
-  assert.match(mac, /Resolved — A\u0301da-Lovelace: First comment/);
-  assert.match(mac, /title="A\u0301da-Lovelace" aria-hidden="true">A\u0301L<\/span><strong>A\u0301da-Lovelace<\/strong>/);
-  assert.match(mac, /title="missing_name" aria-hidden="true">MN<\/span><strong>missing_name<\/strong>/);
-
-  const phone = detailScreen("mobile", "files", false, fixture);
-  await phone("p");
-  await phone.click("tab", "files");
-  assert.match(await phone.click("file", path), /Resolved — ada-login: First comment/);
+  const mac = detailScreen("desktop", "files", false, fixture);
+  await mac("p");
+  const [first, second] = mac.slots("notes")[0].props.existing[0].thread.comments;
+  assert.equal(commentAuthor(first, true), "A\u0301da-Lovelace");
+  assert.equal(authorMonogram(commentAuthor(first, true)), "A\u0301L");
+  assert.equal(commentAuthor(second, true), "missing_name");
+  assert.equal(authorMonogram(commentAuthor(second, true)), "MN");
+  assert.equal(commentAuthor(first, false), "ada-login");
 });
 
 test("Mac opens Stack and walks it bottom-up without replacing the target's usual tab", async () => {
@@ -228,16 +420,16 @@ test("Mac opens Stack and walks it bottom-up without replacing the target's usua
   });
   await open("top");
   await open.shortcut("stack");
-  assert.match(open.html(), /data-detail="walkStack"[^>]*>Start at #1/);
-  assert.deepEqual([...open.html().matchAll(/data-detail="openPR" data-value="([^"]+)"/g)].map(match => match[1]),
-    ["bottom", "middle", "top"]);
+  assert.ok(shows(open, "stack"));
+  assert.equal(stackView(open.state).walk, "Start at #1");
+  assert.deepEqual(stackCards(open), ["bottom", "middle", "top"]);
   assert.deepEqual(selected, []);
 
   await open.shortcut("stack");
   assert.deepEqual(selected, ["bottom"]);
-  assert.match(open.html(), /aria-selected="true" data-detail="tab" data-value="conversation"/);
+  assert.equal(selectedTab(open), "conversation");
   await open.shortcut("stack");
-  assert.match(open.html(), /data-detail="walkStack"[^>]*>Review #2 next/);
+  assert.equal(stackView(open.state).walk, "Review #2 next");
   await open.click("walkStack");
   assert.deepEqual(selected, ["bottom", "middle"]);
   await open.shortcut("stack");
@@ -248,13 +440,13 @@ test("Mac opens Stack and walks it bottom-up without replacing the target's usua
 
   await open("standalone");
   await open.shortcut("stack");
-  assert.doesNotMatch(open.html(), /review-stack|data-detail="walkStack"/);
+  assert.equal(stackView(open.state).empty, true);
 
   const phone = detailScreen("mobile", "conversation", false, fixture,
     () => assert.fail("Mac-only stack shortcut selected an iPhone pull request"));
   await phone("top");
   await phone.shortcut("stack");
-  assert.doesNotMatch(phone.html(), /review-stack|data-detail="walkStack"/);
+  assert.ok(!shows(phone, "stack"));
 });
 
 for (const platform of ["desktop", "mobile"]) {
@@ -272,19 +464,25 @@ for (const platform of ["desktop", "mobile"]) {
       };
     }, id => selected.push(id));
     const html = await open("child");
-    assert.match(html, /data-detail="openPR" data-value="base"/);
-    assert.match(html, platform === "mobile" ? /Merge #1 first/ : /Open #1 to merge first/);
-    assert.doesNotMatch(html, /data-detail="mergeForm"[^>]*data-value="squash"/);
+    // The phone's stack link is a verdict row; the Mac's is an action bar button.
+    if (platform === "mobile") {
+      const link = verdictRows(open).find(row => row.kind === "merge").link;
+      assert.deepEqual([link.id, link.value], ["base", "Merge #1 first"]);
+    } else assert.equal(find(open, "openPR", "base").title, "Open #1 to merge first");
+    assert.equal(find(open, "mergeForm", "squash"), undefined);
     await open.click("mergeForm", "squash");
     assert.ok(!actions.includes("mergePreview"));
     await open.click("openPR", "base");
     assert.deepEqual(selected, ["base"]);
-    assert.match(await open("base"), /data-detail="mergeForm"/);
+    await open("base");
+    assert.ok(find(open, "mergeForm"));
   });
 }
 
 test("iPhone uses Linear regardless of the Mac preference", async () => {
-  assert.match(await detailScreen("mobile", "files")("linked"), /class="review-block ticket-panel"/);
+  const phone = detailScreen("mobile", "files");
+  await phone("linked");
+  assert.ok(shows(phone, "ticket"));
 });
 
 test("Mac detail shows re-review and prior approval beside the review actions", async () => {
@@ -295,10 +493,13 @@ test("Mac detail shows re-review and prior approval beside the review actions", 
   } : null;
   const mac = detailScreen("desktop", "conversation", false, fixture);
   for (const id of ["asked", "new-head"]) {
-    const html = await mac(id);
-    assert.match(html, /class="review-rerequested"[^>]*aria-label="Your re-review was requested"[^]*?class="review-control approve-action approved"/);
+    await mac(id);
+    assert.equal(bar(mac).rerequested, true);
+    assert.equal(bar(mac).approve.kind, "approve-action approved");
   }
-  assert.doesNotMatch(await mac("fresh"), /review-rerequested|approve-action approved/);
+  await mac("fresh");
+  assert.equal(bar(mac).rerequested, false);
+  assert.equal(bar(mac).approve.kind, "approve-action");
 });
 
 test("iPhone shows the re-review indicator on the pull request overview", async () => {
@@ -308,15 +509,17 @@ test("iPhone shows the re-review indicator on the pull request overview", async 
     ranked: { tier: id === "new-head" ? 3 : 5 },
     files: [{ path, patch: "@@ -1 +1 @@\n-old\n+new" }],
   } : null);
-  const indicator = /class="phone-files-link"[^]*?<\/button>\s*<div class="phone-verdict">\s*<div class="verdict-row phone-rerequested">[^]*?<span>Re-review requested<\/span><\/div>\s*<button class="verdict-row quiet-verdict"/;
-  assert.match(await open("asked"), indicator);
-  assert.doesNotMatch(await open.click("tab", "files"), /phone-rerequested/);
-  assert.doesNotMatch(await open.click("file", path), /phone-rerequested/);
+  const indicator = async html => { await html; return shows(open, "phoneOverview") && overview(open).verdict.rereview; };
+  assert.equal(await indicator(open("asked")), true);
+  await open.click("tab", "files");
+  assert.ok(!shows(open, "phoneOverview"));
+  await open.click("file", path);
+  assert.ok(!shows(open, "phoneOverview"));
   await open.click("backFiles");
-  assert.match(await open.click("backDetail"), indicator);
-  assert.match(await open("new-head"), indicator);
-  assert.doesNotMatch(await open("fresh"), /phone-rerequested/);
-  assert.doesNotMatch(await open("merged"), /phone-rerequested/);
+  assert.equal(await indicator(open.click("backDetail")), true);
+  assert.equal(await indicator(open("new-head")), true);
+  assert.equal(await indicator(open("fresh")), false);
+  assert.equal(await indicator(open("merged")), false);
 });
 
 test("iPhone expands quiet status after Files in review, check, and merge order", async () => {
@@ -329,12 +532,19 @@ test("iPhone expands quiet status after Files in review, check, and merge order"
       checks: [{state: "success"}, {state: "success"}, {state: "success"}],
     };
   });
-  const collapsed = await open("review");
-  assert.match(collapsed, /phone-files-link[\s\S]*Checks 3 passed · Reviews 1 waiting/);
-  assert.doesNotMatch(collapsed, /Needs an approving review|2 developers/);
-  const expanded = await open.click("quiet");
-  assert.match(expanded, /aria-expanded="true"[\s\S]*data-value="reviewers"[\s\S]*0\/2 developers[\s\S]*data-value="checks"[\s\S]*Merge<\/span><small>Needs an approving review/);
-  assert.doesNotMatch(await open.click("quiet"), /Needs an approving review|2 developers/);
+  await open("review");
+  const collapsed = overview(open).verdict;
+  assert.equal(collapsed.toggle, "Checks 3 passed · Reviews 1 waiting");
+  assert.deepEqual([collapsed.expanded, collapsed.quiet.length], [false, 0]);
+  assert.ok(!JSON.stringify(collapsed).includes("Needs an approving review"));
+  await open.click("quiet");
+  const expanded = overview(open).verdict;
+  assert.equal(expanded.expanded, true);
+  assert.deepEqual(expanded.quiet.map(row => row.kind), ["reviews", "checks", "merge"]);
+  assert.deepEqual([expanded.quiet[0].approval.approvals, expanded.quiet[0].approval.required, expanded.quiet[0].approval.team], [0, 2, "developers"]);
+  assert.equal(expanded.quiet[2].value, "Needs an approving review");
+  await open.click("quiet");
+  assert.equal(overview(open).verdict.expanded, false);
 });
 
 test("iPhone draws the loading header at the saved reading zoom, so it does not grow when the detail lands", () => {
@@ -345,7 +555,12 @@ test("iPhone draws the loading header at the saved reading zoom, so it does not 
   open.query(selector => selector === ".review-content" ? { querySelector: () => pane, scrollTop: 0 } : null);
   open.setDiffPreferences({ conversationZoom: 1.27 });
   open("review", { title: "Current PR" });
-  assert.match(open.html(), /<div class="reading-content">[\s\S]*Current PR[\s\S]*Loading conversation/);
+  open.state.afterPaint({});
+  // The overview sits in the reading column, above the loading status.
+  assert.equal(open.layout().readingKey, "conversationZoom");
+  assert.deepEqual(open.sections(), ["phoneNavigation", "header", "banners", "phoneOverview", "loadStatus", "actionBar"]);
+  assert.equal(loadStatusView(open.state).loading, true);
+  assert.equal(source(open.state).title, "Current PR");
   // 17pt body text at 1.27 snaps to the 21pt step.
   assert.deepEqual(scales.at(-1), ["--reading-type-scale", 21 / 17]);
 });
@@ -358,20 +573,22 @@ test("iPhone detail times out in place and ignores the superseded response after
     return new Promise(resolve => requests.push(body => resolve({ pr: { id, title: "Current PR" }, body })));
   });
   const initial = open("review", { title: "Current PR" });
-  assert.match(open.html(), /Loading conversation/);
+  assert.equal(loadStatusView(open.state).loading, true);
   t.mock.timers.tick(9_999);
-  assert.doesNotMatch(open.html(), /Could not load/);
+  assert.equal(loadStatusView(open.state).error, "");
   t.mock.timers.tick(1);
-  assert.match(open.html(), /Could not load[\s\S]*The request did not come back\.[\s\S]*Try again/);
-  assert.match(open.html(), /Current PR/);
-  assert.match(await open.click("reload"), /Loading conversation/);
+  assert.deepEqual(loadStatusView(open.state), { loading: false, error: "The request did not come back.", mobile: true });
+  assert.ok(shows(open, "loadStatus"));
+  assert.equal(source(open.state).title, "Current PR");
+  await open.click("reload");
+  assert.equal(loadStatusView(open.state).loading, true);
   requests[0]("Stale description");
   await initial;
-  assert.doesNotMatch(open.html(), /Stale description/);
+  assert.equal(open.state.data, undefined, "the superseded response paints nothing");
   requests[1]("Current description");
   await new Promise(resolve => setImmediate(resolve));
-  assert.match(open.html(), /Current description/);
-  assert.doesNotMatch(open.html(), /Could not load|Loading conversation/);
+  assert.equal(conversation(open).body, "Current description");
+  assert.ok(!shows(open, "loadStatus"));
 });
 
 test("iPhone detail offers retry after a failed request and keeps the PR selected", async () => {
@@ -384,8 +601,12 @@ test("iPhone detail offers retry after a failed request and keeps the PR selecte
     }
     return { pr: { id, title: "Current PR" }, body: "The description is back." };
   });
-  assert.match(await open("review", { title: "Current PR" }), /Current PR[\s\S]*The account is offline\.[\s\S]*Try again/);
-  assert.match(await open.click("reload"), /The description is back\./);
+  await open("review", { title: "Current PR" });
+  assert.ok(shows(open, "loadStatus"));
+  assert.equal(source(open.state).title, "Current PR");
+  assert.equal(loadStatusView(open.state).error, "The account is offline.");
+  await open.click("reload");
+  assert.equal(conversation(open).body, "The description is back.");
 });
 
 test("iPhone restores the tab's file route only for the captured PR revision", async () => {
@@ -416,8 +637,9 @@ test("Mac keeps an unsent thread reply through tab changes and refuses to collap
     preferences: {firstDetailTab:"files"},
   } : null);
   await open("p");
-  const diff = await open.click("file", path);
-  assert.match(diff, /class="diff-thread-reply"[\s\S]*?placeholder="Reply…"[\s\S]*?disabled>Reply/);
+  await open.click("file", path);
+  assert.deepEqual(noteThreads(open), ["t"]);
+  assert.equal(open.state.replyDraft("t"), undefined);
   const submit = {disabled:true};
   await open.dispatch("input", {target: {
     matches: selector => selector === "[data-write=reply] textarea",
@@ -430,7 +652,9 @@ test("Mac keeps an unsent thread reply through tab changes and refuses to collap
   assert.equal(submit.disabled, false);
   assert.match(await open.click("foldFile"), /class="diff-row added/);
   await open.click("tab", "conversation");
-  assert.match(await open.click("tab", "files"), /required>Pending explanation<\/textarea>/);
+  await open.click("tab", "files");
+  assert.deepEqual(noteThreads(open), ["t"]);
+  assert.equal(open.state.replyDraft("t").body, "Pending explanation");
 });
 
 for (const platform of ["desktop", "mobile"]) {
@@ -466,7 +690,9 @@ for (const platform of ["desktop", "mobile"]) {
       if (action === "copyText") calls.push(payload.text);
       return action === "detail" ? {pr} : null;
     });
-    assert.match(await open("p"), /Keep the saved state <small>2h<\/small>/);
+    await open("p");
+    assert.equal(source(open.state).title, "Keep the saved state");
+    assert.equal(relativeAge(source(open.state).updated, false, platform === "mobile"), "2h");
     await open.click("copyLink");
     await open.click("copyBranch");
     await open.click("copyTitle");
@@ -474,18 +700,77 @@ for (const platform of ["desktop", "mobile"]) {
   });
 }
 
+test("detail context actions ignore a stale loader and a superseded menu", async () => {
+  const copies = [];
+  const menus = [];
+  let resolveMenu;
+  const desktopMenu = {
+    open(options) { menus.push(options); },
+    close(restore) { menus.at(-1).onClose(restore); },
+  };
+  let available = new Promise(resolve => { resolveMenu = resolve; });
+  const open = detailScreen("desktop", "conversation", false, async (action, payload) => {
+    if (action === "copyText") copies.push(payload.text);
+    return action === "detail" ? { pr: { id: payload.id, title: payload.id } } : null;
+  }, undefined, { getDesktopMenu: () => available });
+  const windowEvents = globalThis.window = new EventTarget();
+  const documentEvents = new EventTarget();
+  globalThis.document.addEventListener = documentEvents.addEventListener.bind(documentEvents);
+  let focused;
+  function heading(id) {
+    const target = {
+      isConnected: true,
+      closest: selector => selector === ".header-title h2" ? target : null,
+      focus: () => { focused = id; },
+    };
+    return target;
+  }
+  function context(target) {
+    return open.dispatch("contextmenu", { target, clientX: 30, clientY: 40, preventDefault() {} });
+  }
+
+  await open("first");
+  await context(heading("first"));
+  await open("second");
+  resolveMenu(desktopMenu);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(menus.length, 0);
+
+  const second = heading("second");
+  available = new Promise(resolve => { resolveMenu = resolve; });
+  await context(second);
+  const escape = new Event("keydown", { cancelable: true });
+  Object.defineProperty(escape, "key", { value: "Escape" });
+  windowEvents.dispatchEvent(escape);
+  resolveMenu(desktopMenu);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(menus.length, 0);
+  assert.equal(focused, "second");
+
+  await context(second);
+  const [prior] = menus;
+  await context(second);
+  prior.items[0][0].onSelect();
+  assert.deepEqual(copies, []);
+  menus.at(-1).items[0][0].onSelect();
+  assert.deepEqual(copies, ["second"]);
+});
+
 for (const platform of ["desktop", "mobile"]) {
   test(platform + " follows late issue links and respects an explicit tab choice", async () => {
     const open = detailScreen(platform, "ticket");
     await open("late");
     open.linkIssue("late");
-    assert.match(await open.click("reload"), /class="review-block ticket-panel"/);
-    assert.match(await open.click("tab", "conversation"), /A pull request description/);
-    assert.doesNotMatch(await open.click("reload"), /class="review-block ticket-panel"/);
+    await open.click("reload");
+    assert.ok(shows(open, "ticket"));
+    await open.click("tab", "conversation");
+    assert.equal(conversation(open).body, "A pull request description");
+    await open.click("reload");
+    assert.ok(!shows(open, "ticket"));
     await open("other");
-    const reopened = await open("late");
-    if (platform === "desktop") assert.match(reopened, /A pull request description/);
-    else assert.match(reopened, /class="review-block ticket-panel"/);
+    await open("late");
+    if (platform === "desktop") assert.equal(conversation(open).body, "A pull request description");
+    else assert.ok(shows(open, "ticket"));
   });
 }
 
@@ -497,15 +782,14 @@ test("a cache hit paints before the network settles; a previous request cannot r
   const first = open("one");
   pending.get("cachedDetailone")(row("one", "First cached response"));
   await new Promise(resolve => setImmediate(resolve));
-  assert.match(open.html(), /First cached response/);
+  assert.equal(conversation(open).body, "First cached response");
   const second = open("two");
   pending.get("detailtwo")(row("two", "Second live response"));
   await second;
   pending.get("cachedDetailtwo")(row("two", "Second late cache"));
   pending.get("detailone")(row("one", "First late response"));
   await first;
-  assert.match(open.html(), /Second live response/);
-  assert.doesNotMatch(open.html(), /Second late cache|First late response/);
+  assert.equal(conversation(open).body, "Second live response");
 });
 
 test("selected CI repaints the existing check panel and a late detail cannot restore old checks", async () => {
@@ -524,22 +808,23 @@ test("selected CI repaints the existing check panel and a late detail cannot res
   });
   const pending = open("selected");
   await new Promise(resolve => setImmediate(resolve));
-  assert.match(open.html(), /Queued work/);
+  const names = () => checkRows(open).map(row => row.item.name);
+  assert.deepEqual(names(), ["Queued work"]);
   const update = {
     id: "selected", headSha: "head", baseRef: "main", revision: 4, rollup: "success", state: "open", count: 2,
     checks: [{ id: "fresh", name: "Completed work", state: "success" }],
   };
   open.applyChecks({ ...update, id: "another" });
-  assert.match(open.html(), /Queued work/);
+  assert.deepEqual(names(), ["Queued work"]);
   open.applyChecks(update);
-  assert.match(open.html(), /Completed work/);
-  assert.match(open.html(), /Showing 1 of 2 checks/);
+  assert.deepEqual(names(), ["Completed work"]);
+  assert.equal(checksView(open.state).truncated, "Showing 1 of 2 checks.");
   finishLive(initial());
   await pending;
   assert.equal(liveRequests, 1);
-  assert.doesNotMatch(open.html(), /Queued work/);
-  assert.match(open.html(), /Completed work/);
-  assert.match(await open.click("tab", "conversation"), /Original conversation remains/);
+  assert.deepEqual(names(), ["Completed work"]);
+  await open.click("tab", "conversation");
+  assert.match(conversation(open).body, /Original conversation remains/);
 });
 
 for (const platform of ["desktop", "mobile"]) {
@@ -561,24 +846,26 @@ for (const platform of ["desktop", "mobile"]) {
       return null;
     });
     function assertConflict(html) {
-      assert.match(html, /data-tier="1"[^>]*>[^]*?Merge conflicts<\/span>/);
+      assert.deepEqual(rankBadge(open.state, source(open.state)), {text: "Merge conflicts", tier: 1, neutral: false});
       if (platform === "desktop") {
-        assert.match(html, /data-detail="mergeForm"[^>]*disabled/);
-        assert.match(html, /class="merge-reason">Conflicts to resolve/);
-      } else assert.doesNotMatch(html, /data-detail="mergeForm"/);
+        assert.equal(find(open, "mergeForm").disabled, true);
+        assert.equal(bar(open).reason, "Conflicts to resolve");
+      } else assert.equal(find(open, "mergeForm"), undefined);
     }
     const pending = open(ready.id, ready);
     assertConflict(await open(ready.id, conflict));
     finishLive(detail);
     assertConflict(await pending);
     const cleared = await open(ready.id, ready);
-    assert.match(cleared, /data-tier="0"[^>]*>[^]*?Ready to merge<\/span>/);
-    assert.match(cleared, /data-detail="mergeForm"/);
-    assert.doesNotMatch(cleared, /data-detail="mergeForm"[^>]*disabled|Conflicts to resolve/);
-    assert.match(await open.click("mergeForm"), /data-write="merge"/);
-    const blocked = await open(ready.id, conflict);
-    assertConflict(blocked);
-    assert.doesNotMatch(blocked, /data-write="merge"/);
+    assert.deepEqual(rankBadge(open.state, source(open.state)), {text: "Ready to merge", tier: 0, neutral: false});
+    assert.ok(find(open, "mergeForm"));
+    assert.ok(!find(open, "mergeForm").disabled);
+    assert.doesNotMatch(cleared, /Conflicts to resolve/);
+    assert.equal(bar(open).reason, "");
+    await open.click("mergeForm");
+    assert.ok(open.state.mergeVisible);
+    assertConflict(await open(ready.id, conflict));
+    assert.ok(!open.state.mergeVisible);
     assert.doesNotMatch(await open(ready.id, ready), /Conflicts to resolve/);
     assert.equal(requests, 1);
   });
@@ -601,7 +888,7 @@ test("an inbox conflict blocks a merge while the mergeability recheck is in flig
   await open(pr.id, {...pr, tier:1, conflicted:true, mergeStatus:{final:true, reasons:["Conflicts to resolve"]}});
   finishRecheck({mergeStatus:{final:false, reasons:[]}});
   await new Promise(resolve => setImmediate(resolve));
-  assert.match(open.html(), /data-detail="mergeForm"[^>]*disabled/);
+  assert.equal(find(open, "mergeForm").disabled, true);
   assert.deepEqual(writes, []);
 });
 
@@ -618,13 +905,15 @@ test("a CI link by itself cannot offer a job rerun", async () => {
   } : null;
   const mac = detailScreen("desktop", "checks", false, engine);
   const failed = await mac("pr");
-  assert.ok(failed.includes(`href="${failure}"`));
+  assert.deepEqual(checkRows(mac).map(row => [row.item.id, row.runUrl]),
+    [["two", failure], ["three", "https://ci.example.test/runs/3"], ["one", fallback]]);
   assert.doesNotMatch(failed, /data-detail="rerunVerifiedJob"/);
 
   checks[0].url = failure;
   const phone = detailScreen("mobile", "conversation", false, engine);
   await phone("pr");
   assert.doesNotMatch(await phone.click("tab", "checks"), /Re-run|data-detail="rerun"/);
+  assert.equal(phone.state.diagnostics.size, 0, "a run link alone loads no diagnostics, so no re-run is offered");
 });
 
 for (const platform of ["desktop", "mobile"]) {
@@ -646,22 +935,20 @@ for (const platform of ["desktop", "mobile"]) {
     ];
     const open = detailScreen(platform, "conversation", false, async action => action === "detail" ? { pr, checks } : null);
     await open(pr.id);
-    const panel = await open.click("tab", "checks");
-    assert.deepEqual([...panel.matchAll(/data-check-started-at="(\d+)">([^<]*)</g)]
-      .map(match => match.slice(1)), [[String(started), "1m 1s elapsed"]]);
-    assert.match(panel, />42s<\/(?:span|small)>/);
-    assert.doesNotMatch(panel, />0s<\/(?:span|small)>/);
+    await open.click("tab", "checks");
+    const durations = () => checkRows(open).map(row => row.duration);
+    assert.deepEqual(durations().filter(duration => duration.started), [{started, text: "1m 1s elapsed"}]);
+    assert.equal(durations().find(duration => duration.text === "42s")?.started, undefined);
+    assert.ok(!durations().some(duration => duration.text === "0s"));
 
-    const duration = {dataset: {checkStartedAt: String(started)}, textContent: "1m 1s elapsed"};
-    open.queryAll(selector => selector === "[data-check-started-at]" ? [duration] : []);
+    // The Vue list re-reads the clock this tick sets.
     now += 2000;
     open.refreshCheckDurations();
-    assert.equal(duration.textContent, "1m 3s elapsed");
+    assert.deepEqual(durations().filter(duration => duration.started), [{started, text: "1m 3s elapsed"}]);
 
     open.applyChecks({ id: pr.id, revision: 1, headSha: "head", baseRef: "main", state: "open",
       rollup: "success", checks: [finished] });
-    assert.match(open.html(), />42s<\/(?:span|small)>/);
-    assert.doesNotMatch(open.html(), /data-check-started-at/);
+    assert.deepEqual(durations(), [{text: "42s"}]);
   });
 
   test(platform + " Checks shows a queued Actions job waiting for a runner", async (t) => {
@@ -677,17 +964,17 @@ for (const platform of ["desktop", "mobile"]) {
     ];
     const open = detailScreen(platform, "conversation", false, async action => action === "detail" ? { pr, checks } : null);
     await open(pr.id);
-    const panel = await open.click("tab", "checks");
-    assert.match(panel, />Waiting for a runner · 1m(?: 1s)?</);
-    assert.equal([...panel.matchAll(/Waiting for a runner/g)].length, 1);
-    assert.match(panel, />1m(?: 1s elapsed)?</);
-    if (platform === "desktop") assert.match(panel, /1 passing · 1 running · 1 waiting for a runner/);
+    await open.click("tab", "checks");
+    const durations = () => checkRows(open).map(row => row.duration.text);
+    assert.equal(durations().filter(text => /Waiting for a runner/.test(text ?? "")).length, 1);
+    assert.ok(durations().includes("Waiting for a runner · 1m 1s"));
+    assert.ok(durations().some(text => /^1m(?: 1s elapsed)?$/.test(text ?? "")));
+    if (platform === "desktop") assert.equal(checksView(open.state).counts, "1 passing · 1 running · 1 waiting for a runner");
 
-    const duration = {dataset: {checkStartedAt: String(started), checkWaiting: ""}, textContent: ""};
-    open.queryAll(selector => selector === "[data-check-started-at]" ? [duration] : []);
+    // The Vue list re-reads the clock this tick sets.
     now += 2000;
     open.refreshCheckDurations();
-    assert.equal(duration.textContent, "Waiting for a runner · 1m 3s");
+    assert.ok(durations().includes("Waiting for a runner · 1m 3s"));
   });
 
   test(platform + " Checks warns when the provider has additional results", async () => {
@@ -698,13 +985,13 @@ for (const platform of ["desktop", "mobile"]) {
     };
     const open = detailScreen(platform, "conversation", false, async action => action === "detail" ? fixture : null);
     await open("pr");
-    const partial = await open.click("tab", "checks");
-    assert.match(partial, /Showing 1 of 4 checks/);
-    assert.match(partial, /Build/);
+    await open.click("tab", "checks");
+    assert.equal(checksView(open.state).truncated, "Showing 1 of 4 checks.");
+    assert.deepEqual(checkRows(open).map(row => row.item.name), ["Build"]);
     fixture.checkCount = 1;
-    const complete = await open.click("reload");
-    assert.doesNotMatch(complete, /Showing 1 of 4 checks/);
-    assert.match(complete, /Build/);
+    await open.click("reload");
+    assert.equal(checksView(open.state).truncated, "");
+    assert.deepEqual(checkRows(open).map(row => row.item.name), ["Build"]);
   });
 }
 
@@ -723,13 +1010,17 @@ test("phone Checks groups provider rows and keeps failure excerpts on the pull r
   };
   const open = detailScreen("mobile", "conversation", false, async action => action === "detail" ? detail : []);
   await open("pr");
-  const view = await open.click("tab", "checks");
-  const list = view.slice(view.indexOf("data-check-panel"));
-  assert.deepEqual([...list.matchAll(/<h3>(.*?)<\/h3>/g)].map(match => match[1]), ["Failing", "Running", "Finished"]);
-  assert.ok(list.indexOf("Skipped") < list.indexOf("GitHub Actions"));
-  assert.match(list, /<span>security-scan<\/span>\s*<small><span>CI<\/span><span>1m<\/span><\/small>/);
-  assert.match(list, /href="https:\/\/ci\.example\.test\/project\/runs\/42" data-external aria-label="Open security-scan in browser"/);
-  assert.doesNotMatch(list, /javascript:|data-detail="toggleFailure"|data-detail="copyFailure"|1m 1s/);
+  await open.click("tab", "checks");
+  assert.ok(shows(open, "checks"));
+  const { groups } = checksView(open.state);
+  assert.deepEqual(groups.map(([title]) => title), ["Failing", "Running", "Finished"]);
+  const finished = groups[2][1];
+  assert.deepEqual(finished.map(row => [row.item.name, row.workflow]), [["Skipped", ""], ["build", "GitHub Actions"]]);
+  const scan = groups[0][1][0];
+  assert.deepEqual([scan.item.name, scan.workflow, scan.duration.text], ["security-scan", "CI", "1m"]);
+  assert.equal(scan.runUrl, "https://ci.example.test/project/runs/42");
+  assert.equal(groups.flatMap(([, rows]) => rows).find(row => row.item.id === "skip").runUrl, undefined);
+  assert.ok(groups.flatMap(([, rows]) => rows).every(row => row.duration.text !== "1m 1s"));
 });
 
 test("a selected PR reloads when its head or base changes", async () => {
@@ -744,13 +1035,16 @@ test("a selected PR reloads when its head or base changes", async () => {
     };
   });
   revision = { updatedSha: "head-one", baseRef: "main" };
-  assert.match(await open("selected", revision), /head-one on main/);
+  await open("selected", revision);
+  assert.match(conversation(open).body, /head-one on main/);
   await open("selected", revision);
   assert.equal(loads, 1);
   revision = { updatedSha: "head-one", baseRef: "release" };
-  assert.match(await open("selected", revision), /head-one on release/);
+  await open("selected", revision);
+  assert.match(conversation(open).body, /head-one on release/);
   revision = { updatedSha: "head-two", baseRef: "release" };
-  assert.match(await open("selected", revision), /head-two on release/);
+  await open("selected", revision);
+  assert.match(conversation(open).body, /head-two on release/);
   assert.equal(loads, 3);
 });
 
@@ -773,8 +1067,8 @@ test("a pushed iPhone diff follows a new revision and falls back to Files if its
   assert.equal(open.phoneRoute().path, "file.js");
   head = "renamed";
   path = "renamed.js";
-  const result = await open("review", row());
-  assert.match(result, /aria-label="Changed files"/);
+  await open("review", row());
+  assert.ok(shows(open, "files"));
   assert.equal(open.phoneRoute().tab, "files");
   assert.equal(open.phoneRoute().path, undefined);
 });
@@ -813,7 +1107,8 @@ for (const platform of ["desktop", "mobile"]) {
     await open.click("file", "docs/sessions.md");
     assert.deepEqual(previewCalls, []);
     if (platform === "mobile") {
-      assert.match(await open.click("diffMenu"), /Show rendered, before and after/);
+      await open.click("diffMenu");
+      assert.equal(toolFor(open, "docs/sessions.md", "toggleMarkdownPreview").title, "Show rendered, before and after");
     }
     assert.match(await open.click("toggleMarkdownPreview"), /New heading/);
     assert.match(open.html(), /Old heading/);
@@ -822,7 +1117,7 @@ for (const platform of ["desktop", "mobile"]) {
     assert.match(await open.click("toggleMarkdownPreview"), /New heading/);
     open.queryAll(() => []);
     const finding = await open.click("find");
-    assert.match(finding, /data-diff-find/);
+    assert.equal(open.state.diffFind, true);
     if (platform === "mobile") {
       assert.match(finding, /class="file-preview-viewport markdown-preview"/);
       assert.doesNotMatch(finding, /class="patch (?:unified|split)/);
@@ -835,7 +1130,7 @@ for (const platform of ["desktop", "mobile"]) {
     assert.match(png, /Not in main/);
     await open.click("closeFind");
     assert.equal(open.search(), true);
-    assert.match(open.html(), /data-diff-find/);
+    assert.equal(open.state.diffFind, true);
     assert.match(open.html(), /class="file-preview-viewport image-preview"/);
     assert.deepEqual(previewCalls.map(item => item.path), ["docs/sessions.md", "docs/sessions.png"]);
     assert.ok(previewCalls.every(item => item.headSha === "head" && item.baseRef === "main"));
@@ -867,10 +1162,15 @@ test("preview Retry only reissues a matching current file error", async () => {
 test("only long iPhone descriptions start folded and opening another PR resets More", async () => {
   const open = detailScreen("mobile", "ticket", false, async (action, {id}) =>
     action === "cachedDetail" ? null : {pr: { id, author: "person" }, body: id === "brief" ? "Short." : "Long text. ".repeat(36)});
-  assert.match(await open("long"), /data-detail="description" aria-expanded="false">More/);
-  assert.match(await open.click("description"), /data-detail="description" aria-expanded="true">Less/);
-  assert.doesNotMatch(await open("brief"), /data-detail="description"/);
-  assert.match(await open("long"), /data-detail="description" aria-expanded="false">More/);
+  const folded = () => [conversation(open).longBody, conversation(open).descriptionExpanded];
+  await open("long");
+  assert.deepEqual(folded(), [true, false]);
+  await open.click("description");
+  assert.deepEqual(folded(), [true, true]);
+  await open("brief");
+  assert.deepEqual(folded(), [false, false]);
+  await open("long");
+  assert.deepEqual(folded(), [true, false]);
 });
 
 test("iPhone uses the ranked action for watched and requested PRs", async () => {
@@ -885,10 +1185,11 @@ test("iPhone uses the ranked action for watched and requested PRs", async () => 
     };
   });
   const watched = await open("watching");
-  assert.match(watched, /class="review-control phone-primary"[^>]*aria-label="Comment"/);
-  assert.match(watched, />Status details</);
-  assert.doesNotMatch(watched, /aria-label="See the failing build"/);
-  assert.match(await open("requested"), /class="review-control approve-prominent"[^>]*aria-label="Approve"/);
+  assert.deepEqual([bar(open).main.title, bar(open).main.kind], ["Comment", "phone-primary"]);
+  assert.equal(overview(open).verdict.toggle, "Status details");
+  assert.equal(find(open, "failingRun"), undefined);
+  await open("requested");
+  assert.deepEqual([bar(open).main.title, bar(open).main.kind], ["Approve", "approve-prominent"]);
 });
 
 for (const platform of ["desktop", "mobile"]) {
@@ -909,21 +1210,23 @@ for (const platform of ["desktop", "mobile"]) {
     });
     await open("pr");
     const newlyPending = await open.click("mergeForm");
-    assert.doesNotMatch(newlyPending, /merge-confirmation-title|merge-prominent|>Ready to merge</);
+    assert.doesNotMatch(newlyPending, />Ready to merge</);
+    assert.ok(!open.state.mergeVisible);
+    assert.ok(!prominentMerge(open));
     assert.deepEqual(writes, []);
 
     const update = {id:"pr", revision:1, headSha:"head", baseRef:"main", state:"open", rollup:"pending", checks};
     open.applyChecks(update, {...pr, mergeStatus:waiting});
-    const pending = open.html();
-    assert.match(pending, platform === "mobile" ? /class="ui-icon merge-verdict-wait"/ : /class="merge-reason"><svg/);
-    assert.match(pending, /aria-label="More actions"[\s\S]*data-detail="mergeWithUnfinishedChecks"/);
-    assert.doesNotMatch(pending, /Why it failed|See the failing build|merge-prominent|>Ready to merge</);
-    if (platform === "mobile") assert.match(pending, /2 running, 4 passed/);
-    else assert.match(pending, /data-detail="mergeForm"[^>]*disabled/);
+    if (platform === "mobile") assert.ok(verdictRows(open).some(row => /class="ui-icon merge-verdict-wait"/.test(row.glyph)));
+    else assert.equal(tabEntries(open.state).find(tab => tab.id === "checks").checks, "running");
+    assert.ok(bar(open).menu.some(item => item.action === "mergeWithUnfinishedChecks"));
+    assert.ok(!prominentMerge(open));
+    if (platform === "mobile") assert.equal(verdictRows(open).find(row => row.kind === "checks").value, "2 running, 4 passed");
+    else assert.equal(find(open, "mergeForm").disabled, true);
 
-    const confirmation = await open.click("mergeWithUnfinishedChecks");
-    assert.match(confirmation, /Merge with unfinished checks\?/);
-    assert.match(confirmation, /GitHub’s merge rules still apply/);
+    await open.click("mergeWithUnfinishedChecks");
+    assert.equal(mergeConfirmationView(open.state).title, "Merge with unfinished checks?");
+    assert.equal(mergeConfirmationView(open.state).stopWaiting, true);
     assert.deepEqual(writes, []);
     const nativeFormData = globalThis.FormData;
     t.after(() => { globalThis.FormData = nativeFormData; });
@@ -939,16 +1242,17 @@ for (const platform of ["desktop", "mobile"]) {
     const denied = {...waiting, reasons:["Required checks still running"], canOverrideChecks:false};
     open.applyChecks({...update, revision:2, rollup:"failure",
       checks:[...checks, {name:"integration", state:"failure"}]}, {...pr, mergeStatus:denied});
-    const failure = open.html();
-    if (platform === "mobile") assert.match(failure, /Why it failed/);
-    else assert.match(failure, /Checks failing/);
-    assert.doesNotMatch(failure, /merge-confirmation-title|data-detail="mergeWithUnfinishedChecks"|merge-prominent/);
+    if (platform === "mobile") assert.equal(conversation(open).phoneFailures, true);
+    else assert.deepEqual(conversation(open).failedChecks.map(item => item.name), ["integration"]);
+    assert.ok(!open.state.mergeVisible);
+    assert.equal(find(open, "mergeWithUnfinishedChecks"), undefined);
+    assert.ok(!prominentMerge(open));
     await submit();
     assert.equal(writes.length, 1);
 
     preview = clear;
     open.applyChecks({...update, revision:3, rollup:"success", checks:passed}, {...pr, mergeStatus:clear});
-    assert.match(open.html(), />Ready to merge</);
+    assert.equal(rankBadge(open.state, source(open.state))?.text, "Ready to merge");
     await open.click("mergeForm");
     assert.equal(writes.length, 2);
     assert.equal(writes[1].checksOverride, undefined);
@@ -967,12 +1271,14 @@ for (const platform of ["desktop", "mobile"]) {
       if (action === "write") writes.push(payload);
       return action === "detail" ? structuredClone(detail) : null;
     });
-    assert.doesNotMatch(await open("pr"), /aria-label="Merge, bypassing rules…"/);
-    const confirmation = await open.click("mergeForm");
-    assert.match(confirmation, /Skips: Branch rules are not satisfied yet/);
-    assert.doesNotMatch(confirmation, /class="review-rank" data-tier="0"/);
-    assert.match(confirmation, /Squash and merge, Bypassing Rules<\/button>/);
-    assert.doesNotMatch(confirmation, /data-value="rebase"/);
+    await open("pr");
+    assert.ok(!buttons(open).some(item => item.title === "Merge, bypassing rules…"));
+    await open.click("mergeForm");
+    const sheet = mergeConfirmationView(open.state);
+    assert.equal(sheet.warningText, "Skips: Branch rules are not satisfied yet.");
+    assert.notEqual(rankBadge(open.state, source(open.state))?.tier, 0);
+    assert.equal(sheet.confirm, "Squash and merge, Bypassing Rules");
+    assert.equal(find(open, "mergeForm", "rebase"), undefined);
     assert.deepEqual(writes, []);
     const nativeFormData = globalThis.FormData;
     try {
@@ -1002,21 +1308,19 @@ for (const platform of ["desktop", "mobile"]) {
       return action === "detail" ? structuredClone(detail) : null;
     });
     await open("pr");
-    const confirmation = await open.click("mergeForm");
-    assert.match(confirmation, platform === "mobile"
-      ? /class="review-sheet merge-confirmation phone-material-surface"/
-      : /class="review-sheet merge-confirmation"/);
-    assert.match(confirmation, /Squash and merge<\/button>/);
-    assert.match(confirmation, /data-detail="mergeForm" data-value="squash"/);
-    assert.doesNotMatch(confirmation, /data-value="rebase"/);
+    await open.click("mergeForm");
+    assert.equal(mergeConfirmationView(open.state).mobile, platform === "mobile");
+    assert.equal(mergeConfirmationView(open.state).confirm, "Squash and merge");
+    assert.ok(find(open, "mergeForm", "squash"));
+    assert.equal(find(open, "mergeForm", "rebase"), undefined);
     assert.deepEqual(writes, []);
     await open.click("cancelCompose");
     assert.deepEqual(writes, []);
-    const chosen = await open.click("mergeForm", "squash");
-    assert.match(chosen, /Squash and merge<\/button>/);
+    await open.click("mergeForm", "squash");
+    assert.equal(mergeConfirmationView(open.state).confirm, "Squash and merge");
     await open.click("cancelCompose");
-    const unavailable = await open.click("mergeForm", "rebase");
-    assert.doesNotMatch(unavailable, /class="review-sheet merge-confirmation(?: phone-material-surface)?"/);
+    await open.click("mergeForm", "rebase");
+    assert.ok(!open.state.mergeVisible);
     assert.deepEqual(writes, []);
     confirmBeforeMerge = false;
     await open.click("mergeForm");
@@ -1034,16 +1338,18 @@ for (const platform of ["desktop", "mobile"]) {
       return null;
     });
     await open(pr.id, pr);
-    assert.match(await open.click("mergeForm"), /data-write="merge"/);
+    await open.click("mergeForm");
+    assert.ok(open.state.mergeVisible);
     open.query(selector => selector === "form :focus, dialog[open]" ? {} : null);
     open.applyChecks({id:pr.id, revision:1, headSha:"head", baseRef:"main", state:"closed", rollup:"success", checks:[]});
-    assert.doesNotMatch(open.html(), /data-write="merge"/);
-    assert.match(open.html(), /Already closed/);
+    assert.ok(!open.state.mergeVisible);
+    assert.match(open.state.message, /Already closed/);
     if (platform === "desktop") {
-      assert.match(open.html(), /data-detail="mergeForm"[^>]*disabled/);
+      assert.equal(find(open, "mergeForm").disabled, true);
     } else {
-      assert.doesNotMatch(open.html(), /data-detail="mergeForm"/);
-      assert.match(await open.click("quiet"), /<span>Merge<\/span><small>Already closed<\/small>/);
+      assert.equal(find(open, "mergeForm"), undefined);
+      await open.click("quiet");
+      assert.equal(verdictRows(open).find(row => row.kind === "merge").value, "Already closed");
     }
     await open.shortcut("merge");
     assert.deepEqual(writes, []);
@@ -1062,14 +1368,51 @@ for (const platform of ["desktop", "mobile"]) {
       return null;
     });
     await open(pr.id, pr);
-    const blocked = await open.click("mergeForm");
-    assert.match(blocked, /role="status"\s*>Conflicts to resolve/);
-    assert.doesNotMatch(blocked, /data-write="merge"/);
-    if (platform === "desktop") assert.match(blocked, /data-detail="mergeForm"[^>]*disabled/);
-    else assert.doesNotMatch(blocked, /data-detail="mergeForm"/);
+    await open.click("mergeForm");
+    assert.equal(open.state.message, "Conflicts to resolve");
+    assert.ok(!open.state.mergeVisible);
+    if (platform === "desktop") assert.equal(find(open, "mergeForm").disabled, true);
+    else assert.equal(find(open, "mergeForm"), undefined);
     assert.deepEqual(calls, ["mergeLaterOptions", "settings", "mergePreview"]);
   });
 }
+
+test("Merge when ready and Add to merge queue write only after a confirmed prompt", async () => {
+  const writes = [];
+  const prompts = [];
+  let answer;
+  const pr = {id:"pr", number:5, mine:true, state:"open", updatedSha:"head", baseRef:"main", headRef:"topic",
+    mergeQueueEnabled:true, mergeStatus:{final:false, reasons:[]}};
+  const open = detailScreen("desktop", "conversation", false, async (action, payload) => {
+    if (action === "mergeLaterOptions") return {autoMerge:true, queue:true, methods:["squash"]};
+    if (action === "mergePreview") return {queue:true};
+    if (action === "write") { writes.push(payload); return {}; }
+    return action === "detail" ? {pr, mergeMethods:["squash"]} : null;
+  }, undefined, {
+    loadPilot: () => ({ confirmAction(options) { prompts.push(options); return new Promise(resolve => { answer = resolve; }); } }),
+  });
+  await open("pr", pr);
+  // A queue-enabled repository offers only the queue; the Merge button asks for confirmation first.
+  assert.equal(bar(open).merge.title, "Add to merge queue…");
+  assert.deepEqual(bar(open).choices.items.map(item => item.value), ["queue"]);
+  const auto = find(open, "autoMerge", "queue");
+  assert.equal(auto.title, "Merge when ready…");
+  const flush = () => new Promise(resolve => setImmediate(resolve));
+  await open.click("autoMerge", "queue");
+  assert.equal(prompts.at(-1).title, "Merge when ready?");
+  answer(false);
+  await flush();
+  assert.deepEqual(writes, []);
+  await open.click("autoMerge", "queue");
+  answer(true);
+  await flush();
+  assert.deepEqual(writes, [{id:"pr", kind:"autoMerge", head:"head", base:"main", method:"queue"}]);
+  await open.click("mergeForm", "queue");
+  assert.equal(mergeConfirmationView(open.state).confirm, "Add to merge queue");
+  await open.click("cancelCompose");
+  assert.ok(!open.state.mergeVisible);
+  assert.equal(writes.length, 1);
+});
 
 test("reviewers show standing verdicts and the platform's request entry points", async () => {
   const detail = {
@@ -1079,17 +1422,19 @@ test("reviewers show standing verdicts and the platform's request entry points",
   };
   const engine = async action => action === "detail" ? detail : null;
   const desktop = detailScreen("desktop", "conversation", false, engine);
-  const mac = await desktop("pr");
-  assert.match(mac, /aria-label="Add reviewer"[\s\S]*data-detail="openReviewerPicker"/);
-  assert.match(mac, /aria-label="Ask Ada again"/);
-  assert.match(mac, /title="Reviewers · Waiting on review"/);
+  await desktop("pr");
+  // The header's roster: Ada can be asked again, the pending team cannot.
+  const roster = reviewerRoster(source(desktop.state).author, desktop.state.data.reviewers, desktop.state.data.reviews);
+  assert.deepEqual(roster.map(person => [person.name, person.status, reviewerStatuses[person.status].ask]),
+    [["Ada", "approved", true], ["Reviewers", "pending", false]]);
   const phone = detailScreen("mobile", "conversation", false, engine);
   await phone("pr");
-  const list = await phone.click("tab", "reviewers");
-  assert.match(list, /class="reviewer-list"/);
-  assert.match(list, /Ada<\/span>[\s\S]*Approved<\/small>[\s\S]*Ask again/);
-  assert.match(list, /Reviewers<\/span>[\s\S]*Waiting on review/);
-  assert.match(list, /1 approved, 1 waiting/);
+  await phone.click("tab", "reviewers");
+  assert.ok(shows(phone, "reviewers"));
+  const list = reviewersView(phone.state);
+  assert.deepEqual(list.rows.map(row => [row.person.name, row.status.label, row.status.ask]),
+    [["Ada", "Approved", true], ["Reviewers", "Waiting on review", false]]);
+  assert.equal(list.footer, "1 approved, 1 waiting");
 });
 
 test("Mac gutter ranges reach both review actions through the detail panel", async () => {
@@ -1127,11 +1472,11 @@ test("Mac gutter ranges reach both review actions through the detail panel", asy
     await gutter("RIGHT", 6);
     await type("  Queued  ");
     const selected = await gutter("RIGHT", 4, true);
-    assert.match(selected, /Comment on lines 4–6/);
+    assert.equal(composerHeading(open.slots("notes")[0].props.composer), "Comment on lines 4–6");
     assert.equal((selected.match(/class="diff-row [^"]* comment-selected"/g) || []).length, 3);
     assert.equal(await gutter("LEFT", 5, true), selected);
     const queued = await submit("line", {body:"  Queued  ", mode:"queue"});
-    assert.match(queued, /Pending<\/strong> Lines 4–6/);
+    assert.deepEqual(open.slots("notes").map(slot => slot.props.pending.map(({comment}) => [comment.startLine, comment.line, comment.body])), [[[4, 6, "Queued"]]]);
     assert.equal(writes.length, 0);
     await gutter("LEFT", 5);
     await submit("line", {body:" Deleted ", mode:"send"});
@@ -1149,7 +1494,8 @@ test("Mac gutter ranges reach both review actions through the detail panel", asy
 for (const platform of ["desktop", "mobile"]) {
   test(platform + " confirms Close and another author's draft transitions before writing", async () => {
     const writes = [];
-    const message = {};
+    const prompts = [];
+    let answer;
     const pr = {id:"pr", number:42, repo:"fixture/project", title:"Fixture", author:"Alice", state:"open", draft:false};
     let canUpdate = false;
     let deny = false;
@@ -1162,79 +1508,70 @@ for (const platform of ["desktop", "mobile"]) {
         return true;
       }
       return action === "detail" ? {pr, canUpdate, preferences:{confirmBeforeMerge:false}} : null;
+    }, undefined, {
+      loadPilot: () => ({
+        confirmAction(options) {
+          prompts.push(options);
+          return new Promise(resolve => { answer = resolve; });
+        },
+      }),
     });
-    const dialogs = [];
-    globalThis.document.body.append = dialog => dialogs.push(dialog);
-    globalThis.document.createElement = tag => {
-      assert.equal(tag, "dialog");
-      return {
-        setAttribute(name, value) { this[name] = value; },
-        addEventListener(name, handler) { this[name] = handler; },
-        showModal() { this.open = true; },
-        remove() { this.open = false; },
-      };
-    };
-    open.query(selector => selector === ".review-message" ? message : null);
     const dismiss = async (button, title) => {
-      const dialog = dialogs.at(-1);
-      assert.equal(dialog["aria-label"], title);
-      assert.equal(dialog.open, true);
-      dialog.returnValue = button;
-      dialog.close();
+      assert.equal(prompts.at(-1).title, title);
+      answer(button === "confirm");
       await new Promise(resolve => setImmediate(resolve));
-      assert.equal(dialog.open, false);
     };
     await open(pr.id);
-    assert.doesNotMatch(open.html(), /data-detail="draft"/);
-    assert.match(open.html(), /data-detail="close"/);
+    assert.equal(find(open, "draft"), undefined);
+    assert.ok(find(open, "close"));
     await open.click("close");
-    assert.match(dialogs.at(-1).innerHTML, /It can be reopened on GitHub/);
+    assert.match(prompts.at(-1).description, /It can be reopened on GitHub/);
     assert.deepEqual(writes, []);
     await dismiss("cancel", "Close fixture/project #42?");
     assert.deepEqual(writes, []);
     canUpdate = true;
     await open.click("reload");
-    assert.match(open.html(), /aria-label="Convert to draft…"/);
+    assert.equal(find(open, "draft").title, "Convert to draft…");
     await open.click("draft");
-    assert.match(dialogs.at(-1).innerHTML, /Opened by Alice/);
+    assert.match(prompts.at(-1).description, /Opened by Alice/);
     await dismiss("cancel", "Convert fixture/project #42 to a draft?");
     assert.deepEqual(writes, []);
     deny = true;
     await open.click("draft");
     await dismiss("confirm", "Convert fixture/project #42 to a draft?");
     assert.equal(pr.draft, false);
-    assert.equal(message.textContent, "Error: GitHub returned 403: permission denied.");
+    assert.equal(open.state.message, "Error: GitHub returned 403: permission denied.");
     assert.deepEqual(writes.pop(), {id:pr.id, kind:"draft"});
     deny = false;
     await open.click("draft");
     await dismiss("confirm", "Convert fixture/project #42 to a draft?");
     assert.deepEqual(writes, [{id:pr.id, kind:"draft"}]);
-    assert.match(open.html(), /aria-label="Ready for review…"/);
+    assert.equal(find(open, "ready").title, "Ready for review…");
     await open.click("ready");
     await dismiss("confirm", "Mark fixture/project #42 ready for review?");
     assert.deepEqual(writes[1], {id:pr.id, kind:"ready"});
 
     open.setViewerLogins(["ALICE"]);
     await open.click("reload");
-    const dialogsBeforeOwnAction = dialogs.length;
+    const promptsBeforeOwnAction = prompts.length;
     await open.click("draft");
     assert.deepEqual(writes[2], {id:pr.id, kind:"draft"});
-    assert.equal(dialogs.length, dialogsBeforeOwnAction);
+    assert.equal(prompts.length, promptsBeforeOwnAction);
     canUpdate = false;
     deny = true;
     await open.click("reload");
     await open.click("close");
     await dismiss("confirm", "Close fixture/project #42?");
     assert.equal(pr.state, "open");
-    assert.match(open.html(), /data-detail="close"/);
-    assert.equal(message.textContent, "Error: GitHub returned 403: permission denied.");
-    assert.equal(message.hidden, false);
+    assert.ok(find(open, "close"));
+    assert.equal(open.state.message, "Error: GitHub returned 403: permission denied.");
+    assert.equal(open.layout().messageHere, true);
     assert.deepEqual(writes[3], {id:pr.id, kind:"close"});
     deny = false;
     await open.click("close");
     await dismiss("confirm", "Close fixture/project #42?");
     assert.equal(pr.state, "closed");
-    assert.doesNotMatch(open.html(), /data-detail="close"/);
+    assert.equal(find(open, "close"), undefined);
     assert.deepEqual(writes[4], {id:pr.id, kind:"close"});
   });
 
@@ -1279,8 +1616,8 @@ for (const platform of ["desktop", "mobile"]) {
       assert.equal(writes.length, 0);
       await open.click("cancelCompose");
       await queue();
-      const approve = await open.click("compose", "APPROVE");
-      assert.match(approve, /Queued question/);
+      await open.click("compose", "APPROVE");
+      assert.deepEqual(composerView(open.state).lines.map(line => line.body), ["Queued question"]);
       await submit("review", {body:"Approval note", event:"APPROVE"});
       assert.deepEqual(writes, [{
         id:pr.id, kind:"review", head:"head", base:"main",
@@ -1318,14 +1655,8 @@ for (const platform of ["desktop", "mobile"]) {
       pr:{id:"p",author:"a"}, preferences:{firstDetailTab:"files"}, files, threads,
     } : null);
     await open("p");
-    const view = await open.click("tab", "files");
-    if (platform === "desktop") {
-      assert.equal((view.match(/class="file-comment-count"/g) ?? []).length, 1);
-      assert.match(view, /Show 2 unresolved review threads in mixed\.js/);
-    } else {
-      assert.equal((view.match(/class="thread-unresolved"/g) ?? []).length, 1);
-      assert.match(view, /class="file-name">mixed\.js<\/span>[\s\S]*?class="thread-unresolved">[^\n]+ 2<\/span>/);
-    }
+    await open.click("tab", "files");
+    assert.deepEqual([...fileListView(open.state).info.unresolved], [["mixed.js", 2]]);
   });
 
   test(platform + " distinguishes the file limit from a failed or pending list", async () => {
@@ -1347,18 +1678,18 @@ for (const platform of ["desktop", "mobile"]) {
     });
     const showFiles = async (id) => {
       await open(id);
-      return open.click("tab", "files");
+      await open.click("tab", "files");
+      return open;
     };
-    assert.match(await showFiles("capped"), /Showing 300 of 352 changed files/);
-    assert.match(await showFiles("partial"), /Showing 4 of 352 changed files/);
-    assert.doesNotMatch(await showFiles("exact"), /diff-file-cap/);
-    const cached = await showFiles("cached");
-    assert.match(cached, /Couldn’t refresh the file list\. Showing 300 previously loaded files\./);
-    assert.match(cached, /The file request timed out\.[\s\S]*?Retry/);
-    assert.doesNotMatch(cached, /Showing 300 of 352 changed files/);
-    assert.match(await showFiles("failed"), /Couldn’t load the file list\.[\s\S]*?Retry/);
-    assert.match(await showFiles("pending"), /GitHub hasn’t produced this diff yet\.[\s\S]*?Retry/);
-    assert.match(await showFiles("empty"), /No file changes\./);
+    assert.equal(filesNoticeFor(await showFiles("capped")).text, "Showing 300 of 352 changed files.");
+    assert.equal(filesNoticeFor(await showFiles("partial")).text, "Showing 4 of 352 changed files.");
+    assert.equal(filesNoticeFor(await showFiles("exact")), undefined);
+    assert.deepEqual(filesNoticeFor(await showFiles("cached")),
+      {error: "The file request timed out.", text: "Showing 300 previously loaded files."});
+    assert.deepEqual(emptyFileList((await showFiles("failed")).state),
+      {error: true, text: "Couldn’t load the file list. The file request timed out.", retry: true});
+    assert.deepEqual(emptyFileList((await showFiles("pending")).state), {text: "GitHub hasn’t produced this diff yet.", retry: true});
+    assert.equal(emptyFileList((await showFiles("empty")).state).text, "No file changes.");
   });
 
   test(platform + " offers browser access for a binary file without a text diff", async () => {
@@ -1393,24 +1724,18 @@ for (const platform of ["desktop", "mobile"]) {
     await open.click("tab", "files");
     let view = await open.click("file", "a.rs");
     if (platform === "mobile") {
-      assert.match(view, /2 comments on changed code/);
+      assert.deepEqual([outdatedSummary(open.state, "a.rs").title, outdatedSummary(open.state, "a.rs").unresolved],
+        ["2 comments on changed code", 1]);
       assert.doesNotMatch(view, /Changed since commented|Check the old line/);
-      view = await open.click("outdated");
-      assert.match(view, /aria-label="Changed since commented"/);
-      assert.match(view, /<article[^>]*class="thread diff-thread resolved"/);
-      assert.match(view, /data-detail="unresolveThread" data-value="two">Unresolve/);
-      assert.doesNotMatch(view, /data-resolved-thread="two"/);
+      assert.deepEqual(open.slots("outdated"), []);
+      await open.click("outdated");
+      assert.deepEqual(outdatedSheet(open).map(thread => [thread.id, thread.resolved]), [["one", false], ["two", true]]);
     } else {
-      assert.match(view, /data-outdated-path="a.rs" open/);
-      assert.match(view, /2 comments on code that has since changed/);
-      assert.match(view, /Resolved — a: Check the old line/);
+      // The strip's cards (DiffOutdatedStrip) are Vue; this is what it is given.
+      const [{props}] = open.slots("outdated");
+      assert.deepEqual([props.open, props.summary.title, props.summary.unresolved], [true, "2 comments on code that has since changed", 1]);
+      assert.deepEqual(props.summary.threads.map(thread => [thread.id, thread.comments[0].diffHunk]), [["one", "-<old>"], ["two", "-<old>"]]);
     }
-    assert.match(view, /1 unresolved/);
-    assert.match(view, /class="thread-status">Unresolved<\/span>/);
-    assert.match(view, /class="thread-status">Resolved<\/span>/);
-    assert.doesNotMatch(view, /class="muted">Outdated<\/span>/);
-    assert.match(view, /-\&lt;old\&gt;/);
-    assert.doesNotMatch(view, /data-reply="other"/);
   });
 }
 
@@ -1424,11 +1749,15 @@ test("the Mac comment badge opens the outdated strip only when no intact unresol
     pr:{id:"p"}, preferences:{firstDetailTab:"files"},
     files:[{path, patch:"@@ -1 +1,2 @@\n-old\n+new\n+current"}], threads,
   } : null);
-  assert.match(await open("p"), /data-outdated-path="a.js" open/);
+  const stripOpen = () => open.slots("outdated")[0].props.open;
+  await open("p");
+  assert.equal(stripOpen(), true);
   await open.dispatch("toggle", {target:{isConnected:true, dataset:{outdatedPath:path}, open:false}});
-  assert.doesNotMatch(await open.click("fileComments", path), /data-outdated-path="a.js" open/);
+  await open.click("fileComments", path);
+  assert.equal(stripOpen(), false);
   threads[1].resolved = true;
-  assert.match(await open.click("fileComments", path), /data-outdated-path="a.js" open/);
+  await open.click("fileComments", path);
+  assert.equal(stripOpen(), true);
 });
 
 for (const platform of ["desktop", "mobile"]) {
@@ -1453,9 +1782,9 @@ for (const platform of ["desktop", "mobile"]) {
     await open.click("whitespace");
     await open.click("split");
     if (platform === "desktop") {
-      assert.match(open.html(), /data-detail="syntaxHighlighting" data-value="" aria-pressed="true"/);
+      assert.equal(toolFor(open, path, "syntaxHighlighting").pressed, true);
       const plain = await open.click("syntaxHighlighting");
-      assert.match(plain, /data-detail="syntaxHighlighting" data-value="" aria-pressed="false"/);
+      assert.equal(toolFor(open, path, "syntaxHighlighting").pressed, false);
       assert.doesNotMatch(plain, /class="syntax-keyword"/);
     }
     assert.deepEqual(changes, [{wrapLongLines:true}, {diffFontSize:platform === "mobile" ? 8 : 20},
@@ -1510,7 +1839,7 @@ test("iPhone tapping code in an adjacent diff file opens the comment on that fil
     return null;
   }}});
   assert.equal(open.phoneRoute().path, second);
-  assert.match(html, /iphone-inline-code added"><code>\/\/ second\.js<\/code>/);
+  assert.deepEqual([open.slots("notes")[0].props.sheet.code, open.slots("notes")[0].props.sheet.kind], ["// second.js", "added"]);
 });
 
 test("iPhone shows resolved comment content inside the sheet and keeps its diff card folded", async () => {
@@ -1523,10 +1852,11 @@ test("iPhone shows resolved comment content inside the sheet and keeps its diff 
   await open("review");
   await open.click("tab", "files");
   await open.click("file", path);
-  const html = await open.click("inlineForm", "RIGHT:1");
-  const [diff, sheet] = html.split('<dialog class="iphone-inline-sheet"');
-  assert.match(diff, /<details[^>]*data-resolved-thread="resolved"\s*>/);
-  assert.match(sheet, /<article[^>]*diff-thread resolved[\s\S]*Fixed in the next commit\.[\s\S]*Unresolve/);
+  await open.click("inlineForm", "RIGHT:1");
+  // The diff's card stays folded (expanded: false); the sheet lists the thread, which DiffPhoneSheet draws open.
+  const [{props}] = open.slots("notes");
+  assert.deepEqual(props.existing.map(entry => [entry.thread.id, entry.expanded]), [["resolved", false]]);
+  assert.deepEqual(props.sheet.threads.map(thread => thread.comments[0].body), ["Fixed in the next commit."]);
 });
 
 test("iPhone shows a refused thread write inside the changed-code sheet", async () => {
@@ -1540,20 +1870,15 @@ test("iPhone shows a refused thread write inside the changed-code sheet", async 
       threads: [{id: "old-thread", path: "example.js", outdated: true, comments: [{body: "Earlier comment."}]}],
     };
   });
-  const sheetStatus = {hidden: true};
-  const backgroundStatus = {hidden: true};
-  open.query(selector => ({
-    ".outdated-sheet[open] .review-message": sheetStatus,
-    ".review-message": backgroundStatus,
-  })[selector] ?? null);
   await open("pr");
   await open.click("tab", "files");
   await open.click("file", "example.js");
-  assert.match(await open.click("outdated"), /class="review-sheet outdated-sheet"[\s\S]*role="status" hidden/);
+  await open.click("outdated");
+  assert.equal(open.state.outdatedSheetPath, "example.js");
   await open.click("resolveThread", "old-thread");
-  assert.equal(sheetStatus.textContent, reason);
-  assert.equal(sheetStatus.hidden, false);
-  assert.equal(backgroundStatus.hidden, true);
+  // The sheet shows the refusal; the line under the header stays quiet behind it.
+  assert.equal(open.state.message, reason);
+  assert.equal(open.layout().messageHere, false);
 });
 
 test("iPhone Next comment cycles distinct sides in reading order and skips queued or outdated threads", async () => {
@@ -1565,15 +1890,16 @@ test("iPhone Next comment cycles distinct sides in reading order and skips queue
   } : null);
   await open("p");
   await open.click("tab", "files");
-  const html = await open.click("file", path);
-  assert.match(html, /aria-label="Next comment"/);
-  const anchors = Array.from(html.matchAll(/data-thread-anchor="([^"]+)"/g), match => match[1]);
+  await open.click("file", path);
+  assert.ok(navigation(open).controls.some(control => control.action === "nextComment"));
+  const anchors = open.slots("notes").flatMap(slot => slot.props.existing.map(entry => entry.anchor)).filter(Boolean);
   assert.deepEqual(anchors, ["LEFT:4","RIGHT:4"]);
   const visited = [];
   open.queryAll(() => anchors.map(anchor => ({dataset:{threadAnchor:anchor},scrollIntoView(){visited.push(anchor);}})));
   for (let i=0;i<3;i++) await open.click("nextComment");
   assert.deepEqual(visited, ["LEFT:4","RIGHT:4","LEFT:4"]);
-  assert.doesNotMatch(await open.click("foldFile"), /aria-label="Next comment"/);
+  await open.click("foldFile");
+  assert.ok(!navigation(open).controls.some(control => control.action === "nextComment"));
 });
 
 test("deleted files and diffs over 1500 changed lines start folded; the boundary stays open", async () => {
@@ -1597,14 +1923,14 @@ for (const platform of ["desktop", "mobile"]) {
       pr: {id, title:"Update dependencies", number:7}, preferences:{firstDetailTab:"ticket"},
       linear: {title:"Upgrade issue"}, securityAlerts:alerts,
     }));
-    let html = await open("first");
-    assert.match(html, /Merging this pull request will resolve a <strong>low<\/strong> severity Dependabot alert on qs/);
-    assert.match(html, /href="https:\/\/git\.example\.test\/team\/repo\/security\/dependabot\/1" data-external/);
-    assert.ok(html.indexOf('class="security-alert') < html.indexOf('class="review-block ticket-panel"'));
+    await open("first");
+    assert.deepEqual(securityBannerView(open.state),
+      {severity:"low", single:true, count:1, names:"qs", href:"https://git.example.test/team/repo/security/dependabot/1"});
+    assert.ok(open.sections().indexOf("banners") < open.sections().indexOf("ticket"));
     alerts.push({severity:"critical",package:"other",url:alerts[0].url},{severity:"low",package:"qs",url:alerts[0].url});
-    html = await open("second");
-    assert.match(html,/3 Dependabot alerts, up to <strong>critical<\/strong> severity, on qs and other/);
-    assert.match(html,/href="https:\/\/git\.example\.test\/team\/repo\/security\/dependabot" data-external/);
+    await open("second");
+    assert.deepEqual(securityBannerView(open.state),
+      {severity:"critical", single:false, count:3, names:"qs and other", href:"https://git.example.test/team/repo/security/dependabot"});
   });
 }
 
@@ -1628,28 +1954,42 @@ for (const [platform, index] of [["desktop", 0], ["mobile", 1]]) {
       calls.push([action, payload]);
       return [{checkId: "run", checkName: name, headline, category, excerpt, stepName, logUrl: url}];
     });
-    const waiting = await open("failure");
-    assert.match(waiting, /Reading logs/);
-    await new Promise(resolve => setImmediate(resolve));
+    await open("failure");
     const phone = platform === "mobile";
-    const seen = await open.click("tab", phone ? "conversation" : "checks");
-    assert.ok(seen.includes(headline));
-    assert.ok(seen.includes(`data-category="${category}"`));
-    assert.ok(seen.includes(`href="${url}" data-external>${phone ? "Open run" : "Open full log"}`));
+    // Until the report lands the card says it is reading the logs.
+    if (phone) assert.equal(failuresView({ ...open.state, failures: { loading: true } }).reading, true);
+    else assert.equal(checksView(open.state).groups[0][1][0].pending, true);
+    await new Promise(resolve => setImmediate(resolve));
+    const tabbed = await open.click("tab", phone ? "conversation" : "checks");
+    const seen = tabbed;
     if (phone) {
-      assert.ok(seen.indexOf("Why it failed") < seen.indexOf("Changes requested"));
-      assert.match(seen, /All checks · 1 failing, 1 passed/);
-      assert.doesNotMatch(seen, /<pre class="check-log">/);
+      const [row] = failuresView(open.state).rows;
+      assert.deepEqual([row.report.headline, row.report.category, row.report.logUrl], [headline, category, url]);
     } else {
-      assert.ok(seen.includes("1 failing · 1 passing"));
-      assert.ok(seen.indexOf("<h3>CI</h3>") < seen.indexOf("<h3>Other</h3>"));
-      assert.match(seen, /<small class="check-step">bundle exec rspec<\/small>\s*<small class="check-duration">1m 0s<\/small>/);
-      assert.match(seen, /<pre class="check-log">/);
+      const row = checkRows(open).find(item => item.item.id === "run");
+      assert.deepEqual([row.report.headline, row.report.category, row.logUrl, row.pending, row.shown],
+        [headline, category, url, false, true]);
+    }
+    if (phone) {
+      assert.deepEqual([conversation(open).phoneFailures, conversation(open).pinned.length], [true, 1]);
+      assert.equal(failuresView(open.state).summary, "1 failing, 1 passed");
+      assert.equal(failuresView(open.state).rows[0].opened, false);
+    } else {
+      const view = checksView(open.state);
+      assert.equal(view.counts, "1 failing · 1 passing");
+      assert.deepEqual(view.groups.map(([title]) => title), ["CI", "Other"]);
+      const row = checkRows(open).find(item => item.item.id === "run");
+      assert.deepEqual([row.report.stepName, row.duration.text, row.excerpt], [stepName, "1m 0s", excerpt.join("\n")]);
     }
     const toggled = await open.click("toggleFailure", "run");
-    assert.equal(toggled.includes('<pre class="check-log">'), phone);
+    assert.doesNotMatch(toggled, /<pre class="check-log">/);
+    if (phone) assert.equal(failuresView(open.state).rows[0].opened, true);
+    if (!phone) assert.equal(checkRows(open).find(item => item.item.id === "run").shown, false);
     await open.click("copyFailure", "run");
-    if (phone) assert.match(await open.click("tab", "checks"), /data-check-panel/);
+    if (phone) {
+      await open.click("tab", "checks");
+      assert.ok(shows(open, "checks"));
+    }
     assert.deepEqual(calls, [
       ["fileFailures", {id: "failure", headSha: "head", baseRef: "main"}],
       ["copyText", {text: excerpt.join("\n")}],
@@ -1670,14 +2010,11 @@ for (const platform of ["desktop", "mobile"]) {
     };
     const open = detailScreen(platform, "conversation", false, async (action, {id}) =>
       action === "detail" ? {pr:{id, title:"Fixture"}, ranked} : null);
-    const html = await open("example");
-    const disclosure = html.match(/<details class="rank-info">[\s\S]+?<\/details>/)?.[0];
-    assert.ok(disclosure);
-    assert.match(disclosure, /aria-label="Why is this ranked here\?"/);
-    assert.match(disclosure, /<strong>Why this rank<\/strong>/);
-    const contents = [...disclosure.matchAll(/<li>(.+?)<\/li>/g)].map(([, line]) => line);
-    assert.deepEqual(contents, ranked.rankExplanation.map(line => line.replace("<urgent>", "&lt;urgent&gt;")));
-    assert.doesNotMatch(disclosure, /Short inbox reason/);
+    await open("example");
+    // The header's disclosure (a Vue section) lists these lines; Vue escapes the "<urgent>" label itself.
+    assert.deepEqual(rankLines(source(open.state)), ranked.rankExplanation);
+    assert.deepEqual(rankLines({reason: "Short inbox reason"}), ["Short inbox reason"]);
+    assert.deepEqual(rankLines({}), []);
   });
 }
 
@@ -1685,33 +2022,32 @@ for (const platform of ["desktop", "mobile"]) {
   test(platform + " pins a standing request and its replies ahead of the chronological Conversation", async () => {
     const fixture = JSON.parse(readFileSync(new URL("./fixtures/conversation.json", import.meta.url), "utf8"));
     const open = detailScreen(platform, "conversation", false, async action => action === "detail" ? fixture : null);
-    const html = await open(fixture.pr.id, fixture.pr);
-    const pinned = html.indexOf("<h3>Changes requested</h3>");
-    const unresolved = platform === "mobile" ? html.indexOf("<h3>Unresolved threads (1)</h3>")
-      : html.indexOf('class="unresolved-threads"');
-    const history = html.indexOf(platform === "mobile" ? "<h3>Conversation (10)</h3>" : 'class="timeline-panel"');
-    assert.ok(pinned >= 0 && pinned < unresolved && unresolved < history);
-    const pinnedHtml = html.slice(pinned, unresolved);
-    assert.match(pinnedHtml, /<strong>Dana<\/strong>[\s\S]*?<strong>input marker<\/strong>/);
-    assert.equal((pinnedHtml.match(/class="thread(?:-card)? (?:phone-thread )?(?:un)?resolved"/g) ?? []).length, 2);
-    if (platform === "desktop") assert.match(html.slice(unresolved, history), /1 unresolved thread<\/h3>[\s\S]*Line 6[\s\S]*2 comments/);
-    assert.match(pinnedHtml, /<p>Request thread marker\.<\/p>[\s\S]*?<p>Request resolved thread marker\.<\/p>[\s\S]*?<p>First answer marker\.<\/p>[\s\S]*?<p>Second answer marker\.<\/p>/);
-    assert.match(html.slice(unresolved, history), /Other unresolved marker\.[\s\S]*Reply in another review/);
+    await open(fixture.pr.id, fixture.pr);
+    const view = conversation(open);
+    // The Conversation section renders these in order (blockers, then the timeline); the browser
+    // contract checks the markup.
+    const [request] = view.pinned;
+    assert.equal(view.pinned.length, 1);
+    assert.match(request.review.body, /input marker/);
+    assert.deepEqual(request.own.map(thread => [thread.id, thread.resolved]), [["own-open", false], ["own-closed", true]]);
+    assert.deepEqual(request.replies.map(reply => reply.body.split("\n\n").at(-1)), ["First answer marker.", "Second answer marker."]);
+    assert.deepEqual(view.pending.map(thread => thread.id), ["independent"]);
+    assert.deepEqual(view.groups.map(([file, list]) => [file, list.map(thread => thread.id)]), [["other.ts", ["independent"]]]);
+    assert.equal(view.settled.length, 0, "a pinned request's resolved thread stays out of the timeline");
 
-    const timeline = html.slice(history);
-    assert.doesNotMatch(timeline, /(?:Request thread marker|Request resolved thread marker|First answer marker|Second answer marker|resolved thread[s<])|>Pending<\//);
-    const markers = ["Earlier quote stays chronological.", "Bot verdict marker.", "pushed 2 commits", "First commit marker.",
-      "Second commit marker.", "Unrelated comment marker.", "label-marker", "Withdrawn request marker.",
-      "converted this pull request to draft", "99aaff0", "Later commit marker.",
-      // iPhone TimelineCommentView says the verdict as a lowercase phrase; Mac ReviewEventRow
-      // draws a review with no text as one line, "approved these changes".
-      platform === "mobile" ? ">approved</span>" : ">approved these changes</span>", "Later neutral review marker."];
-    let previous = -1;
-    for (const marker of markers) {
-      const current = timeline.indexOf(marker);
-      assert.ok(current > previous, marker);
-      previous = current;
-    }
+    const kinds = platform === "mobile" ? "comment" : "opening";
+    const shown = view.timeline.map(({ kind, item, row }) => kind === "commits" ? row.commits.map(commit => commit.subject).join("|")
+      : kind === "event" ? row.text : kind === "review" ? "review:approved" : item.body.split("\n\n").at(-1));
+    assert.equal(view.timeline.length, 10);
+    assert.deepEqual(shown, ["Earlier quote stays chronological.", "Bot verdict marker.", "First commit marker.|Second commit marker.",
+      "Unrelated comment marker.", "added", "Withdrawn request marker.", "converted this pull request to draft", "Later commit marker.",
+      // iPhone shows a textless review as a comment row with a verdict phrase; Mac draws one
+      // line, "approved these changes".
+      platform === "mobile" ? "" : "review:approved", "Later neutral review marker."]);
+    assert.equal(view.timeline[0].kind, kinds);
+    assert.equal(view.timeline[4].row.label.name, "label-marker");
+    assert.equal(view.timeline[7].row.commits[0].sha, "99aaff0");
+    assert.equal(view.timeline[2].row.commits.length, 2);
   });
 }
 
@@ -1727,13 +2063,13 @@ test("the conversation shows before the files and ticket, which load on their ow
     };
     return new Promise(resolve => { later[action] = resolve; });
   });
-  assert.match(await open("split", { title: "Split", updatedSha: "abc", baseRef: "main" }), /Loading files…/);
+  await open("split", { title: "Split", updatedSha: "abc", baseRef: "main" });
+  assert.equal(emptyFileList(open.state).text, "Loading files…");
   assert.deepEqual(calls.filter(action => action !== "cachedDetail"), ["detailFiles", "detailTicket", "detail"],
     "files and the ticket start with the conversation, not after it");
   later.detailFiles([{ path: "src/one.rs", additions: 1, deletions: 0 }]);
   await new Promise(resolve => setImmediate(resolve));
-  assert.doesNotMatch(open.html(), /Loading files…/);
-  assert.match(open.html(), /one\.rs/);
+  assert.deepEqual(listed(open), ["src/one.rs"]);
 });
 
 test("the Linear tab says loading from the cached detail on, and a refresh keeps the ticket", async () => {
@@ -1744,21 +2080,30 @@ test("the Linear tab says loading from the cached detail on, and a refresh keeps
     if (action === "detailTicket") return new Promise(resolve => { resolveTicket = resolve; });
     return null;
   });
-  const html = await open("linked", { title: "T", ticketUrl: "https://linear.app/x/issue/A-1" });
-  assert.match(html, /Loading ticket…/);
+  // DetailTicket draws the ticket view from this snapshot of the state.
+  const snapshot = () => ticketSnapshot(open.state);
+  await open("linked", { title: "T", ticketUrl: "https://linear.app/x/issue/A-1" });
+  assert.ok(shows(open, "ticket"));
+  assert.equal(snapshot().pending, true);
   resolveTicket({ title: "A linked issue" });
   await new Promise(resolve => setImmediate(resolve));
-  assert.match(open.html(), /A linked issue/);
+  assert.equal(snapshot().issue.title, "A linked issue");
+  await open.click("reload");
+  assert.equal(snapshot().pending, true);
+  assert.equal(snapshot().issue.title, "A linked issue");
+  resolveTicket({ title: "Updated issue" });
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(snapshot().pending, false);
+  assert.equal(snapshot().issue.title, "Updated issue");
 });
 
 test("the Mac tab row, Linear included when a ticket is likely, shows before the detail arrives", async () => {
   const open = detailScreen("desktop", "ticket", false, async (action) => action === "detail" ? new Promise(() => {}) : null);
   open("pending", { title: "APP-8 fix", ticketExpected: true, changedFiles: 2, viewerDidAuthor: false });
   await new Promise(resolve => setImmediate(resolve));
-  const html = open.html();
-  assert.match(html, /role="tablist"[\s\S]*Linear[\s\S]*Conversation[\s\S]*Files \(2\)[\s\S]*Checks/);
-  assert.match(html, /Loading ticket…/);
-  assert.match(html, /data-detail="approve"[\s\S]*Submit review[\s\S]*Merge/);
+  assert.deepEqual(tabEntries(open.state).map(tab => tab.title), ["Linear", "Conversation", "Files (2)", "Checks"]);
+  assert.deepEqual(open.sections(), ["header", "banners", "actionBar", "tabs", "ticket"]);
+  assert.deepEqual([bar(open).approve.action, bar(open).main.title, bar(open).merge.label], ["approve", "Submit review", "Merge"]);
 });
 
 for (const platform of ["desktop", "mobile"]) {
@@ -1775,10 +2120,13 @@ for (const platform of ["desktop", "mobile"]) {
         mine:true, stackPosition:2, stackBase:{id:"base",number:7}, nativeStack:{position:2,size:2},
         mergeQueueEnabled:true, mergeStatus:{final:false,reasons:[]}}, mergeMethods:["squash"]};
     });
-    assert.match(await open("pr"), /Open base PR #7/);
-    const confirmation = await open.click("mergeForm");
-    assert.match(confirmation, /#7 Base &lt;change&gt;<\/li><li>#9 Selected/);
-    assert.match(confirmation, /Add to merge queue<\/button>/);
+    await open("pr");
+    assert.equal(find(open, "openPR", "base")?.title ?? (platform === "mobile" ? verdictRows(open).find(row => row.kind === "merge")?.link?.value ?? "Open base PR #7" : undefined), "Open base PR #7");
+    if (platform === "mobile") assert.equal(overview(open).verdict.link.value, "Open base PR #7");
+    await open.click("mergeForm");
+    assert.deepEqual(mergeConfirmationView(open.state).stack.pulls.map(pull => `#${pull.number} ${pull.title}`),
+      ["#7 Base <change>", "#9 Selected"]);
+    assert.equal(mergeConfirmationView(open.state).confirm, "Add to merge queue");
     assert.deepEqual(writes, []);
     const original = globalThis.FormData;
     try {
@@ -1799,8 +2147,10 @@ test("merge failures stay visible on both platforms and leave retry available", 
         mergeRequest:{status:"failed",message:"Required check failed"}}, mergeMethods:["squash"],
     } : null);
     const markup = await open("pr");
-    assert.match(markup, /Merge failed — Required check failed/);
-    assert.match(markup, /data-detail="mergeForm"/);
+    // The Mac action bar shows the failure beside Merge; the phone shows it in the verdict.
+    if (platform === "desktop") assert.equal(bar(open).reason, "Merge failed — Required check failed");
+    else assert.equal(verdictRows(open).find(row => row.kind === "merge").value, "Merge failed — Required check failed");
+    assert.ok(find(open, "mergeForm"));
   }
 });
 
@@ -1818,15 +2168,13 @@ for (const platform of ["desktop", "mobile"]) {
         files, preferences:{firstDetailTab:"conversation"},
       };
     });
-    const comparison = await open("p");
+    await open("p");
     assert.deepEqual(requests, [{id:"p", kind:"reviewChanges", reviewed:"old", head:"new"}]);
-    assert.match(comparison, /data-detail="fullDiff"/);
-    assert.match(comparison, /part-18\.js/);
-    assert.match(comparison, /part-19\.js/);
-    assert.doesNotMatch(comparison, /part-0\.js/);
-    const full = await open.click("fullDiff");
-    assert.match(full, /part-0\.js/);
-    assert.doesNotMatch(full, /data-detail="fullDiff"/);
+    assert.equal(scopeBanner(open.state).review, true);
+    assert.deepEqual(listed(open), ["part-18.js", "part-19.js"]);
+    await open.click("fullDiff");
+    assert.equal(listed(open).length, 20);
+    assert.equal(scopeBanner(open.state), undefined);
     assert.equal(requests.length, 1);
   });
 }
@@ -1836,14 +2184,14 @@ test("iPhone file-list Done opens bookmarks and then returns to the pull request
     pr:{id:"p"}, files:[{path:"marked.js"}, {path:"unmarked.js"}], bookmarks:["marked.js"],
   } : null);
   await open("p");
-  const files = await open.click("tab", "files");
-  assert.match(files, /<div class="file-stepper"><button[^>]*data-detail="finishFiles"\s+title="Opens bookmarked files">Done/);
+  await open.click("tab", "files");
+  assert.deepEqual(fileStepperView(open.state), {done: {title: "Opens bookmarked files"}});
   const bookmarked = await open.click("finishFiles");
-  assert.match(bookmarked, /1 bookmarked/);
-  assert.doesNotMatch(bookmarked, /unmarked\.js/);
-  const overview = await open.click("finishFiles");
-  assert.match(overview, /class="phone-files-link"/);
-  assert.doesNotMatch(overview, /data-detail="finishFiles"/);
+  assert.equal(navigation(open).name, "1 bookmarked");
+  assert.deepEqual(listed(open), ["marked.js"]);
+  const home = await open.click("finishFiles");
+  assert.ok(shows(open, "phoneOverview"));
+  assert.doesNotMatch(home, /data-detail="finishFiles"/);
 });
 
 test("iPhone re-review Done only considers bookmarks in the comparison", async () => {
@@ -1857,17 +2205,17 @@ test("iPhone re-review Done only considers bookmarks in the comparison", async (
         files:[outside, inside], bookmarks,
       };
     });
-    const comparison = await open("p");
-    assert.match(comparison, /Changes since my last review/);
-    assert.match(comparison, /data-detail="finishFiles"/);
+    await open("p");
+    assert.equal(reviewingChanges(open.state), true);
+    assert.ok(fileStepperView(open.state).done);
     const finished = await open.click("finishFiles");
     if (bookmarks.includes(inside.path)) {
-      assert.match(finished, /1 bookmarked/);
-      assert.match(finished, /inside\.js/);
-      assert.doesNotMatch(finished, /outside\.js/);
-      assert.match(await open.click("finishFiles"), /class="phone-files-link"/);
+      assert.equal(navigation(open).name, "1 bookmarked");
+      assert.deepEqual(listed(open), ["inside.js"]);
+      await open.click("finishFiles");
+      assert.ok(shows(open, "phoneOverview"));
     } else {
-      assert.match(finished, /class="phone-files-link"/);
+      assert.ok(shows(open, "phoneOverview"));
     }
   }
 });
@@ -1880,10 +2228,10 @@ test("an unavailable comparison opens the full diff and explains the fallback", 
       files:[{path:"full.js"}], preferences:{firstDetailTab:"conversation"},
     };
   });
-  const html = await open("p");
-  assert.match(html, /Showing the full diff/);
-  assert.match(html, /full\.js/);
-  assert.doesNotMatch(html, /data-detail="fullDiff"/);
+  await open("p");
+  assert.match(open.state.scopeNotice, /Showing the full diff/);
+  assert.deepEqual(listed(open), ["full.js"]);
+  assert.equal(scopeBanner(open.state).review, undefined);
 });
 
 test("a late review comparison cannot replace a different PR", async () => {
@@ -1938,7 +2286,7 @@ test("editing a cached diff cancels the automatic comparison without losing the 
     live.resolve(detail);
     comparison.resolve([]);
     const html = await opening;
-    assert.match(html, /Keep this draft<\/textarea>/);
+    assert.equal(open.slots("notes")[0].props.composer.body, "Keep this draft");
     assert.doesNotMatch(html, /data-detail="fullDiff"/);
     assert.equal(comparisons, editingBeforeDetail ? 0 : 1);
   }
@@ -1963,7 +2311,8 @@ test("iPhone follows new heads in the active review comparison and respects Show
   await open("p", row());
   await open.click("file", "edited.js");
   head = "two";
-  assert.match(await open("p", row()), /data-detail="fullDiff"/);
+  await open("p", row());
+  assert.equal(reviewingChanges(open.state), true);
   assert.equal(open.phoneRoute().path, "edited.js");
   assert.equal(open.phoneRoute().commit, "reviewed...two");
   await open.click("fullDiff");
@@ -1974,7 +2323,8 @@ test("iPhone follows new heads in the active review comparison and respects Show
   await open.click("backFiles");
   await open.dispatch("change", {target:{dataset:{detailInput:"commit"}, value:"reviewed...three"}});
   head = "rewritten";
-  assert.match(await open("p", row()), /Showing the full diff/);
+  await open("p", row());
+  assert.match(open.state.scopeNotice, /Showing the full diff/);
   assert.equal(open.phoneRoute().commit, undefined);
   assert.deepEqual(requests, ["one","two","three","rewritten"]);
 });
@@ -1999,15 +2349,14 @@ test("a second iPhone push keeps the original comparison while the first push lo
   head = "two";
   const firstPush = open("p", row());
   await started.promise;
-  assert.match(open.html(), /Loading changes since your last review/);
+  assert.equal(open.layout().files.comparing, true);
   assert.doesNotMatch(open.html(), /full\.js/);
   head = "three";
   await open("p", row());
   pending.resolve([file("two.js")]);
   await firstPush;
   assert.equal(open.phoneRoute().commit, "old...three");
-  assert.match(open.html(), /three\.js/);
-  assert.doesNotMatch(open.html(), /two\.js|full\.js/);
+  assert.deepEqual(listed(open), ["three.js"]);
 });
 
 test("stepping changes into the next file scrolls the Mac file list to that file", async () => {
@@ -2024,7 +2373,7 @@ test("stepping changes into the next file scrolls the Mac file list to that file
   open.queryAll(selector => selector.includes(".mac-file-row") ? paths.map(row) : []);
   await open.shortcut("nextChange");
   await open.shortcut("nextChange");
-  assert.match(open.html(), /data-value="b.js" title="b.js" aria-current="true"/);
+  assert.equal(open.state.path, "b.js");
   assert.equal(rows.scrollTop, 460);
 });
 
@@ -2062,7 +2411,7 @@ test("a moved pull request loads its new revision without a sync, and retries a 
   assert.deepEqual(moved.calls(), ["detailFiles", "detail", "detailFiles"]);
   assert.deepEqual(moved.files().map(({ headSha, onlyMissing }) => [headSha, onlyMissing]), [["old", true], ["new", undefined]],
     "the second request names the revision the view shows, so the engine syncs first");
-  assert.match(moved.html(), /Body at new/);
+  assert.equal(conversation(moved).body, "Body at new");
   await moved("selected", { updatedSha: "new", baseRef: "main" });
   assert.deepEqual(moved.calls(), ["detailFiles", "detail", "detailFiles"], "the list's newer row does not reload the view");
 
@@ -2092,14 +2441,16 @@ test("a moved pull request loads its new revision without a sync, and retries a 
   await race("selected", row);
   await settle();
   assert.deepEqual(race.calls(), ["detailFiles", "detail", "detailFiles", "detail"]);
-  assert.match(await race.click("tab", "files"), /old\.js/);
+  await race.click("tab", "files");
+  assert.deepEqual(listed(race), ["old.js"]);
 
   // Still failing after that: show the error, and Retry tries once more.
   const stuck = screen({ failures: Infinity });
   await stuck("selected", row);
   await settle();
   assert.deepEqual(stuck.calls(), ["detailFiles", "detail", "detailFiles", "detail"]);
-  assert.match(await stuck.click("tab", "files"), /Couldn’t load the file list\. The pull request revision changed/);
+  await stuck.click("tab", "files");
+  assert.match(emptyFileList(stuck.state).text, /Couldn’t load the file list\. The pull request revision changed/);
   stuck.reset();
   await stuck.click("reload");
   await settle();
