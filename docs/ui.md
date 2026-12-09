@@ -16,7 +16,9 @@ Shared chrome comes from [glass-controls](https://github.com/afitzgerald/glass-c
 
 - **Roles:** popover (menus), control group (toolbars, tab bars) and sheet (dialogs, phone sheets). Each role is a set of `--popover-*`, `--control-group-*` and `--sheet-*` variables.
 - **Shared values:** pressed fill, hairlines, toolbar and touch sizes, chrome type sizes, focus and disabled states, and motion durations and easing (`--chrome-*`).
-- **Solid fallback:** fills turn opaque and blur turns off under Reduce Transparency, more contrast, forced colours, or the Settings toggle (`<html data-chrome="solid">`, set before first paint by `chrome-boot.js`).
+- **Phone pieces:** grouped lists, the search field, the floating tab bar (`.chrome-tab-bar`, minimized while the inbox scrolls down), toolbar buttons (`.chrome-glass-button`) and sheet grabbers (`.chrome-grabber`).
+- **Transparency levels:** Settings offers Default, More opaque (`tinted`) and Solid (`<html data-chrome>`, set before first paint by `chrome-boot.js`). Solid also applies under Reduce Transparency, more contrast and forced colours, and Linux starts solid because WebKitGTK blurs slowly. `chromePreference` in `ui/settings.js` and every `chrome-boot.js` tag pass the same fallback.
+- **Dynamic Type:** on iOS, `ui/public/type-boot.js` sets `<html data-chrome-type="dynamic">` before first paint, so chrome text and touch sizes follow the system text size up to the largest standard size, where system bars stop growing too (`ui/app.css` caps the tokens). The body keeps 13px at the default size.
 - **Reduced motion:** durations become `0s` under Reduce Motion.
 - Content that people read or edit (diffs, conversations, forms) keeps its own opaque surfaces and never reads chrome tokens. Use a role variable rather than a raw `backdrop-filter`.
 - glass-controls tests its controls and behaviours itself. MergeRight tests its own commands and native integration.

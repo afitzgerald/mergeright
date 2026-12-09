@@ -178,7 +178,7 @@
 .mobile .ticket-menu-trigger, .mobile .ticket-picker-item { -webkit-tap-highlight-color: transparent; }
 .mobile .pilot-row-menu:has(.ticket-picker-item) {
   width: var(--phone-menu-width); padding: 9px 23px; border-radius: var(--phone-menu-radius);
-  font-size: calc(var(--phone-menu-label-size) * var(--reading-type-scale, 1));
+  font-size: calc(var(--chrome-font-nav) * var(--reading-type-scale, 1));
 }
 .mobile .pilot-row-menu .ticket-picker-item { min-height: var(--phone-menu-row-height); padding: 4px; border-radius: 12px; }
 .mobile .ticket-fields, .mobile .ticket-pair { row-gap: 9px; }

@@ -157,7 +157,7 @@
   font-size: var(--settings-footnote-size);
   line-height: var(--settings-footnote-leading);
 }
-.settings-switch {
+.settings-switch:not([switch]) {
   appearance: none;
   display: block;
   flex: 0 0 auto;
@@ -172,7 +172,7 @@
   position: relative;
   cursor: pointer;
 }
-.settings-switch::before {
+.settings-switch:not([switch])::before {
   content: "";
   position: absolute;
   inset: var(--settings-switch-inset) auto var(--settings-switch-inset) var(--settings-switch-inset);
@@ -182,10 +182,11 @@
   box-shadow: 0 1px 2px #0003;
   transition: transform var(--chrome-duration-fast) var(--chrome-ease);
 }
-.settings-switch:checked { background: var(--settings-switch-on); }
-.settings-switch:checked::before {
+.settings-switch:not([switch]):checked { background: var(--settings-switch-on); }
+.settings-switch:not([switch]):checked::before {
   transform: translateX(calc(var(--settings-switch-width) - var(--settings-switch-thumb-width) - 2 * var(--settings-switch-inset)));
 }
+.settings-switch { flex: none; margin: 0; }
 .settings-switch:disabled { cursor: default; opacity: var(--chrome-disabled-opacity); }
 .settings-picker { display: inline-flex; align-items: center; position: relative; flex: 0 1 auto; }
 .settings-picker-glyph {
@@ -392,7 +393,7 @@
   --settings-top-inset: env(safe-area-inset-top);
   --settings-bottom-inset: env(safe-area-inset-bottom);
   --settings-bg: #f2f2f7;
-  --settings-sheet-bg: var(--phone-grouped-background);
+  --settings-sheet-bg: var(--grouped-background);
   --settings-card: #fff;
   --settings-text: #111;
   --settings-secondary: #66666a;
@@ -405,7 +406,7 @@
   --settings-switch-thumb-width: 37px;
   --settings-switch-inset: 2px;
   --settings-switch-margin-end: -2px;
-  --settings-radius: var(--phone-grouped-list-radius);
+  --settings-radius: var(--grouped-radius);
   --settings-card-inset: 16px;
   --settings-group-gap: 27px;
   --settings-heading-gap: 9.5px;
@@ -462,26 +463,30 @@
 .settings-ios.settings-onboarding #settings-title[tabindex="-1"] { outline: none; }
 #settings-dialog.settings-ios.settings-main .settings-header {
   position: absolute; inset: 0 0 auto;
-  min-height: calc(var(--settings-top-inset) + var(--phone-navigation-control-size) + 10px);
+  min-height: calc(var(--settings-top-inset) + var(--chrome-hit-target) + 10px);
   padding: var(--settings-top-inset) var(--phone-navigation-inset) 10px;
   background: transparent; pointer-events: none;
 }
 #settings-dialog.settings-ios:is(.settings-main, .settings-list) .settings-header h2 {
-  text-align: center; font-size: var(--phone-navigation-text-size);
+  text-align: center; font-size: var(--chrome-font-nav);
   font-weight: var(--phone-navigation-title-weight); letter-spacing: 0;
 }
 #settings-dialog.settings-ios.settings-main .settings-header h2 { opacity: 0; }
-#settings-dialog.settings-ios.settings-main[data-settings-scrolled] .settings-header {
-  background: color-mix(in srgb, var(--settings-bg) var(--chrome-mix, 72%), transparent);
-  -webkit-backdrop-filter: var(--chrome-nofilter, blur(16px)); backdrop-filter: var(--chrome-nofilter, blur(16px));
+/* The header sits beside the scroller, not in it, so settings.js drives the shared scroll edge
+   (data-settings-scrolled) instead of a scroll timeline. */
+#settings-dialog.settings-ios.settings-main .settings-header { --scroll-edge-base: var(--settings-bg); }
+#settings-dialog.settings-ios.settings-main .settings-header::after {
+  animation: none; opacity: 0; transition: opacity var(--chrome-duration-fast) var(--chrome-ease);
 }
+#settings-dialog.settings-ios.settings-main[data-settings-scrolled] .settings-header { background: var(--settings-bg); }
+#settings-dialog.settings-ios.settings-main[data-settings-scrolled] .settings-header::after { opacity: 1; }
 #settings-dialog.settings-ios.settings-main[data-settings-scrolled] .settings-header h2 { opacity: 1; }
 #settings-dialog.settings-ios.settings-list .settings-header {
-  display: grid; grid-template-columns: var(--phone-navigation-control-size) minmax(0, 1fr) var(--phone-navigation-control-size);
+  display: grid; grid-template-columns: var(--chrome-hit-target) minmax(0, 1fr) var(--chrome-hit-target);
   padding-block: var(--settings-top-inset) 12px;
 }
 .settings-ios .settings-back {
-  display: grid; place-items: center; width: var(--phone-navigation-control-size); height: var(--phone-navigation-control-size); padding: 0;
+  display: grid; place-items: center; width: var(--chrome-hit-target); height: var(--chrome-hit-target); padding: 0;
   border: 1px solid #8883; border-radius: 50%; background: var(--settings-card);
   box-shadow: inset 0 1px 3px #fff2;
 }

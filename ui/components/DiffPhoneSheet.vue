@@ -20,7 +20,7 @@ const blank = computed(() => !(props.target.body ?? "").trim());
 <template>
   <dialog class="iphone-inline-sheet" :aria-label="title" :data-inline-key="JSON.stringify([target.path, target.side, target.line])" tabindex="-1" autofocus
     :data-has-context="threads.length || pending.length ? '' : undefined">
-    <button class="iphone-inline-handle" type="button" aria-label="Expand comment sheet" aria-expanded="false"><span></span></button>
+    <button class="iphone-inline-handle chrome-grabber" type="button" aria-label="Expand comment sheet" aria-expanded="false"></button>
     <header class="iphone-inline-header">
       <h3>{{ title }}</h3>
       <button type="button" data-detail="inlineForm">Done</button>

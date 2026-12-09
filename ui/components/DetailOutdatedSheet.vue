@@ -16,7 +16,7 @@ const threads = computed(() => {
 
 <template>
   <dialog v-modal-dialog v-drawer v-if="threads.length" class="review-sheet outdated-sheet" aria-label="Changed since commented">
-    <div class="iphone-inline-handle" aria-hidden="true"><span></span></div>
+    <div class="iphone-inline-handle chrome-grabber" aria-hidden="true"></div>
     <header class="iphone-inline-header"><h3>Changed since commented</h3><button class="secondary" type="button" data-detail="outdatedDone" data-value="">Done</button></header>
     <div class="iphone-inline-scroll"><p class="review-message" role="status" :hidden="!state.message">{{ state.message }}</p><DiffOutdatedCards :state="state" :threads="threads" /></div>
   </dialog>

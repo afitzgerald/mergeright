@@ -1,45 +1,38 @@
 const clamp = (value, min, max) => Math.min(max, Math.max(min, value));
 
-function syncSeparator(handle, min, max, value) {
-  handle.setAttribute("aria-valuemin", String(min));
-  handle.setAttribute("aria-valuemax", String(max));
-  handle.setAttribute("aria-valuenow", String(clamp(value, min, max)));
-}
-
 export const fileListDivider = '[data-pane-resize="files"]';
 const defaultFileListWidth = 360;
-const fileListBounds = [128, 600];
+const [min, max] = [128, 600];
 
-export function installFileListResizing(detail, { getWidth, saveWidth, reportError }) {
+// The Mac file list divider. A drag shows its width live and saves it once on release; a key or a
+// reset saves each step. Saves run one at a time, and a failed save puts back the stored width.
+// The detail pane re-renders the divider, so each sync binds the current one. `loadControls` resolves
+// to glass-controls (loaded lazily so Node tests can import the detail pane); the divider binds then.
+export function installFileListResizing(detail, { getWidth, saveWidth, reportError, loadControls }) {
+  let bindSeparator;
+  let bound;
+  let binding;
+  let syncHandle = () => {};
   let drag;
   let pending;
   let saves = Promise.resolve();
 
   function preferredWidth() {
     const current = pending?.width ?? getWidth();
-    return clamp(Number.isFinite(current) ? current : defaultFileListWidth, ...fileListBounds);
+    return clamp(Number.isFinite(current) ? current : defaultFileListWidth, min, max);
   }
 
-  function sync() {
-    const handle = detail.querySelector(fileListDivider);
-    if (!handle && drag) return stopDrag(true);
-    const current = drag?.width ?? preferredWidth();
-    detail.style.setProperty("--file-list-width", `${current}px`);
-    if (handle) {
-      handle.classList.toggle("resizing", Boolean(drag));
-      syncSeparator(handle, ...fileListBounds, Math.trunc(current));
-      handle.setAttribute("aria-valuetext", `${Math.trunc(current)} points`);
-    }
-  }
+  const width = () => drag?.width ?? preferredWidth();
+  const show = () => detail.style.setProperty("--file-list-width", `${width()}px`);
 
-  function commit(width) {
-    if (width === preferredWidth()) return;
-    const change = { width };
+  function commit(next) {
+    if (next === preferredWidth()) return;
+    const change = { width: next };
     pending = change;
     sync();
     saves = saves.then(async () => {
       try {
-        await saveWidth(width);
+        await saveWidth(next);
       } catch (error) {
         reportError(error);
       } finally {
@@ -51,45 +44,51 @@ export function installFileListResizing(detail, { getWidth, saveWidth, reportErr
     });
   }
 
-  function stopDrag(cancelled) {
-    const { pointer, width } = drag;
+  function bind(handle) {
+    // A replaced divider takes its drag with it; the width goes back to the saved one.
+    binding?.abort();
     drag = undefined;
-    if (detail.hasPointerCapture(pointer)) detail.releasePointerCapture(pointer);
     detail.ownerDocument.body.classList.remove("pane-resizing");
-    if (!cancelled) commit(width);
-    sync();
-  }
-
-  detail.addEventListener("pointerdown", (event) => {
-    const handle = event.target.closest(fileListDivider);
-    if (!handle || !event.isPrimary || event.button !== 0 || drag) return;
-    event.preventDefault();
-    handle.focus({ preventScroll: true });
-    const width = preferredWidth();
-    drag = { pointer: event.pointerId, start: event.clientX, initialWidth: width, width };
-    detail.setPointerCapture(event.pointerId);
-    detail.ownerDocument.body.classList.add("pane-resizing");
-    sync();
-  });
-  detail.addEventListener("pointermove", (event) => {
-    if (drag?.pointer !== event.pointerId) return;
-    drag.width = clamp(drag.initialWidth + event.clientX - drag.start, ...fileListBounds);
-    sync();
-  });
-  detail.addEventListener("pointerup", (event) => {
-    if (drag?.pointer === event.pointerId) stopDrag(false);
-  });
-  for (const type of ["pointercancel", "lostpointercapture"]) {
-    detail.addEventListener(type, (event) => {
-      if (drag?.pointer === event.pointerId) stopDrag(true);
+    bound = handle;
+    binding = handle && new AbortController();
+    syncHandle = () => {};
+    if (!handle) return;
+    syncHandle = bindSeparator(handle, {
+      get: width,
+      set: next => {
+        if (drag) {
+          drag.width = next;
+          show();
+        } else commit(next);
+      },
+      min, max, step: 20, bigStep: 80,
+      reset: () => commit(defaultFileListWidth),
+      valueText: value => `${value} points`,
+      onStart: () => {
+        drag = { width: preferredWidth() };
+        detail.ownerDocument.body.classList.add("pane-resizing");
+      },
+      onEnd: cancelled => {
+        const { width: next } = drag;
+        drag = undefined;
+        detail.ownerDocument.body.classList.remove("pane-resizing");
+        if (!cancelled) commit(next);
+        sync();
+      },
+      signal: binding.signal,
     });
   }
-  detail.addEventListener("keydown", (event) => {
-    if (!event.target.matches(fileListDivider) || event.altKey || event.metaKey || event.ctrlKey) return;
-    if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") return;
-    event.preventDefault();
-    const delta = event.key === "ArrowLeft" ? -20 : 20;
-    commit(clamp(preferredWidth() + delta, ...fileListBounds));
+
+  function sync() {
+    const handle = bindSeparator && detail.querySelector(fileListDivider);
+    if (bindSeparator && handle !== bound) bind(handle);
+    show();
+    syncHandle();
+  }
+
+  void Promise.resolve(loadControls()).then(controls => {
+    bindSeparator = controls?.bindSeparator;
+    sync();
   });
   return sync;
 }

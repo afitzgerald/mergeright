@@ -1,7 +1,7 @@
 <script setup>
 import { computed, ref, watch } from "vue";
 import {
-  codeSizeProgress, formatSync, macDiffFontSize, mergeOptions, notificationLabels, pollOptions,
+  chromeLevels, codeSizeProgress, formatSync, macDiffFontSize, mergeOptions, notificationLabels, pollOptions,
 } from "../settings-model.js";
 import SettingsAccountRow from "./SettingsAccountRow.vue";
 import SettingsAction from "./SettingsAction.vue";
@@ -20,7 +20,7 @@ const prefs = computed(() => ctx.state.preferences);
 const fontSize = ref(prefs.value.diffFontSize);
 watch(() => prefs.value.diffFontSize, size => { fontSize.value = size; });
 const sample = computed(() => `let sample = "the quick brown fox"  // ${fontSize.value} pt`);
-const display = computed(() => ({ solidChrome: ctx.solidChrome }));
+const display = computed(() => ({ chromeLevel: ctx.chromeLevel }));
 </script>
 
 <template>
@@ -113,7 +113,7 @@ const display = computed(() => ({ solidChrome: ctx.solidChrome }));
   <template v-else>
     <SettingsGroup title="Appearance">
       <SettingsPicker title="Appearance" name="appearance" :values="[['system', 'System'], ['light', 'Light'], ['dark', 'Dark']]" :prefs="prefs" />
-      <SettingsToggle title="Reduce transparency" name="solidChrome" attribute="data-chrome-solid" :prefs="display" />
+      <SettingsPicker title="Transparency" name="chromeLevel" attribute="data-chrome-level" :values="chromeLevels" :prefs="display" />
     </SettingsGroup>
     <SettingsGroup title="Sidebar">
       <SettingsPicker title="Sidebar" name="compactSidebar" :values="[[true, 'Icons'], [false, 'Full list']]" :prefs="prefs" />

@@ -87,6 +87,7 @@ export function createDetail({ element, state: shared = createDetailState(), flu
     getWidth: () => shared.settings.fileListWidth,
     saveWidth: width => saveReadingPreference("fileListWidth", width),
     reportError: cause => showMessage(String(cause)),
+    loadControls: loadPilot,
   });
   const readingPreferences = {};
   const confirmedReadingPreferences = {};

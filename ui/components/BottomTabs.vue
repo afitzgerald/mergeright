@@ -33,7 +33,7 @@ onUnmounted(() => removeEventListener("nativetabs", post));
 </script>
 
 <template>
-  <nav id="bottom-tabs" class="bottom-tabs" aria-label="Inbox tabs">
+  <nav id="bottom-tabs" class="bottom-tabs chrome-tab-bar" aria-label="Inbox tabs">
     <template v-if="store.snapshot">
       <button v-for="[id, title, symbol, glyph] in tabs" :key="id"
         :data-action="id === 'settings' ? 'settings' : undefined"

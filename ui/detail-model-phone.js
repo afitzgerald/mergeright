@@ -88,9 +88,9 @@ export function verdictView(state, pr) {
   // Check and merge state icons: filled symbols, tinted by state.
   const checkIcon = failed ? icon("cross", "negative", "xmark.octagon.fill")
     : pending ? icon("clock", "merge-verdict-wait", "clock.fill")
-    : cancelled ? icon("cross", "muted", "minus.circle.fill")
+    : cancelled ? icon("minusCircle", "muted", "minus.circle.fill")
     : checks.length || pr.checks === "success" ? icon("done", "positive", "checkmark.circle.fill")
-    : icon("done", "muted", "circle.dashed");
+    : icon("dottedCircle", "muted", "circle.dashed");
   const mergeIcon = waitingOnStack ? "lock"
     : pending && !pr.mergeStatus?.reasons?.length ? "clock" : pr.mergeStatus?.verdictIcon ?? "merge";
   const mergeTone = ({merge: "positive", conflict: "negative", lock: "merge-verdict-wait", clock: "merge-verdict-wait", downCircle: "merge-verdict-wait"})[mergeIcon] ?? "muted";
