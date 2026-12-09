@@ -17,6 +17,9 @@ export const tokenLists = {
   deprioritizedLabels: ["Deprioritized labels", "label"],
 };
 
+// The glass-controls transparency levels (chromePreference).
+export const chromeLevels = [["default", "Default"], ["tinted", "More opaque"], ["solid", "Solid"]];
+
 export const mergeOptions = [
   ["merge", "Create a merge commit"], ["squash", "Squash and merge"], ["rebase", "Rebase and merge"],
 ];

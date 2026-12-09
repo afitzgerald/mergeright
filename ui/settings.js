@@ -25,12 +25,13 @@ export function createSettings({ dialog, engine, desktop, mac = desktop, onUpdat
   let tabScroll = 0;
   const article = dialog.querySelector(".settings-body");
   const header = dialog.querySelector(".settings-header");
+  if (!desktop) header.classList?.add("chrome-scroll-edge");
   const message = dialog.querySelector(".settings-message");
   // The Settings state. This function mutates it and the components render from it, so a
   // change patches the DOM in place and keeps focus, scroll and typed text where they were.
   const ctx = reactive({
     state: undefined, loading: true, view: "main", pane: "general", flow: "welcome", list: undefined, docs: undefined,
-    device: undefined, usingToken: false, replaceLinear: false, justSignedIn: "", notice: "", solidChrome: false,
+    device: undefined, usingToken: false, replaceLinear: false, justSignedIn: "", notice: "", chromeLevel: "default",
     desktop, mac, standalone, credentialStore, panes, onSheetCancel,
   });
   let ui;
@@ -110,16 +111,18 @@ export function createSettings({ dialog, engine, desktop, mac = desktop, onUpdat
     ].join(" ");
   }
 
-  // The "Reduce transparency" preference comes from the shared controls; chrome-boot.js applies it at page load.
-  let solidPref;
-  const solidPreference = () => solidPref ??= Promise.resolve(loadPilot()).then(pilot => pilot?.chromePreference?.("mergeright.solidChrome"));
+  // The transparency level comes from the shared controls; chrome-boot.js applies it at page load.
+  // Linux starts solid (WebKitGTK's blur is slow); the boot script tags pass the same fallback.
+  let chromePref;
+  const chromePreference = () => chromePref ??= Promise.resolve(loadPilot()).then(pilot =>
+    pilot?.chromePreference?.("mergeright.solidChrome", { fallback: "solid", fallbackPlatforms: ["Linux"] }));
 
   async function load() {
     const requested = ++generation;
-    const [values, pref] = await Promise.all([engine("settings"), solidPreference()]);
+    const [values, pref] = await Promise.all([engine("settings"), chromePreference()]);
     if (dialog.open && requested === generation) {
       ctx.state = { ...values, notificationStatus: ctx.state?.notificationStatus };
-      ctx.solidChrome = pref?.get() ?? false;
+      ctx.chromeLevel = pref?.level() ?? "default";
       ctx.loading = false;
       void ui.flush().then(updateTitlePosition);
       refreshPermission(requested);
@@ -426,9 +429,9 @@ export function createSettings({ dialog, engine, desktop, mac = desktop, onUpdat
   dialog.addEventListener("change", (event) => {
     const input = event.target;
     const key = input.dataset.preference;
-    if (input.dataset.chromeSolid !== undefined) {
-      void solidPreference().then(pref => pref?.set(input.checked));
-      ctx.solidChrome = input.checked;
+    if (input.dataset.chromeLevel !== undefined) {
+      void chromePreference().then(pref => pref?.setLevel(input.value));
+      ctx.chromeLevel = input.value;
     } else if (key) {
       const original = ctx.state.preferences[key];
       const value = typeof original === "boolean" ? input.type === "checkbox" ? input.checked : input.value === "true" :

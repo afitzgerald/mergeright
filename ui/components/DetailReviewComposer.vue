@@ -5,6 +5,7 @@ import ReviewButton from "./ReviewButton.vue";
 import { markdown } from "../markup.js";
 import { bindSheetHandle, vModalDialog } from "glass-controls";
 import { composerView } from "../detail-model-drafts.js";
+import { nativeSwitch } from "../platform.js";
 
 // The review composer: the Mac inline form (summary editor, queued line comments, Comment /
 // Request changes / Approve) or, on iPhone, the review sheet with its detent handle. Rendered
@@ -53,7 +54,7 @@ onBeforeUnmount(() => events.abort());
 
 <template>
   <dialog v-modal-dialog v-if="v.mobile" ref="dialog" :class="['review-composer', 'review-sheet', 'phone-review-composer', { expanded }]" :aria-label="v.heading">
-    <button ref="handle" class="phone-review-detent" type="button" :aria-label="expanded ? 'Minimize review sheet' : 'Expand review sheet'" :aria-expanded="expanded"></button>
+    <button ref="handle" class="phone-review-detent chrome-grabber" type="button" :aria-label="expanded ? 'Minimize review sheet' : 'Expand review sheet'" :aria-expanded="expanded"></button>
     <form :data-write="v.comment ? 'comment' : 'review'">
       <header class="composer-header"><button class="secondary" type="button" data-detail="cancelCompose" data-value="">Cancel</button><h3>{{ v.heading }}</h3>
         <button type="submit" name="event" :value="v.decision" :disabled="v.decision !== 'APPROVE' && !text.trim() && !v.lines.length">{{ v.submit }}</button></header>
@@ -74,7 +75,7 @@ onBeforeUnmount(() => events.abort());
   </section>
   <section v-else class="review-composer mac-review-composer" aria-label="Submit review">
     <div class="composer-header"><h3>Review</h3><span class="composer-ref">{{ v.repo }}#{{ v.number }}</span>
-      <label class="composer-preview">Preview<input v-model="previewing" type="checkbox" data-detail-input="preview" role="switch"></label></div>
+      <label class="composer-preview">Preview<input v-model="previewing" type="checkbox" :switch="nativeSwitch" data-detail-input="preview" role="switch"></label></div>
     <form data-write="review">
       <div class="composer-editor"><textarea name="body" placeholder="Add a review summary…" :hidden="previewing" :value="text" @input="text = $event.target.value"></textarea>
         <div class="markdown composer-preview-body" :hidden="!previewing" v-html="previewing ? preview() : ''"></div></div>

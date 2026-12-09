@@ -73,7 +73,7 @@ const statusTitle = computed(() => snapshot.value
 const phoneSyncFailed = computed(() => !desktop && !syncing.value && Boolean(syncError.value));
 const refreshProps = computed(() => ({
   id: "refresh",
-  class: [desktop ? "tool-button" : "sync-status phone-refresh", { spinning: syncing.value }],
+  class: [desktop ? "tool-button" : "sync-status phone-refresh chrome-glass-button", { spinning: syncing.value }],
   title: desktop ? "Refresh" : statusTitle.value || "Refresh",
   "aria-label": "Refresh",
   "data-action": "refresh",
@@ -106,12 +106,12 @@ const refreshProps = computed(() => ({
           title="Search syntax" aria-label="Search syntax" aria-haspopup="dialog" v-html="icon('question')"></button>
         <ul id="search-suggestions" class="search-suggestions" role="listbox" aria-label="Search suggestions" hidden></ul>
       </div>
-      <button type="button" id="phone-saved-filters" class="phone-saved-filters" data-action="savedFilters"
+      <button type="button" id="phone-saved-filters" class="phone-saved-filters chrome-glass-button" data-action="savedFilters"
         title="Saved filters" aria-label="Saved filters" aria-haspopup="dialog" :disabled="!snapshot" v-html="icon('bookmark')"></button>
       <details ref="scopeControl" class="org-picker" :class="{ scoped: store.ownerScope !== 'all' }" id="scope-control"
         data-tauri-drag-region="false" :hidden="snapshot ? !owners.length : false"
         @toggle="onScopeToggle" @keydown="onScopeKeydown">
-        <summary><span id="scope-icon" aria-hidden="true" v-html="scopeIcon"></span><span id="scope-title">{{ scopeTitle }}</span></summary>
+        <summary :class="{ 'chrome-glass-button': !desktop }"><span id="scope-icon" aria-hidden="true" v-html="scopeIcon"></span><span id="scope-title">{{ scopeTitle }}</span></summary>
         <div class="org-options">
           <div class="org-options-main" role="group" aria-labelledby="org-filter-label">
             <p id="org-filter-label">Filter by organization</p>
@@ -151,7 +151,7 @@ const refreshProps = computed(() => ({
           </template>
         </ToolbarRefresh>
       </span>
-      <span id="status" class="sync-status" role="status" :title="statusTitle" :hidden="!desktop && !phoneSyncFailed">
+      <span id="status" :class="['sync-status', { 'chrome-glass-button': !desktop }]" role="status" :title="statusTitle" :hidden="!desktop && !phoneSyncFailed">
         <template v-if="snapshot">
           <template v-if="desktop">
             <span v-if="!syncing" style="display: contents" v-html="icon('history')"></span>

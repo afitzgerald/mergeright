@@ -2,7 +2,7 @@
 import { computed } from "vue";
 import { icon } from "../icons.js";
 import {
-  android, formatSync, mergeOptions, notificationLabels, phoneName, tokenLists,
+  android, chromeLevels, formatSync, mergeOptions, notificationLabels, phoneName, tokenLists,
 } from "../settings-model.js";
 import SettingsAccountRow from "./SettingsAccountRow.vue";
 import SettingsAction from "./SettingsAction.vue";
@@ -16,7 +16,7 @@ import SettingsToggle from "./SettingsToggle.vue";
 const { ctx } = defineProps({ ctx: Object });
 const state = computed(() => ctx.state);
 const prefs = computed(() => ctx.state.preferences);
-const display = computed(() => ({ solidChrome: ctx.solidChrome }));
+const display = computed(() => ({ chromeLevel: ctx.chromeLevel }));
 const granted = computed(() => ["authorized", "provisional", "ephemeral"].includes(state.value.notificationStatus));
 // The permission row shows only while permission is undetermined. Demo mode counts as granted.
 const undetermined = computed(() => state.value.notificationStatus === "notDetermined" && !state.value.demo);
@@ -35,7 +35,7 @@ const triageLists = ["urgentLabels", "deprioritizedLabels"];
   </SettingsGroup>
   <SettingsLinear :state="state" :replace="ctx.replaceLinear" />
   <SettingsGroup title="Appearance">
-    <SettingsToggle title="Reduce transparency" name="solidChrome" attribute="data-chrome-solid" :prefs="display" />
+    <SettingsPicker title="Transparency" name="chromeLevel" attribute="data-chrome-level" :values="chromeLevels" :prefs="display" />
   </SettingsGroup>
   <SettingsGroup title="Filters">
     <SettingsToggle title="Hide pull requests opened by bots" name="hideBotAuthors" :prefs="prefs" />

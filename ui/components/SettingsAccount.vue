@@ -4,6 +4,7 @@ import { icon } from "../icons.js";
 import { accountBudget } from "../account-budget.js";
 import { avatarLetter, avatarSource, hostname } from "../settings-model.js";
 import SettingsAction from "./SettingsAction.vue";
+import { nativeSwitch } from "../platform.js";
 
 const { account, state, desktop } = defineProps({ account: Object, state: Object, desktop: Boolean });
 const host = computed(() => hostname(account.host));
@@ -38,7 +39,7 @@ const tone = computed(() => budget.value.fraction < 0.1 ? "settings-budget-warni
       <SettingsAction v-if="missing" command="addAccount" :payload="account.host">Sign In…</SettingsAction>
       <template v-if="desktop">
         <label v-if="!unsupported"><span class="sr-only">Sync {{ account.login }}</span>
-          <input class="settings-switch" type="checkbox" role="switch" :data-account="account.id" :checked="account.enabled"></label>
+          <input class="settings-switch" type="checkbox" :switch="nativeSwitch" role="switch" :data-account="account.id" :checked="account.enabled"></label>
         <SettingsAction command="removeAccount" :payload="account.id">Remove</SettingsAction>
       </template>
     </template>

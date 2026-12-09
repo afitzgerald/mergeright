@@ -30,7 +30,7 @@ function pick(choice) {
 
 <template>
   <dialog id="select-sheet" ref="sheet" aria-labelledby="select-sheet-title" tabindex="-1">
-    <div class="select-sheet-handle" aria-hidden="true"><span></span></div>
+    <div class="chrome-grabber" aria-hidden="true"></div>
     <h2 id="select-sheet-title">{{ view.title }}</h2>
     <section v-for="(group, i) in view.groups" :key="i">
       <h3 v-if="group.label">{{ group.label }}</h3>

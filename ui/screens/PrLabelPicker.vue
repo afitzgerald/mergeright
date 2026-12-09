@@ -196,7 +196,7 @@ defineExpose({ open, close, position, isOpen: () => Boolean(session) });
   <dialog ref="dialog" class="pr-label-picker" :class="[`label-${mode}`, { expanded, 'phone-material-surface': mobile }]"
     aria-labelledby="pr-label-title" :tabindex="mobile ? -1 : undefined" :autofocus="mobile"
     @cancel.prevent="close(true)" @click.self="backdrop">
-    <button v-if="mobile" ref="handle" class="pr-label-detent" type="button" :aria-expanded="expanded"
+    <button v-if="mobile" ref="handle" class="pr-label-detent chrome-grabber" type="button" :aria-expanded="expanded"
       :aria-label="expanded ? 'Collapse label picker' : 'Expand label picker'"></button>
     <header>
       <h2 id="pr-label-title">PR labels</h2>

@@ -10,7 +10,7 @@ import { installMacTitlebar } from "./mac-titlebar.js";
 import { mountSavedFilters } from "./screens/saved-filters-entry.js";
 import { createInboxSearch } from "./inbox-search.js";
 import { loadControls } from "./controls.js";
-import { bindPullRefresh, installAndroidBack, installStatusBarTap, markTouchInput } from "glass-controls";
+import { bindPullRefresh, bindTabBarMinimize, installAndroidBack, installStatusBarTap, markTouchInput } from "glass-controls";
 import { store, visibleSyncError } from "./store.js";
 import { tabs } from "./components/phone-tabs.js";
 import { desktop, mac } from "./platform.js";
@@ -42,6 +42,7 @@ const detail = $("detail");
 const rows = $("rows");
 const sidebar = document.querySelector(".sidebar-content");
 const syncPaneBounds = desktop ? installPaneResizing(document.body) : () => {};
+if (!desktop) bindTabBarMinimize(rows, $("bottom-tabs"));
 
 let lastTray;
 let currentDeepLink = 0;
