@@ -221,6 +221,18 @@ python3 tests/desktop-smoke.py --android --native-driver /path/to/chromedriver \
 
 On Windows, run the suite from the signed-in desktop session. If starting it over SSH, run the command as a scheduled task with **Run only when user is logged on**. Put `tauri-driver.exe` on `PATH`. The cross-built driver also needs the [Microsoft Visual C++ Redistributable](https://learn.microsoft.com/en-us/cpp/windows/latest-supported-vc-redist/) for the guest's architecture.
 
+msedgedriver opens WebView2's DevTools port through `WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS`, but wry always sets its own browser arguments, which win. Without a fix, every session fails with `DevToolsActivePort file doesn't exist`. Once per machine, from an administrator PowerShell, add a WebView2 policy that opens the port for `mergeright.exe` only:
+
+```powershell
+foreach ($root in 'HKLM:', 'HKCU:') {
+    $key = "$root\Software\Policies\Microsoft\Edge\WebView2\AdditionalBrowserArguments"
+    New-Item -Path $key -Force | Out-Null
+    New-ItemProperty -Path $key -Name 'mergeright.exe' -Value '--remote-debugging-port=0' -PropertyType String -Force | Out-Null
+}
+```
+
+Close any running MergeRight first. The app is single-instance, so a new launch hands off to the open window and exits.
+
 Use the Microsoft Edge WebDriver version that matches the installed WebView2 Runtime. Check the [runtime registry entry](https://learn.microsoft.com/microsoft-edge/webview2/concepts/distribution#detect-if-a-webview2-runtime-is-already-installed) again after Windows updates. [Microsoft WebView2 test guide](https://learn.microsoft.com/microsoft-edge/webview2/how-to/webdriver)
 
 ```powershell
@@ -229,6 +241,28 @@ py -3 tests/desktop-smoke.py src-tauri/target/debug/mergeright.exe --native-driv
 ```
 
 If you copied the build into the VM, run `py -3 desktop-smoke.py mergeright.exe --native-driver C:/path/to/msedgedriver.exe` from the guest's user directory. Open the NSIS installer separately to check installation and the Start menu entry. To check settings persistence, launch the installed app without `--demo`, change the diff layout in Settings, and reopen the app.
+
+To run the suite from the Mac over SSH, start it as a scheduled task in the signed-in session. A plain SSH command has no desktop, so the app never paints. `limactl shell` runs commands through `cmd.exe`, so put the PowerShell in a file, copy it to the guest, and run it with `powershell -NoProfile -ExecutionPolicy Bypass -File <script>`. This script assumes the build, `desktop-smoke.py` and the drivers sit in the guest's user directory. Change the paths if yours differ.
+
+```powershell
+$dir = $HOME
+Remove-Item "$dir\smoke.log", "$dir\smoke.exit" -ErrorAction SilentlyContinue
+$run = "Set-Location '$dir'; `$env:PATH = '$dir;' + `$env:PATH; " +
+    "& py -3 -u desktop-smoke.py mergeright.exe --native-driver '$dir\msedgedriver.exe' *> smoke.log; " +
+    "`"`$LASTEXITCODE`" | Out-File smoke.exit -Encoding ascii"
+$action = New-ScheduledTaskAction -Execute 'powershell.exe' -Argument "-NoProfile -Command $run"
+$user = [Security.Principal.WindowsIdentity]::GetCurrent().Name
+$principal = New-ScheduledTaskPrincipal -UserId $user -LogonType Interactive
+Register-ScheduledTask mergeright-smoke -Action $action -Principal $principal -Force | Out-Null
+Start-ScheduledTask mergeright-smoke
+$deadline = (Get-Date).AddMinutes(15)
+while (-not (Test-Path "$dir\smoke.exit") -and (Get-Date) -lt $deadline) { Start-Sleep 3 }
+Unregister-ScheduledTask mergeright-smoke -Confirm:$false
+Get-Content "$dir\smoke.log"
+'exit ' + (Get-Content "$dir\smoke.exit" -ErrorAction SilentlyContinue)
+```
+
+Delete the old exit file before starting the task. Otherwise the wait loop can read the previous run's result. Run `limactl screenshot <vm> -o shot.png` to see the guest desktop when a step hangs.
 
 ## Run on iOS
 
