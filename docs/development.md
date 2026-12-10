@@ -220,6 +220,8 @@ xcodebuild -project src-tauri/gen/apple/mergeright.xcodeproj \
   -derivedDataPath src-tauri/gen/apple/build ARCHS=arm64 build
 ```
 
+With that build installed on a booted simulator, `python3 tests/iphone_reduce_transparency.py --udid <udid>` checks that Settings follows the system's Reduce Transparency setting. It needs AXe and tesseract.
+
 To build the working tree and install it on a connected phone, run `Scripts/dev-install.sh ios`
 or `Scripts/dev-install.sh android`. The iPhone build signs with the team of the Apple
 Development certificate in your keychain, or `DEVELOPMENT_TEAM`.
