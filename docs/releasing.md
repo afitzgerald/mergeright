@@ -176,7 +176,7 @@ and starts only after all four builds succeed.
 
 Before publishing, install the packages from `RELEASE=0 Scripts/release.sh windows-ubuntu` on a
 Windows and an Ubuntu test machine and run `tests/desktop-smoke.py` against each.
-[Desktop UI smoke tests](../README.md#desktop-ui-smoke-tests) has the commands, including the
+[Desktop UI smoke tests](development.md#desktop-ui-smoke-tests) has the commands, including the
 Ubuntu suite in Docker and the Windows suite over SSH.
 
 ### Windows test signing
@@ -276,6 +276,12 @@ as Build N), `###` headings for the sections, and bullets. It removes the traili
 - **Seeing the sheet:** launch a build whose `CFBundleVersion` is at or above a release in the
   file. The sheet opens once per build. Help, What's New opens it again. With `--demo
   --snapshot out.png` it draws into the capture.
+
+## Seeing who visits and downloads
+
+`Scripts/traffic.sh` prints the repository's views, referrers and clones for the last 14 days,
+and the download count of every release asset. GitHub keeps traffic for 14 days only, so run it
+every week or two if you want a record.
 
 ## Not done here
 

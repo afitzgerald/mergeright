@@ -4,7 +4,7 @@ cask "mergeright" do
 
   url "https://github.com/afitzgerald/mergeright-tauri/releases/download/mac-v0.2.3/MergeRight-0.2.3-arm64.zip"
   name "MergeRight"
-  desc "Inbox for GitHub pull requests"
+  desc "Ranked inbox for GitHub pull requests"
   homepage "https://github.com/afitzgerald/mergeright-tauri"
 
   depends_on arch: :arm64

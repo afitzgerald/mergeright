@@ -338,10 +338,13 @@ if (( mac_status != 0 || ios_status != 0 )); then
     exit "$ios_status"
 fi
 
-# Publish the GitHub release after every requested build and export succeeds.
+# Publish the GitHub release after every requested build and export succeeds. Only the mac-v
+# release is marked latest, so the repository's Latest link opens the Mac download.
 if [ "$RELEASE" = 1 ]; then
+    latest=(--latest=false)
+    if [[ $platform = desktop ]]; then latest=(--latest); fi
     gh release create "$tag" --repo "$GITHUB_REPOSITORY" --target "$(git rev-parse HEAD)" \
-        --title "$title" --notes-file "$dir/notes.md" ${assets[@]+"${assets[@]}"}
+        --title "$title" --notes-file "$dir/notes.md" "${latest[@]}" ${assets[@]+"${assets[@]}"}
     if [[ $platform = desktop ]]; then
         "$tools_dir/publish-cask.sh" "$mac_version"
     fi

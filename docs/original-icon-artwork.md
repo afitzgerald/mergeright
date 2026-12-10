@@ -1,6 +1,7 @@
 # Original MergeRight icon artwork
 
-The source is [`afitzgerald/MergeRight` at `61500ddae674c9c361f45766534aa2d331a63d9c`](https://github.com/afitzgerald/MergeRight/tree/61500ddae674c9c361f45766534aa2d331a63d9c).
+The source is the earlier native MergeRight repository, which is private, at commit
+`61500ddae674c9c361f45766534aa2d331a63d9c`.
 `Scripts/make-icon.swift` and the entire `Resources/macOS-Assets.xcassets`
 catalog match that commit byte for byte. The catalog includes both
 `Contents.json` files and all ten PNGs: 16, 32, 128, 256, and 512 points,
@@ -25,8 +26,7 @@ deletes and recreates that directory on each run. In `--mac-assets` mode it
 also writes the catalog's `Contents.json` one level above the output directory.
 
 The following commands start from the repository root and run in a fresh
-scratch directory. They reproduce the icon steps from the
-[original Makefile](https://github.com/afitzgerald/MergeRight/blob/61500ddae674c9c361f45766534aa2d331a63d9c/Makefile).
+scratch directory. They reproduce the icon steps from the original Makefile.
 
 ```sh
 repo="$PWD"

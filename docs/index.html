@@ -1,0 +1,275 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<title>MergeRight: a ranked pull request inbox for GitHub</title>
+<meta name="description" content="MergeRight ranks your GitHub pull requests by what is blocked on you, and tells you why. Review and merge without the browser. Free and open source for Mac, Windows, Ubuntu and Android.">
+<link rel="canonical" href="https://afitzgerald.github.io/mergeright-tauri/">
+<link rel="icon" type="image/png" href="icon.png">
+<meta property="og:title" content="MergeRight: a ranked pull request inbox for GitHub">
+<meta property="og:description" content="MergeRight ranks your GitHub pull requests by what is blocked on you, and tells you why. Review and merge without the browser. Free and open source for Mac, Windows, Ubuntu and Android.">
+<meta property="og:type" content="website">
+<meta property="og:url" content="https://afitzgerald.github.io/mergeright-tauri/">
+<meta property="og:image" content="https://afitzgerald.github.io/mergeright-tauri/social.png">
+<meta property="og:image:width" content="1280">
+<meta property="og:image:height" content="640">
+<meta property="og:image:alt" content="MergeRight: know which pull request needs you next, and why.">
+<meta name="twitter:card" content="summary_large_image">
+<style>
+:root {
+  --bg: #ffffff;
+  --bg-alt: #f5f4fa;
+  --text: #1c1a28;
+  --muted: #5a5870;
+  --border: #dedcea;
+  --accent: #5a45e6;
+  --accent-text: #ffffff;
+  --green: #44df96;
+  --code-bg: #2f2c3e;
+  --code-text: #ecebf6;
+  --shadow: 0 1px 2px rgb(28 26 40 / .08), 0 12px 32px rgb(28 26 40 / .16);
+  --sans: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+  --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, "Liberation Mono", monospace;
+  color-scheme: light dark;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #15141d;
+    --bg-alt: #1c1b27;
+    --text: #ecebf6;
+    --muted: #a9a7be;
+    --border: #36344a;
+    --accent: #a99bff;
+    --accent-text: #15141d;
+    --code-bg: #0f0e15;
+    --shadow: 0 1px 2px rgb(0 0 0 / .4), 0 12px 32px rgb(0 0 0 / .5);
+  }
+}
+* { box-sizing: border-box; }
+html { scroll-behavior: smooth; }
+body { margin: 0; background: var(--bg); color: var(--text); font: 1.0625rem/1.6 var(--sans); -webkit-font-smoothing: antialiased; }
+a { color: var(--accent); text-underline-offset: .2em; }
+a:hover { text-decoration-thickness: 2px; }
+:focus-visible { outline: 3px solid var(--accent); outline-offset: 3px; border-radius: 4px; }
+img { max-width: 100%; height: auto; display: block; }
+code { font: .9em var(--mono); background: var(--bg-alt); border: 1px solid var(--border); border-radius: 4px; padding: .1em .35em; }
+.wrap { max-width: 1100px; margin: 0 auto; padding: 0 24px; }
+section { padding: 72px 0; }
+h1, h2, h3 { line-height: 1.15; letter-spacing: -.02em; margin: 0 0 .5em; text-wrap: balance; }
+h1 { font-size: clamp(2.25rem, 1.2rem + 4.6vw, 4rem); letter-spacing: -.03em; }
+h2 { font-size: clamp(1.75rem, 1.3rem + 1.8vw, 2.5rem); }
+h3 { font-size: 1.375rem; }
+p { margin: 0 0 1em; max-width: 62ch; }
+.muted { color: var(--muted); }
+
+header { border-bottom: 1px solid var(--border); }
+header .wrap { display: flex; align-items: center; justify-content: space-between; gap: 16px; flex-wrap: wrap; padding-top: 14px; padding-bottom: 14px; }
+.brand { display: flex; align-items: center; gap: 10px; font-weight: 700; font-size: 1.125rem; color: var(--text); text-decoration: none; }
+.brand img { width: 36px; height: 36px; }
+nav { display: flex; gap: 20px; flex-wrap: wrap; font-size: .975rem; }
+nav a { color: var(--muted); text-decoration: none; }
+nav a:hover { color: var(--accent); }
+
+.hero { padding: 64px 0 40px; text-align: center; }
+.hero h1 { max-width: 24ch; margin-inline: auto; }
+.hero p { margin-inline: auto; font-size: 1.1875rem; }
+.hero .small { font-size: .95rem; color: var(--muted); margin-top: 20px; }
+.actions { display: flex; gap: 12px; justify-content: center; flex-wrap: wrap; margin-top: 28px; }
+.btn { display: inline-block; padding: 12px 22px; border-radius: 10px; font-weight: 600; text-decoration: none; border: 1px solid var(--accent); transition: transform .15s, background-color .15s; }
+.btn:hover { transform: translateY(-1px); }
+.btn-primary { background: var(--accent); color: var(--accent-text); }
+.btn-secondary { color: var(--accent); background: transparent; }
+.btn-secondary:hover { background: var(--bg-alt); }
+
+.shot { margin: 0; border: 1px solid var(--border); border-radius: 14px; overflow: hidden; box-shadow: var(--shadow); background: #1b1b1f; }
+.shot a { display: block; }
+.shot img { width: 100%; }
+.hero .shot { max-width: 1100px; margin: 48px auto 0; }
+
+.features { background: var(--bg-alt); }
+.cards { display: grid; grid-template-columns: 1fr 1fr; gap: 24px; }
+.card { background: var(--bg); border: 1px solid var(--border); border-radius: 14px; padding: 28px; border-top: 3px solid var(--green); }
+.card p { margin: 0; }
+.feature { display: grid; grid-template-columns: 1fr 1.8fr; gap: 48px; align-items: center; margin-top: 72px; }
+.feature:nth-child(even) { grid-template-columns: 1.8fr 1fr; }
+.feature:nth-child(even) .shot { order: -1; }
+.feature p:last-child { margin-bottom: 0; }
+
+.compare-intro { max-width: 62ch; }
+.compare { list-style: none; margin: 32px 0 0; padding: 0; display: grid; grid-template-columns: 1fr 1fr; gap: 24px 40px; }
+.compare li { border-left: 3px solid var(--accent); padding-left: 20px; }
+.compare strong { display: block; font-size: 1.1875rem; margin-bottom: .25em; }
+kbd { font: .85em var(--mono); border: 1px solid var(--border); border-bottom-width: 2px; border-radius: 5px; padding: .05em .4em; background: var(--bg-alt); }
+
+.install { background: var(--bg-alt); }
+.platforms { display: grid; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); gap: 24px; margin-top: 32px; }
+.platforms .card { border-top-color: var(--accent); }
+.platforms h3 { font-size: 1.1875rem; margin-bottom: .1em; }
+.platforms .card p { margin-bottom: .75em; }
+.platforms .card p:last-child { margin-bottom: 0; }
+.platforms .mac { grid-column: 1 / -1; }
+pre code { background: none; border: 0; padding: 0; font-size: inherit; }
+pre { margin: 0 0 1em; padding: 16px 20px; background: var(--code-bg); color: var(--code-text); border-radius: 10px; overflow-x: auto; font: .9375rem/1.6 var(--mono); }
+.notes { margin-top: 32px; }
+.notes p { color: var(--muted); }
+
+.privacy p { max-width: 70ch; }
+
+footer { border-top: 1px solid var(--border); padding: 32px 0 48px; color: var(--muted); font-size: .95rem; }
+footer ul { list-style: none; display: flex; flex-wrap: wrap; gap: 8px 24px; margin: 0; padding: 0; }
+
+@media (max-width: 820px) {
+  section { padding: 56px 0; }
+  .cards, .compare { grid-template-columns: 1fr; }
+  .feature, .feature:nth-child(even) { grid-template-columns: 1fr; gap: 24px; margin-top: 56px; }
+  .feature:nth-child(even) .shot { order: 0; }
+  .hero { padding-top: 44px; }
+}
+@media (max-width: 480px) {
+  .wrap { padding: 0 18px; }
+  .card { padding: 22px; }
+}
+@media (prefers-reduced-motion: reduce) {
+  html { scroll-behavior: auto; }
+  .btn { transition: none; }
+}
+</style>
+</head>
+<body>
+<header>
+  <div class="wrap">
+    <a class="brand" href="./"><img src="icon.png" alt="" width="36" height="36">MergeRight</a>
+    <nav aria-label="Main">
+      <a href="https://github.com/afitzgerald/mergeright-tauri/blob/main/docs/ranking.md">How ranking works</a>
+      <a href="https://github.com/afitzgerald/mergeright-tauri/blob/main/docs/usage.md">User guide</a>
+      <a href="https://github.com/afitzgerald/mergeright-tauri">GitHub</a>
+    </nav>
+  </div>
+</header>
+
+<main>
+  <section class="hero">
+    <div class="wrap">
+      <h1>Know which pull request needs you next, and why.</h1>
+      <p>MergeRight is a ranked pull request inbox for GitHub. It is for engineers who review across several repositories, organizations or accounts. Review and merge without the browser.</p>
+      <div class="actions">
+        <a class="btn btn-primary" href="#install">Install MergeRight</a>
+        <a class="btn btn-secondary" href="https://github.com/afitzgerald/mergeright-tauri">View on GitHub</a>
+      </div>
+      <p class="small">Free and open source. Mac, Windows, Ubuntu and Android.</p>
+      <figure class="shot">
+        <a href="screenshots/inbox.png"><img src="screenshots/inbox.png" width="1920" height="1230" alt="The MergeRight inbox beside an open pull request. The header gives the reason for its rank, and a &quot;Why this rank&quot; note lists the rules that placed it."></a>
+      </figure>
+    </div>
+  </section>
+
+  <section class="features" aria-labelledby="does">
+    <div class="wrap">
+      <h2 id="does">What it does</h2>
+      <div class="cards">
+        <div class="card">
+          <h3>It ranks what is blocked on you, and says why.</h3>
+          <p>Each pull request lands in one of five buckets. Inside a bucket, what only you can unblock comes first. Every pull request carries its reason, such as "Waiting 14 hours for your review, past the 4h budget". <a href="https://github.com/afitzgerald/mergeright-tauri/blob/main/docs/ranking.md">How ranking works</a>.</p>
+        </div>
+        <div class="card">
+          <h3>It stays on your machine.</h3>
+          <p>MergeRight has no server and no analytics. Your tokens stay in your system's credential store, and the app talks to GitHub directly.</p>
+        </div>
+      </div>
+
+      <div class="feature">
+        <div>
+          <h3>It shows the lines that failed.</h3>
+          <p>A failed check opens on the part of its log that failed and on the annotations GitHub reported, with links into the diff.</p>
+        </div>
+        <figure class="shot"><a href="screenshots/checks.png"><img src="screenshots/checks.png" width="1920" height="1230" loading="lazy" alt="The Checks tab of a pull request with a failed check and the lines that failed."></a></figure>
+      </div>
+
+      <div class="feature">
+        <div>
+          <h3>It understands stacks.</h3>
+          <p>A stacked pull request sits under its base, and the Stack tab gives the order to review and merge.</p>
+        </div>
+        <figure class="shot"><a href="screenshots/stack.png"><img src="screenshots/stack.png" width="1920" height="1230" loading="lazy" alt="The Stack tab, which lists a stack from its base up."></a></figure>
+      </div>
+
+      <div class="feature">
+        <div>
+          <h3>The whole review in one window.</h3>
+          <p>Read the conversation, queue inline comments on a unified or split diff, approve, and merge. MergeRight names each merge blocker and asks before a merge bypasses branch rules.</p>
+        </div>
+        <figure class="shot"><a href="screenshots/files.png"><img src="screenshots/files.png" width="1920" height="1230" loading="lazy" alt="The Files tab with the file list and a diff."></a></figure>
+      </div>
+    </div>
+  </section>
+
+  <section aria-labelledby="why">
+    <div class="wrap">
+      <h2 id="why">Why not github.com/pulls?</h2>
+      <p class="compare-intro">GitHub's page shows one account at a time and leaves the order to you. MergeRight does the sorting.</p>
+      <ul class="compare">
+        <li><strong>One inbox for every account.</strong> Add your work and personal accounts. Filter by organization when you want less.</li>
+        <li><strong>An order with a reason.</strong> A re-review you were asked for sits above a first review. An overdue first review sits above one that is still in time. The reason is on every pull request.</li>
+        <li><strong>Less noise.</strong> A pull request with conflicts, failing checks, or a review bot still working with its author is held back until the author has fixed it. Bots and labels such as <code>wip</code> sort last.</li>
+        <li><strong>Made for the keyboard and the desktop.</strong> <kbd>⌘1</kbd> to <kbd>⌘5</kbd> switch buckets (Ctrl on Windows and Ubuntu). The Mac menu bar shows the count, and notifications cover the events you choose.</li>
+      </ul>
+    </div>
+  </section>
+
+  <section class="install" id="install" aria-labelledby="install-h">
+    <div class="wrap">
+      <h2 id="install-h">Install</h2>
+      <div class="platforms">
+        <div class="card mac">
+          <h3>Mac</h3>
+          <p class="muted">macOS 27, Apple Silicon</p>
+          <pre><code>brew tap afitzgerald/mergeright https://github.com/afitzgerald/mergeright-tauri &amp;&amp;
+  brew install --cask afitzgerald/mergeright/mergeright</code></pre>
+          <p>Or download the zip from the <a href="https://github.com/afitzgerald/mergeright-tauri/releases/latest">latest release</a>. The app is signed and notarized.</p>
+        </div>
+        <div class="card">
+          <h3>Windows 11 and Ubuntu 24.04 LTS</h3>
+          <p class="muted">Intel/AMD or Arm 64-bit</p>
+          <p><a href="https://github.com/afitzgerald/mergeright-tauri#windows-and-ubuntu">Installer and .deb steps</a></p>
+        </div>
+        <div class="card">
+          <h3>Android</h3>
+          <p class="muted">Android 7 or later (Arm 64-bit)</p>
+          <p><a href="https://github.com/afitzgerald/mergeright-tauri#android">APK steps</a></p>
+        </div>
+        <div class="card">
+          <h3>iPhone</h3>
+          <p class="muted">iOS 27</p>
+          <p>No public build yet. <a href="https://github.com/afitzgerald/mergeright-tauri/blob/main/docs/development.md#run-on-ios">Build it from source</a>.</p>
+        </div>
+      </div>
+      <div class="notes">
+        <p>MergeRight connects to GitHub.com accounts. It does not support GitHub Enterprise Server.</p>
+        <p>You can look around before you connect an account. On Mac, Windows and Ubuntu, choose "Explore with sample data first" on the sign-in screen.</p>
+      </div>
+    </div>
+  </section>
+
+  <section class="privacy" aria-labelledby="privacy-h">
+    <div class="wrap">
+      <h2 id="privacy-h">Privacy</h2>
+      <p>MergeRight has no server and no analytics. Your tokens stay in your system's credential store: the Keychain on Mac and iPhone, Credential Manager on Windows, the Secret Service keyring on Ubuntu, and the app's private storage on Android. The app sends a token only to the service it belongs to: GitHub, or Linear if you connect it. Images and video in a pull request load from wherever its author hosted them, as they do on github.com.</p>
+      <p>Sign-in asks for GitHub's <code>repo</code> scope, because GitHub has no narrower scope that reads private pull requests. See <a href="https://github.com/afitzgerald/mergeright-tauri/blob/main/docs/github-authentication.md">GitHub authentication</a> for what each feature needs, and the <a href="https://github.com/afitzgerald/mergeright-tauri/blob/main/SECURITY.md">Security policy</a>.</p>
+    </div>
+  </section>
+</main>
+
+<footer>
+  <div class="wrap">
+    <ul>
+      <li><a href="https://github.com/afitzgerald/mergeright-tauri/blob/main/LICENSE">MIT license</a></li>
+      <li>Built by <a href="https://github.com/afitzgerald">@afitzgerald</a></li>
+      <li><a href="https://github.com/afitzgerald/mergeright-tauri/issues/new">Report a problem</a></li>
+      <li><a href="https://github.com/afitzgerald/mergeright-tauri">Source on GitHub</a></li>
+    </ul>
+  </div>
+</footer>
+</body>
+</html>

@@ -23,7 +23,7 @@ cask "mergeright" do
 
   url "$url"
   name "MergeRight"
-  desc "Inbox for GitHub pull requests"
+  desc "Ranked inbox for GitHub pull requests"
   homepage "https://github.com/$repo"
 
   depends_on arch: :arm64

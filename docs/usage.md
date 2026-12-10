@@ -5,6 +5,11 @@ Shortcuts are for the Mac app. The iPhone app has no keyboard shortcuts.
 
 ## Connecting an account
 
+To look around before you connect an account, choose **Explore with sample data first** on the
+sign-in screen, or **Explore with sample data** in the empty inbox (Mac, Windows and Ubuntu).
+MergeRight restarts with built-in sample pull requests and does not contact GitHub. **Connect
+GitHub** in the banner returns to sign-in.
+
 Open Settings → Accounts → Add Account, or the first-run sheet. Choose how to connect GitHub.com:
 
 1. **Sign in with GitHub.** Open GitHub in your browser, enter the displayed code, and authorize
@@ -31,43 +36,11 @@ add a separate account with a GitHub.com credential.
 See [GitHub authentication](github-authentication.md) for feature-specific permissions, token renewal,
 and when to choose a fine-grained token or optional device sign-in.
 
-The token lives in the system credential store, under the service name `app.mergeright.token`: the macOS Keychain, Windows Credential Manager or the Linux Secret Service. Removing an
-account deletes its token.
+The token lives in the system credential store, under the service name `app.mergeright.token`: the Keychain on Mac and iPhone, Windows Credential Manager or the Linux Secret Service. On
+Android it is a file in the app's private storage. MergeRight has no server and no analytics: a
+token goes only to the service it belongs to. Removing an account deletes its token.
 
-### Moving from the native MergeRight
-
-On launch, a store that has never held an account or synced is filled from the native app, when
-this app runs under the native app's bundle ID (`com.fitzgeraldweb.mergeright`):
-
-- **Accounts.** The native account list is imported. Each account keeps the native app's
-  Keychain account name (`github|host|login`) as its id, so the token the native app saved is
-  found without a copy. Disabled accounts stay disabled.
-- **Accounts, if the saved list is gone.** iOS keeps Keychain items when an app is deleted, but
-  deletes the app's own data, including the account list. The app then rebuilds the accounts
-  from the Keychain entries named `github|host|login`. The name carries no display name or
-  avatar, so the login stands in until the next sync. Settings are not in the Keychain and
-  cannot be recovered this way.
-- **Linear.** The native Linear key is copied to the name this app uses. A key already saved here
-  is never replaced.
-- **Preferences.** They are imported as well, unless you have already changed them here.
-
-Where the old data is read from depends on the build:
-
-- **The unsandboxed Mac build (dmg)** looks first in the sandboxed TestFlight build's container
-  (`~/Library/Containers/com.fitzgeraldweb.mergeright`), then in its own defaults. It can read
-  the container because both builds have the same bundle ID and developer team. This is how a
-  dmg install picks up settings made in the TestFlight build. The container wins whenever it has
-  the setting, even if you used the unsandboxed build more recently, and macOS may ask before
-  it allows the read. If it does not, the app falls back to its own defaults.
-- **A sandboxed build** (TestFlight, and the iPhone app) reads only its own defaults. It cannot
-  read an unsandboxed build's, so moving from the dmg to TestFlight needs the accounts added again.
-- **Deleting the app** on the iPhone deletes its defaults, and with them the settings. The
-  accounts come back from the Keychain, but the settings do not.
-
-Nothing is deleted from the old app's data.
-
-A store that has held an account or synced is never touched, so removing every account does not
-bring the native ones back.
+If you ran the earlier native MergeRight build, see [Moving from the earlier native MergeRight](migrating-from-native.md).
 
 ## Search
 
@@ -166,8 +139,12 @@ On macOS, open **Help → Keyboard Shortcuts** or press `⌘/` to see the
 
 ## Troubleshooting
 
-MergeRight has no `--permissions` flag. Its command-line flags are `--demo`, which runs the app
-on sample data and touches no account, and `--snapshot`, which draws the window to a PNG (below).
+The Mac **Help** menu opens this guide and the form to report a problem. On Windows, Ubuntu,
+iPhone and Android the same two links are in Settings.
+
+MergeRight has two command-line flags. `--demo` runs the app on sample data and touches no
+account. `--snapshot` draws the window to a PNG; see
+[Capturing the window](development.md#capturing-the-window).
 
 | Check | How |
 |---|---|
@@ -175,6 +152,12 @@ on sample data and touches no account, and `--snapshot`, which draws the window 
 | Notifications | Settings → Notifications shows the permission. The button asks for it or opens System Settings if it was denied. |
 | Launch at login | Settings → General → Launch at login. The toggle shows an error message if macOS refuses. Check System Settings → General → Login Items too. |
 | Sync state | An "Offline" banner shows the time of the last data and a Try Again button. Other errors appear as banners under the account. |
+
+## Offline and size limits
+
+The app caches the inbox, file bookmarks, and PR patches for the current head and base branch. Cached patches are available offline for up to 14 days on disk. The app keeps previously loaded PR conversations in memory until it closes. A connection is needed for fresh conversation and checks, new patches, and whole-file previews. On Mac, click a diff gutter and Shift-click a second line on the same side to review a range. On iPhone, tap a row to review one line. Both platforms can search changed lines across files. Opening a changed text file whose patch GitHub omitted rebuilds its diff from both revisions, up to 8 MiB per side.
+
+The web review screen renders Markdown, bundled Mermaid diagrams and authenticated inline images and video. Invalid diagrams fall back to source text. When the provider redirects to storage, the webview opens the HTTPS destination without the provider token. Direct authenticated downloads are limited to 8 MiB for images and 32 MiB for video. Branch-rule ranking is approximate for complex rulesets. GitHub enforces its merge rules on each request.
 
 ## Known limitations
 
@@ -200,21 +183,3 @@ on sample data and touches no account, and `--snapshot`, which draws the window 
   machines.
 - **Offline.** The last inbox and pull request details stay available while sync is paused.
   Cached file diffs are removed after 14 days.
-
-### Capturing the window
-
-`--snapshot <path>` draws the main window to a PNG and quits. It needs no Screen Recording
-permission, because the web view draws itself. Use it with `--demo`:
-
-```sh
-open -n "$app" --args --demo --snapshot out.png
-open -n "$app" --args --demo --snapshot out.png --command bucket:mine,next
-```
-
-`--command` takes a comma-separated list of the commands the menu sends, run in order before
-the capture: `bucket:needsMyReview`, `bucket:mine`, `bucket:watching`, `bucket:following`,
-`bucket:drafts`, `next`, `previous`, `diffLayout`, `open:<id>` and the rest of the menu
-commands. The run waits 4 s, or 8 s when commands are given, then 3 s after each command.
-`SNAPSHOT_SETTLE_MS` replaces every delay. Pass it with `open --env SNAPSHOT_SETTLE_MS=9000`
-on a slow machine. The app prints `snapshot: <path>` and exits, or exits 1 with a message.
-The snapshot has no title bar, because it draws only the web view.
