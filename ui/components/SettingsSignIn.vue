@@ -32,5 +32,8 @@ defineProps({ ctx: Object });
     <p v-else class="settings-small">Sign in with GitHub is unavailable in this build.
       The build needs a GitHub OAuth app with device flow enabled and its public client ID configured as
       <code>MERGERIGHT_GITHUB_CLIENT_ID</code>.</p>
+    <p class="settings-small">MergeRight asks for GitHub’s <code>repo</code> scope. GitHub has no narrower scope that reads
+      private pull requests, and the same scope lets you comment, approve and merge here.</p>
+    <SettingsAction v-if="ctx.desktop && ctx.view === 'onboarding'" command="sampleData">Explore with sample data first</SettingsAction>
   </div>
 </template>

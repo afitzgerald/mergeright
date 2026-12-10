@@ -5,7 +5,7 @@ import { store } from "../store.js";
 import { desktop } from "../platform.js";
 import { icon, stackBadge } from "../icons.js";
 import { prLabelChip } from "../pr-labels.js";
-import { avatar, relativeTime, tierTone } from "../inbox-format.js";
+import { avatar, reasonSummary, relativeTime, tierTone } from "../inbox-format.js";
 
 const props = defineProps({ row: { type: Object, required: true } });
 
@@ -61,10 +61,7 @@ const person = computed(() => props.row.mine && store.snapshot.accounts === 1 ? 
 const stack = computed(() => stackBadge(props.row.stackPosition, props.row.stack));
 const unread = computed(() => (store.readMarks[props.row.id] ?? Infinity) < props.row.updated);
 const repo = computed(() => props.row.repo.split("/").pop());
-const subtitle = computed(() => {
-  const reason = props.row.reason.split("·")[0].trim();
-  return reason.startsWith("Reviewed, last touched") || reason.startsWith("Draft, last touched") ? "" : reason;
-});
+const subtitle = computed(() => reasonSummary(props.row));
 </script>
 
 <template>

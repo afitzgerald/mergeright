@@ -402,6 +402,22 @@ pub fn show_main_window(app: &AppHandle) {
     }
 }
 
+/// Starts a new copy of the app, on sample data or on the saved accounts, then quits this one.
+#[cfg(desktop)]
+pub fn relaunch(app: &AppHandle, sample_data: bool) -> Result<(), String> {
+    let failed = |error: std::io::Error| format!("Could not restart MergeRight: {error}");
+    let mut command = std::process::Command::new(std::env::current_exe().map_err(failed)?);
+    if sample_data {
+        command.arg("--sample-data");
+    }
+    // Otherwise the new copy finds this one still running, hands its launch over and exits.
+    #[cfg(any(target_os = "linux", target_os = "windows"))]
+    tauri_plugin_single_instance::destroy(app);
+    command.spawn().map_err(failed)?;
+    app.exit(0);
+    Ok(())
+}
+
 pub fn open_url(app: &AppHandle, url: &Url) -> Result<(), String> {
     #[cfg(target_os = "macos")]
     return mac::open(app, url);

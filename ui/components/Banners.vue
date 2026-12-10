@@ -13,6 +13,8 @@ const notices = computed(() => inboxNotices(store.snapshot, store.bucket));
 <template>
   <div id="banners" class="banners" aria-live="polite">
     <template v-if="desktop && store.snapshot">
+      <p v-if="notices.sample" class="banner banner-info"><span class="icon-host" v-html="icon('info')"></span> <span>{{ notices.sample }}</span>
+        <button class="secondary" data-action="leaveSampleData">Connect GitHub</button></p>
       <div v-if="error" class="banner banner-error">
         <span class="icon-host" v-html="icon('warning')"></span><span>{{ error }}</span>
         <button type="button" data-action="refresh" :disabled="syncing">Retry</button>

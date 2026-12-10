@@ -483,7 +483,6 @@ export function createSettings({ dialog, engine, desktop, mac = desktop, onUpdat
         case "start": finishOnboarding(); break;
         case "skipLinear": finishLinearStep(); break;
         case "pane": selectPane(value); break;
-        case "concepts": cancelDevice(); ctx.flow = "concepts"; break;
         case "continue": ctx.flow = "signIn"; break;
         case "welcome": cancelDevice(); ctx.flow = "welcome"; break;
         case "addAccount": route("addAccount"); break;
@@ -519,6 +518,7 @@ export function createSettings({ dialog, engine, desktop, mac = desktop, onUpdat
         case "notificationSettings": await engine("notificationSettings"); break;
         case "requestNotifications": await requestOnboardingConsent(true); break;
         case "deviceCode": await requestCode(); break;
+        case "sampleData": await engine("relaunch", { sampleData: true }); break;
         case "chooseToken":
           cancelDevice();
           ctx.usingToken = true;

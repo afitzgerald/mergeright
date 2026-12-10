@@ -41,6 +41,14 @@ export const notificationLabels = [
 
 export const linearKeyURL = "https://linear.app/settings/account/security";
 
+// The Mac Help menu and the Settings help rows open these in the browser.
+const repository = "https://github.com/afitzgerald/mergeright-tauri";
+export const helpLinks = {
+  documentation: `${repository}/blob/main/docs/usage.md`,
+  reportProblem: `${repository}/issues/new`,
+  sourceCode: repository,
+};
+
 export function hostname(value) {
   try { return new URL(value).host; }
   catch { return value; }

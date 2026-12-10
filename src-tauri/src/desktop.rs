@@ -240,6 +240,7 @@ fn app_menu(app: &AppHandle, selection: &[MenuItem<Wry>; 6]) -> tauri::Result<Me
         None::<&str>,
     )?;
     let help = SubmenuBuilder::with_id(app, HELP_SUBMENU_ID, "Help")
+        .text("documentation", "MergeRight Help")
         .item(&shortcut(
             app,
             "keyboardShortcuts",
@@ -249,6 +250,9 @@ fn app_menu(app: &AppHandle, selection: &[MenuItem<Wry>; 6]) -> tauri::Result<Me
         .separator()
         .item(&whats_new)
         .text("acknowledgements", "Acknowledgements")
+        .separator()
+        .text("reportProblem", "Report a Problem…")
+        .text("sourceCode", "MergeRight on GitHub")
         .build()?;
     MenuBuilder::new(app)
         .items(&[&app_menu, &edit, &view, &pull_request, &window, &help])
@@ -574,6 +578,10 @@ pub fn on_menu_event(app: &AppHandle, event: MenuEvent) {
         }
         command if command.starts_with("open:") || command.starts_with("bucket:") => {
             raise_window(app);
+            let _ = app.emit(COMMAND_EVENT, command);
+        }
+        // These open the browser, so the window stays where it is. The interface holds the links.
+        "documentation" | "reportProblem" | "sourceCode" => {
             let _ = app.emit(COMMAND_EVENT, command);
         }
         _ => {}

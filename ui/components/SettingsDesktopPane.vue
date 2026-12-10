@@ -1,7 +1,7 @@
 <script setup>
 import { computed, ref, watch } from "vue";
 import {
-  chromeLevels, codeSizeProgress, formatSync, macDiffFontSize, mergeOptions, notificationLabels, pollOptions,
+  chromeLevels, codeSizeProgress, formatSync, helpLinks, macDiffFontSize, mergeOptions, notificationLabels, pollOptions,
 } from "../settings-model.js";
 import SettingsAccountRow from "./SettingsAccountRow.vue";
 import SettingsAction from "./SettingsAction.vue";
@@ -138,6 +138,11 @@ const display = computed(() => ({ chromeLevel: ctx.chromeLevel }));
     </SettingsGroup>
     <SettingsGroup title="Reviews">
       <SettingsToggle title="Re-request stale reviews on my pull requests" name="reRequestStaleReviews" :prefs="prefs" />
+    </SettingsGroup>
+    <!-- The Mac has these in its Help menu. -->
+    <SettingsGroup v-if="!ctx.mac" title="Help">
+      <div class="settings-row"><SettingsLink label="Documentation" :href="helpLinks.documentation" /></div>
+      <div class="settings-row"><SettingsLink label="Report a problem" :href="helpLinks.reportProblem" /></div>
     </SettingsGroup>
   </template>
 </template>

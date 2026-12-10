@@ -1210,6 +1210,18 @@ impl Engine {
                 platform::open_url(app, &url)?;
                 Ok(json!(true))
             }
+            // "Explore with sample data" and the way back: the engine cannot change mode while
+            // it runs, so the app starts again.
+            #[cfg(desktop)]
+            "relaunch" => {
+                let app = self
+                    .0
+                    .app
+                    .as_ref()
+                    .ok_or("No application window is available.")?;
+                platform::relaunch(app, payload["sampleData"].as_bool() == Some(true))?;
+                Ok(json!(true))
+            }
             "settings" => Ok(self.settings().await),
             "saveSettings" => self.save_settings(&payload).await,
             "compactSidebar" | "diffLayout" => {
@@ -1537,6 +1549,8 @@ impl Engine {
                 json!({"id":toast.id,"text":toast.text,"action":toast.undo.as_ref().map(|_| "Undo")})),
         });
         result["heldApprovals"] = json!(held);
+        // Set here because the literal above is at the json! macro's recursion limit.
+        result["sampleData"] = json!(self.0.demo && crate::sample_data_session());
         result["openTicket"] = json!(state.open_pr.is_some() && state.open_ticket);
         if let Some(next_selection) = next_selection {
             state.select(next_selection);

@@ -348,9 +348,8 @@
   color: var(--settings-positive); background: color-mix(in srgb, var(--settings-positive) 15%, transparent); }
 .settings-badge .ui-icon { width: 22px; height: 22px; stroke-width: 2.4; }
 .settings-mac .settings-account-form .settings-welcome-subtitle { margin: 0; font-size: 14px; color: var(--settings-secondary); }
-.settings-keys li { display: flex; align-items: center; gap: 10px; }
-.settings-keys kbd {
-  min-width: 70px; padding: 2px 8px; text-align: center; font: 12px var(--ui-font);
+.settings-cards kbd {
+  flex: none; margin-inline-start: auto; padding: 2px 8px; text-align: center; font: 12px var(--ui-font);
   color: var(--settings-text); background: var(--settings-card);
   border: 1px solid var(--settings-divider); border-bottom-width: 2px; border-radius: 6px;
 }
@@ -390,6 +389,8 @@
 }
 .settings-account-sheet-message { margin: 0 20px 14px; color: var(--settings-destructive); }
 .settings-account-form a, .settings-linear-form a, .settings-device a { color: var(--settings-active); }
+/* A row that is one link (the help rows) reads like a text button. */
+.settings-row > a { color: var(--settings-active); text-decoration: none; }
 .settings-device { display: grid; padding: 10px 0; gap: 8px; width: 100%; }
 .settings-device-code { justify-content: space-between; }
 .settings-device-code code { font-size: 24px; font-weight: 650; }
