@@ -5,24 +5,23 @@ version=${1:?usage: Scripts/publish-cask.sh X.Y.Z}
 [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || exit 2
 repo=${GITHUB_REPOSITORY:-$(gh repo view "$(git remote get-url origin)" --json nameWithOwner -q .nameWithOwner)}
 [[ "$repo" =~ ^[a-zA-Z0-9_.-]+/[a-zA-Z0-9_.-]+$ ]] || exit 2
+# The repository is public, so Homebrew downloads the asset's plain release URL.
 asset=$(gh api "repos/$repo/releases/tags/mac-v$version" \
-    --jq ".assets[] | select(.name == \"MergeRight-$version-arm64.zip\") | [.id,.digest] | @tsv")
-read -r id digest <<< "$asset"
-if ! [[ "$id" =~ ^[0-9]+$ && "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]; then
+    --jq ".assets[] | select(.name == \"MergeRight-$version-arm64.zip\") | [.browser_download_url,.digest] | @tsv")
+read -r url digest <<< "$asset"
+if ! [[ "$url" = "https://github.com/$repo/releases/download/mac-v$version/MergeRight-$version-arm64.zip" &&
+        "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]; then
     echo "Missing notarized ZIP or SHA-256 for mac-v$version." >&2
     exit 1
 fi
 
 file=Casks/mergeright.rb
 cask=$(cat <<CASK
-require "#{Tap.fetch('afitzgerald/mergeright').path}/Scripts/homebrew/macos_download"
-
 cask "mergeright" do
   version "$version"
   sha256 "${digest#sha256:}"
 
-  url "https://api.github.com/repos/$repo/releases/assets/$id",
-      using: MergeRightDownloadStrategy
+  url "$url"
   name "MergeRight"
   desc "Inbox for GitHub pull requests"
   homepage "https://github.com/$repo"
@@ -32,6 +31,8 @@ cask "mergeright" do
   container type: :zip
 
   app "MergeRight.app"
+
+  uninstall quit: "com.fitzgeraldweb.mergeright"
 end
 CASK
 )
