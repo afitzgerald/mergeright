@@ -17,7 +17,7 @@ published creates it, and the other is added to it. Republishing a kind replaces
 Run `./desktop --help` for a reminder. The wrapper selects the sole Developer ID
 Application identity in your keychain. If you have several, set `MAC_SIGN_IDENTITY`.
 It uses the existing notarization profile and GitHub CLI login. It starts and stops
-Colima, with 8 GB of memory and 4 CPUs, when the Ubuntu packages need it. The signing and cross-build toolchain setup is below.
+Colima (2 CPUs, 4 GB, `vz` with Rosetta) when the Ubuntu packages need it. The signing and cross-build toolchain setup is below.
 
 The three releases use `mac-vX.Y.Z`, `desktop-vX.Y.Z` and `android-vX.Y.Z`.
 `./desktop publish` also uploads the iPhone and Mac apps to TestFlight, so every platform
@@ -172,6 +172,13 @@ next Mac release keeps the same version. The command
 prints the output directory under `dist/`. Publishing uses your local GitHub CLI login
 and starts only after all four builds succeed.
 
+### Check the locally built installers
+
+Before publishing, install the packages from `RELEASE=0 Scripts/release.sh windows-ubuntu` on a
+Windows and an Ubuntu test machine and run `tests/desktop-smoke.py` against each.
+[Desktop UI smoke tests](../README.md#desktop-ui-smoke-tests) has the commands, including the
+Ubuntu suite in Docker and the Windows suite over SSH.
+
 ### Windows test signing
 
 Local releases look for the test identity and Tauri signing config in
@@ -278,4 +285,3 @@ as Build N), `###` headings for the sections, and bullets. It removes the traili
   iPhone app was archived locally, but its export was not run. Nothing was uploaded, so Apple's
   own validation has not run. The first real upload may report App Store Connect requirements this repository has not
   met, such as screenshots or a privacy policy on the record.
-- **A first run of the workflow on GitHub.**

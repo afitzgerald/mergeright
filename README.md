@@ -165,7 +165,7 @@ sudo apt install webkit2gtk-driver xvfb xauth
 xvfb-run -a -s '-screen 0 1440x1000x24' python3 tests/desktop-smoke.py /usr/bin/mergeright
 ```
 
-On a Mac, run the Ubuntu suite in Docker under [Colima](https://github.com/abiosoft/colima). Give the Colima profile `vmType: vz` and `rosetta: true`. A Linux VM starts at 2 CPUs and 4 GB; raise it only when a step needs more. Building the package does: like `./desktop`, start Colima with 8 GB and 4 CPUs for it. `Scripts/ubuntu-smoke.Dockerfile` installs the package with `webkit2gtk-driver`, `xvfb` and `xauth`. Run it with `--init`: without it, `xvfb-run` runs as PID 1 and hangs.
+On a Mac, run the Ubuntu suite in Docker under [Colima](https://github.com/abiosoft/colima). Give the Colima profile `vmType: vz` and `rosetta: true`. Building the package needs 4 GB, which is what `./desktop` starts Colima with. `Scripts/ubuntu-smoke.Dockerfile` installs the package with `webkit2gtk-driver`, `xvfb` and `xauth`. Run it with `--init`: without it, `xvfb-run` runs as PID 1 and hangs.
 
 ```sh
 colima start --activate=false --vm-type vz --vz-rosetta --cpus 4 --memory 8

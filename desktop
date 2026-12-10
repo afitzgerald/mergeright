@@ -56,8 +56,8 @@ if [[ $platform = desktop || $platform = ubuntu ]] && ! docker info >/dev/null 2
     fi
     export DOCKER_CONTEXT=colima
     if ! docker info >/dev/null 2>&1; then
-        # Colima's default 2 GB VM runs out of memory compiling the release build.
-        colima start --activate=false --memory 8 --cpus 4
+        # Colima's default 2 GB VM runs out of memory compiling the release build; 4 GB is enough.
+        colima start --activate=false --vm-type vz --vz-rosetta --cpus 2 --memory 4
         started_colima=true
     fi
 fi
