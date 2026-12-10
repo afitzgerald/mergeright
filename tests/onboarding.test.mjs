@@ -201,7 +201,7 @@ for (const [formKind, actionName] of [["account", "addAccount"], ["linear", "con
   });
 }
 
-test("desktop onboarding explains the five buckets and offers Linear after device sign-in", async (t) => {
+test("desktop onboarding goes from Welcome to sign-in, offers sample data and Linear, then names the buckets", async (t) => {
   const scheduled = [];
   t.mock.method(globalThis, "setTimeout", callback => scheduled.push(callback));
   t.mock.method(globalThis, "clearTimeout", () => {});
@@ -217,9 +217,11 @@ test("desktop onboarding explains the five buckets and offers Linear after devic
     addEventListener: (event, handler) => handlers.set(event, handler),
   };
   let accounts = [];
-  const engine = async command => {
+  const relaunches = [];
+  const engine = async (command, payload) => {
     if (command === "settings") return { accounts, preferences: {}, oauthAvailable: true };
     if (command === "deviceCode") return { deviceCode: "fixture-device", verificationUri: "https://github.com/login/device" };
+    if (command === "relaunch") return relaunches.push(payload);
     assert.equal(command, "devicePoll");
     accounts = [{ login: "octocat" }];
     return { authorized: true };
@@ -229,14 +231,15 @@ test("desktop onboarding explains the five buckets and offers Linear after devic
   const click = settings => handlers.get("click")({ target: { closest: () => ({ dataset: { settings } }) } });
   const screen = () => [view.ctx.view, view.ctx.flow];
   assert.deepEqual(screen(), ["onboarding", "welcome"]);
-  click("concepts");
-  assert.deepEqual(screen(), ["onboarding", "concepts"]);
   click("continue");
   assert.deepEqual(screen(), ["onboarding", "signIn"]);
-  click("concepts");
   click("welcome");
   assert.deepEqual(screen(), ["onboarding", "welcome"]);
   click("continue");
+  // The engine cannot change mode while it runs, so sample data restarts the app.
+  click("sampleData");
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(relaunches, [{ sampleData: true }]);
   click("deviceCode");
   await new Promise(resolve => setImmediate(resolve));
   await scheduled.shift()();

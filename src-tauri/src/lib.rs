@@ -286,10 +286,17 @@ fn desktop_link(args: impl IntoIterator<Item = impl AsRef<std::ffi::OsStr>>) -> 
         .then_some(url)
 }
 
+/// True when "Explore with sample data" started this copy (`--sample-data`). It is a demo launch
+/// that also offers the way back to sign-in, which a plain `--demo` launch does not.
+pub fn sample_data_session() -> bool {
+    std::env::args_os().any(|arg| arg == "--sample-data")
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     // An Android app gets no arguments, so the smoke test bakes demo mode into its own debug build.
     let demo = std::env::args_os().any(|arg| arg == "--demo")
+        || sample_data_session()
         || cfg!(all(target_os = "android", debug_assertions))
             && option_env!("MERGERIGHT_ANDROID_DEMO").is_some();
     let builder = tauri::Builder::default();

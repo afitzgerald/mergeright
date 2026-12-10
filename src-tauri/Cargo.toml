@@ -2,7 +2,7 @@
 name = "mergeright"
 version = "0.1.0"
 edition = "2021"
-description = "A pull request inbox for macOS, Ubuntu, Windows, and iOS"
+description = "A ranked pull request inbox for GitHub on macOS, Windows, Ubuntu, Android, and iOS"
 license = "MIT"
 
 [lib]

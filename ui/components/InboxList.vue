@@ -127,7 +127,7 @@ onUpdated(() => {
       </template>
       <div v-else :class="['placeholder', { 'inbox-search-empty': emptyKind === 'phoneSearch' }]">
         <template v-if="emptyKind === 'storage'"><Raw :html="icon('warning')" /><h2>Inbox unavailable</h2><p>{{ snapshot.storageError }}</p></template>
-        <template v-else-if="emptyKind === 'noAccount'"><Raw :html="icon('personPlus', '', 'person.crop.circle.badge.plus')" /><h2>No account yet</h2><p>MergeRight needs a GitHub account before it can show you anything.</p><button class="primary" data-action="onboarding">Add Account…</button></template>
+        <template v-else-if="emptyKind === 'noAccount'"><Raw :html="icon('personPlus', '', 'person.crop.circle.badge.plus')" /><h2>No account yet</h2><p>MergeRight needs a GitHub account before it can show you anything.</p><button v-if="desktop" type="button" class="secondary" data-action="sampleData">Explore with sample data</button><button class="primary" data-action="onboarding">Add Account…</button></template>
         <template v-else-if="emptyKind === 'noEnabled'"><h2>No enabled accounts</h2><p>Enable an account in Settings to load your inbox.</p><button class="primary" data-action="settings">Open Settings</button></template>
         <template v-else-if="emptyKind === 'loading'"><h2>Loading</h2></template>
         <template v-else-if="emptyKind === 'phoneSearch'"><Raw :html="icon('search')" /><h2>No Results for “{{ store.query }}”</h2><p>Check the spelling or try a new search.</p>

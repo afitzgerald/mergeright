@@ -1,5 +1,6 @@
 <script setup>
-// Onboarding and the Add Account sheet: welcome, concepts, GitHub sign-in, Linear and the done screen.
+// Onboarding and the Add Account sheet: welcome, GitHub sign-in, Linear and the done screen, which
+// names the buckets while the first sync runs.
 import { computed } from "vue";
 import { icon } from "../icons.js";
 import { android, linearKeyURL } from "../settings-model.js";
@@ -12,7 +13,15 @@ import SettingsSteps from "./SettingsSteps.vue";
 
 const { ctx } = defineProps({ ctx: Object });
 const onboarding = computed(() => ctx.view === "onboarding");
-const keys = computed(() => ctx.mac ? ["⌘R", "⌘1–⌘5", "⌘↩"] : ["Ctrl+R", "Ctrl+1–5", "Ctrl+Enter"]);
+// Each bucket with its glyph and what lands in it, in sidebar order: the shortcut is its place.
+const buckets = [
+  ["eye", "Needs my review", "Reviews that wait on you, the most pressing first."],
+  ["person", "My pull requests", "You opened them. Each shows what still blocks the merge."],
+  ["binoculars", "Watching", "Not waiting on you, or the author has to fix it first."],
+  ["buildings", "Following", "Repositories you follow, kept apart from your own work."],
+  ["pencil", "Drafts", "Draft pull requests, kept out of the way."],
+];
+const modifier = computed(() => ctx.mac ? "⌘" : "Ctrl+");
 const linearDescription = "Add a personal API key to see linked Linear issues on pull requests. You can also connect Linear later in Settings.";
 </script>
 
@@ -25,7 +34,7 @@ const linearDescription = "Add a personal API key to see linked Linear issues on
       <input class="settings-field" type="password" name="token" aria-label="Linear personal API key"
         placeholder="Linear personal API key" autocomplete="new-password" autocorrect="off" autocapitalize="off" required>
       <SettingsLink label="Create a key in Linear" :href="linearKeyURL" />
-      <footer class="settings-form-footer"><SettingsSteps :n="4" />
+      <footer class="settings-form-footer"><SettingsSteps :n="3" />
         <SettingsAction command="skipLinear">Skip</SettingsAction>
         <button type="submit" class="settings-button settings-primary" disabled>Connect Linear</button></footer>
     </template>
@@ -55,53 +64,36 @@ const linearDescription = "Add a personal API key to see linked Linear issues on
     </div>
     <footer class="settings-form-footer"><SettingsSteps :n="1" />
       <SettingsAction command="close">Skip</SettingsAction>
-      <SettingsAction command="concepts" kind="settings-primary">Continue</SettingsAction></footer>
-  </template>
-
-  <template v-else-if="ctx.desktop && onboarding && ctx.flow === 'concepts'">
-    <div class="settings-welcome">
-      <h2 id="settings-title">Where your pull requests land</h2>
-      <p class="settings-welcome-subtitle">Every pull request goes in exactly one bucket, so nothing shows twice.</p>
-      <ul class="settings-cards">
-        <li><span class="settings-glyph" v-html="icon('eye')"></span><span><b>Needs my review</b>Waiting on your review. Ones the author is fixing sink lower.</span></li>
-        <li><span class="settings-glyph" v-html="icon('person')"></span><span><b>My pull requests</b>You opened them. Each shows what still blocks the merge.</span></li>
-        <li><span class="settings-glyph" v-html="icon('binoculars')"></span><span><b>Watching</b>Everything else open on repositories you watch.</span></li>
-        <li><span class="settings-glyph" v-html="icon('buildings')"></span><span><b>Following</b>Repositories you follow, kept apart from your own work.</span></li>
-        <li><span class="settings-glyph" v-html="icon('pencil')"></span><span><b>Drafts</b>Draft pull requests, kept out of the way.</span></li>
-      </ul>
-    </div>
-    <footer class="settings-form-footer"><SettingsSteps :n="2" />
-      <SettingsAction command="welcome">Back</SettingsAction>
       <SettingsAction command="continue" kind="settings-primary">Continue</SettingsAction></footer>
   </template>
 
   <template v-else-if="ctx.desktop && onboarding && ctx.flow === 'done'">
-    <div class="settings-welcome settings-hero">
-      <span class="settings-badge" aria-hidden="true" v-html="icon('check')"></span>
+    <div class="settings-welcome">
       <h2 id="settings-title">You're in, {{ ctx.justSignedIn }}</h2>
-      <p class="settings-welcome-subtitle">The first sync loads open pull requests you author, review or watch from repositories MergeRight can access. Add more accounts any time in Settings → Accounts.</p>
-      <ul class="settings-keys">
-        <li><kbd>{{ keys[0] }}</kbd>Refresh</li>
-        <li><kbd>{{ keys[1] }}</kbd>Switch bucket</li>
-        <li><kbd>{{ keys[2] }}</kbd>Open the pull request in a browser</li>
+      <p class="settings-welcome-subtitle">Your first sync is running. Each pull request lands in exactly one bucket.</p>
+      <ul class="settings-cards">
+        <li v-for="([symbol, title, text], index) in buckets" :key="title"><span class="settings-glyph" v-html="icon(symbol)"></span><span><b>{{ title }}</b>{{ text }}</span><kbd>{{ modifier }}{{ index + 1 }}</kbd></li>
       </ul>
     </div>
-    <footer class="settings-form-footer"><SettingsAction command="start" kind="settings-primary">Start</SettingsAction></footer>
+    <footer class="settings-form-footer"><SettingsSteps :n="4" />
+      <SettingsAction command="start" kind="settings-primary">Start</SettingsAction></footer>
   </template>
 
   <!-- GitHub sign-in. The Add Account sheet shows the same form, so Settings.vue wraps it in a dialog. -->
   <div v-else-if="ctx.desktop" class="settings-account-form">
     <h2 :id="onboarding ? 'settings-title' : 'settings-account-sheet-title'">{{ onboarding ? "Connect GitHub" : "Add Account" }}</h2>
-    <p class="settings-welcome-subtitle">Choose how to connect your GitHub.com account.</p>
+    <p class="settings-welcome-subtitle">Choose how to connect your GitHub.com account. MergeRight stores your credential in the
+      {{ ctx.credentialStore }} and talks to GitHub directly.</p>
     <SettingsSignIn :ctx="ctx" />
     <footer class="settings-form-footer">
-      <SettingsSteps v-if="onboarding" :n="3" />
-      <SettingsAction :command="onboarding ? 'concepts' : 'back'">{{ onboarding ? "Back" : "Cancel" }}</SettingsAction>
+      <SettingsSteps v-if="onboarding" :n="2" />
+      <SettingsAction :command="onboarding ? 'welcome' : 'back'">{{ onboarding ? "Back" : "Cancel" }}</SettingsAction>
     </footer>
   </div>
 
   <SettingsGroup v-else>
     <div class="settings-row"><div class="settings-signin-intro"><strong>Connect GitHub</strong>
+      <p v-if="onboarding">MergeRight is one inbox for every pull request across your GitHub accounts. It ranks what is blocked on you, and tells you why.</p>
       <p>Choose how to connect your GitHub.com account. MergeRight stores your credential in
         {{ android ? "its private storage on this phone" : "the iPhone Keychain" }} and talks to GitHub directly.</p>
       <SettingsSignIn :ctx="ctx" />

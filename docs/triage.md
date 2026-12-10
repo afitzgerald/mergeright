@@ -287,8 +287,9 @@ native stacks also link to the visible base while keeping GitHub's grouped merge
 - **Line 2** - the unread dot, the stack badge, the corner, the age.
 - **Line 3** - the first three labels, then `+N`. Only when there are labels.
 
-The row's tooltip is `reason`. The detail header has a "Why this rank" popover listing
-`rankExplanation`.
+The row's tooltip is `reason`. The detail header prints the first clause of `reason` beside the
+rank pill, unless it is a "Reviewed, last touched" or "Draft, last touched" reason. Selecting it
+opens the "Why this rank" popover, which lists `rankExplanation`.
 
 ### List row (iPhone)
 
@@ -298,7 +299,8 @@ The row's tooltip is `reason`. The detail header has a "Why this rank" popover l
   checks for priya to fix first"), then the corner. A "Reviewed, last touched" or "Draft, last
   touched" reason is not shown.
 
-A held-back row on the Mac says why only through `reason` in its tooltip. The phone spells it out.
+A held-back row in the Mac list says why only through `reason` in its tooltip; the detail header
+spells it out once the row is selected. The phone spells it out in the list.
 
 ### Row corner (`rowCorner`)
 

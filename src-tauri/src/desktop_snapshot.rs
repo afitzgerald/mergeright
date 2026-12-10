@@ -9,7 +9,9 @@
 //! ```
 //!
 //! `--command` takes a comma-separated list of the same command names the menu sends
-//! (`bucket:<name>`, `next`, `diffLayout`, `open:<id>`). Each runs in order before the capture.
+//! (`bucket:<name>`, `next`, `diffLayout`, `open:<id>`), plus `tab:<name>` for the open pull
+//! request's `conversation`, `files`, `checks` or `stack` tab and `whyRank` for its rank explanation.
+//! Each runs in order before the capture.
 //! Timing is fixed delays, not a load signal: 4 s before the capture, 8 s when commands are
 //! given. `SNAPSHOT_SETTLE_MS` replaces every delay (first wait, each command, last wait) on a
 //! slow machine.

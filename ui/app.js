@@ -14,7 +14,7 @@ import { bindPullRefresh, bindTabBarMinimize, installAndroidBack, installStatusB
 import { store, visibleSyncError } from "./store.js";
 import { tabs } from "./components/phone-tabs.js";
 import { desktop, mac } from "./platform.js";
-import { android } from "./settings-model.js";
+import { android, helpLinks } from "./settings-model.js";
 
 document.body.classList.toggle("mobile", !desktop);
 if (!desktop) markTouchInput();
@@ -433,6 +433,7 @@ async function dispatch(action) {
     rows.scrollTop = 0;
     return refreshView();
   }
+  if (action.startsWith("tab:")) return detailView.shortcut(action);
   if (action.startsWith("open:")) {
     const id = action.slice(5);
     await engine("deepLink", { url: `mergeright://pr/${encodeURIComponent(id)}` });
@@ -467,6 +468,18 @@ async function dispatch(action) {
       if (!desktop) return;
       return changeLayout(store.snapshot?.diffLayout === "split" ? "unified" : "split");
     case "whatsNew": return settingsView.open(false, "whatsNew");
+    case "documentation":
+    case "reportProblem":
+    case "sourceCode": return engine("openURL", { url: helpLinks[action] });
+    // The engine cannot change mode while it runs, so the app starts again.
+    // For `--snapshot`: shows the "Why this rank" popover in the detail header.
+    case "whyRank": {
+      const info = document.querySelector(".desktop-header .rank-info");
+      if (info) info.open = !info.open;
+      return;
+    }
+    case "sampleData": return engine("relaunch", { sampleData: true });
+    case "leaveSampleData": return engine("relaunch", { sampleData: false });
     case "search":
       if (detailView.search?.()) return;
       if (store.focusMode) await dispatch("focusMode");

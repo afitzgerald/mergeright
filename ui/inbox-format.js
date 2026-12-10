@@ -32,6 +32,13 @@ export function avatar(url, name, login = name) {
     ${photo ? `<img src="${escape(photo)}" alt="" decoding="sync">` : ""}</span>`;
 }
 
+// The first clause of the engine's reason, as shown beside a pull request. A reason that only
+// restates when the row was last touched says nothing the age does not, so it is left out.
+export function reasonSummary(row) {
+  const reason = (row.reason ?? "").split("·")[0].trim();
+  return reason.startsWith("Reviewed, last touched") || reason.startsWith("Draft, last touched") ? "" : reason;
+}
+
 export function tierTone(row) {
   if (row.draft && row.tier === 9) return "neutral";
   if (row.inTransit?.kind === "checks") return "orange";
@@ -54,5 +61,6 @@ export function inboxNotices(snapshot, bucket) {
     limit: count || team ? ["Inbox results limited.", count, team].filter(Boolean).join(" ") : "",
     offline: !snapshot?.offline ? "" : time ? `Offline — showing data from ${time}. Sync is paused.` : "Offline — sync is paused and no data has been fetched yet.",
     pending: [...new Set(snapshot?.banner)],
+    sample: snapshot?.sampleData ? "Sample data. Nothing here is from a real account." : "",
   };
 }

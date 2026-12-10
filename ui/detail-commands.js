@@ -723,6 +723,8 @@ export function createCommands(ctx) {
   }
   async function shortcut(action) {
     if (!shared.selected || !shared.data || shared.busy) return;
+    // `--snapshot --command tab:checks` draws a tab that no menu command opens.
+    if (action.startsWith("tab:")) return command("tab", action.slice(4));
     switch (action) {
       case "approve": return approve();
       case "requestChanges": return command("compose", "REQUEST_CHANGES");

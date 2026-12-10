@@ -2,7 +2,7 @@
 import { computed } from "vue";
 import { icon } from "../icons.js";
 import {
-  android, chromeLevels, formatSync, mergeOptions, notificationLabels, phoneName, tokenLists,
+  android, chromeLevels, formatSync, helpLinks, mergeOptions, notificationLabels, phoneName, tokenLists,
 } from "../settings-model.js";
 import SettingsAccountRow from "./SettingsAccountRow.vue";
 import SettingsAction from "./SettingsAction.vue";
@@ -82,6 +82,8 @@ const triageLists = ["urgentLabels", "deprioritizedLabels"];
   <SettingsGroup>
     <div class="settings-row"><SettingsAction command="whatsNew" kind="settings-text" :disabled="!state.whatsNewAvailable">What's New</SettingsAction></div>
     <div class="settings-row"><SettingsAction command="acknowledgements" kind="settings-text">Acknowledgements</SettingsAction></div>
+    <div class="settings-row"><SettingsLink label="Documentation" :href="helpLinks.documentation" /></div>
+    <div class="settings-row"><SettingsLink label="Report a problem" :href="helpLinks.reportProblem" /></div>
     <div v-if="state.appVersion" class="settings-row"><div class="settings-control"><span>Version</span><span class="settings-value">{{ state.appVersion }}</span></div></div>
   </SettingsGroup>
 </template>

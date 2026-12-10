@@ -486,6 +486,7 @@ button.saved-filter-choice:hover { background: var(--hover); }
 .empty-icon { display: grid; place-items: center; height: 36px; }
 .detail .empty-icon .ui-icon { width: 48px; height: 44px; transform: scaleX(-1); }
 .placeholder .primary { margin-top: 10px; }
+.desktop .rows > .placeholder .secondary { margin-top: 10px; }
 
 /* Desktop colors and spacing. */
 .desktop {

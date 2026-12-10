@@ -7,6 +7,7 @@ import { login } from "../markup.js";
 import { prLabelChip } from "../pr-labels.js";
 import { reviewerAvatar, reviewerRoster, reviewerStatuses, statusBadge } from "../reviewer-picker.js";
 import { avatar, diffStats, rankBadge, rankLines, relativeAge, source, tierIcons } from "../detail-model.js";
+import { reasonSummary } from "../inbox-format.js";
 
 // The pull request header: rank, repo, number, title, labels and reviewers on desktop; the
 // stacked phone variant when `phone`. `state` is the detail pane's shared state.
@@ -32,6 +33,8 @@ const rank = computed(() => {
   return badge && { ...badge, icon: tierIcon(badge.tier, tierIcons[badge.tier]) };
 });
 const lines = computed(() => rankLines(pr.value));
+// The desktop header prints the short reason beside the rank; the phone row already shows it.
+const why = computed(() => reasonSummary(pr.value));
 
 const labels = computed(() => data.value?.labels ?? pr.value.labels ?? []);
 const shownLabels = computed(() => labels.value.slice(0, props.phone ? undefined : 3));
@@ -71,7 +74,13 @@ const approval = computed(() => data.value?.teamApproval?.required ? data.value.
     <div class="header-line">
       <span v-if="rank" class="review-rank" :data-tier="rank.tier" :data-neutral="rank.neutral"><Raw :html="rank.icon" />{{ rank.text }}</span>
       <span v-if="pr.draft" class="review-rank draft-rank">Draft</span>
-      <Raw :html="stack" /><span class="header-spacer"></span><span class="header-repo">{{ repo }}</span>
+      <Raw :html="stack" />
+      <details v-if="lines.length" class="rank-info"><summary title="Why is this ranked here?" :aria-label="why ? `${why}. Why is this ranked here?` : 'Why is this ranked here?'"><span v-if="why" class="rank-why">{{ why }}</span><Raw :html="icon('info') || 'ⓘ'" /></summary>
+        <div class="rank-info-panel mac-popover">
+          <strong>Why this rank</strong>
+          <ul><li v-for="line in lines" :key="line">{{ line }}</li></ul>
+        </div></details>
+      <span class="header-spacer"></span><span class="header-repo">{{ repo }}</span>
       <button v-if="head && base" type="button" class="branch-pill" data-detail="copyBranch" :title="`Copy ${head}`" :aria-label="`Copy branch name ${head}`">{{ base }} ← {{ head }}</button>
       <ReviewButton v-if="number" :title="`#${number}`" action="copyLink" kind="pr-number" />
       <ReviewButton title="Open in browser" action="browse" glyph="compass" kind="header-icon" hidden-title />
@@ -80,11 +89,6 @@ const approval = computed(() => data.value?.teamApproval?.required ? data.value.
       <h2 tabindex="0" aria-haspopup="menu">{{ title }}<template v-if="age">{{ " " }}<small>{{ age }}</small></template></h2>
       <div class="review-labels"><Raw v-for="label in shownLabels" :key="label.name ?? label" :html="prLabelChip(label)" /><span v-if="hiddenLabels.length" class="review-label-count" :title="hiddenLabels.map(item => item.name ?? item).join(', ')">+{{ hiddenLabels.length }}</span></div>
       <ReviewButton title="Manage labels" action="manageLabels" glyph="tag" kind="header-icon" hidden-title />
-      <details v-if="lines.length" class="rank-info"><summary title="Why is this ranked here?" aria-label="Why is this ranked here?"><Raw :html="icon('info') || 'ⓘ'" /></summary>
-        <div class="rank-info-panel mac-popover">
-          <strong>Why this rank</strong>
-          <ul><li v-for="line in lines" :key="line">{{ line }}</li></ul>
-        </div></details>
     </div>
     <div class="header-line header-reviewers"><span class="review-faces reviewer-roster"><span class="header-person"><Raw :html="avatar(authorName, authorInitials, avatarUrl)" />{{ authorName }}</span><span class="action-divider"></span><template v-for="item in roster" :key="item.person.login"><button v-if="item.status.ask" type="button" class="header-person reviewer-chip" data-detail="askReviewer" :data-value="item.person.login" :title="item.title" :aria-label="`Ask ${item.person.name} again`"><span class="reviewer-chip-avatar"><Raw :html="item.face" /><span :class="['reviewer-chip-status', item.status.tone]"><Raw :html="item.badge" /></span></span>{{ item.person.name }}</button><span v-else class="header-person reviewer-chip" :title="item.title"><span class="reviewer-chip-avatar"><Raw :html="item.face" /><span :class="['reviewer-chip-status', item.status.tone]"><Raw :html="item.badge" /></span></span>{{ item.person.name }}</span></template><ReviewButton title="Add reviewer" action="openReviewerPicker" glyph="personPlus" kind="header-icon" hidden-title /><span v-if="approval" class="team-approval" title="Required team approvals"><Raw :html="icon('people', '', 'person.2.fill')" /> {{ approval.approvals }}/{{ approval.required }} {{ approval.team }}</span></span><span class="header-spacer"></span><Raw :html="stats" /></div>
   </header>

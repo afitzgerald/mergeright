@@ -387,6 +387,11 @@ button.reviewer-chip:hover { color: var(--accent); }
 .rank-info summary::-webkit-details-marker, .review-more summary::-webkit-details-marker { display: none; }
 .rank-info summary { padding: 1px 3px; }
 .rank-info:not([open]) .rank-info-panel { display: none; }
+.desktop-header .rank-info { flex: 0 1 auto; min-width: 0; margin-inline-start: 0; }
+.desktop-header .rank-info summary { display: flex; align-items: center; gap: 5px; min-width: 0; font-size: 12px; }
+.desktop-header .rank-info summary .ui-icon { flex: none; }
+.desktop-header .rank-why { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.desktop-header .rank-info-panel { inset: 100% auto auto 0; }
 .rank-info-panel { position: absolute; inset: 100% 0 auto auto; width: min(320px, calc(100vw - 32px)); max-height: min(460px, 60dvh); overflow: auto; z-index: 6; margin-block-start: 5px; padding: 14px; border: 1px solid var(--review-rule); border-radius: 7px; background: var(--review-panel); color: var(--text); box-shadow: 0 4px 18px #0004; }
 .rank-info-panel ul { margin: 8px 0 0; padding-inline-start: 16px; }
 .rank-info-panel li { overflow-wrap: anywhere; }
@@ -1137,9 +1142,11 @@ body:not(.mobile) .detail .file-list { border-inline-end: 1px solid var(--review
 .desktop .detail .desktop-header h2 small { font-size: 11px; font-weight: 600; }
 .desktop .desktop-header :is(.header-repo, .pr-number) { font-size: 12px; }
 .desktop .desktop-header .branch-pill {
-  /* Full width when the header has room; trimmed only when the row runs out. */
+  /* Full width when the header has room. When the row runs out, the branch trims before the rank
+     reason does: the shrink factor is large enough that the reason loses less than a layout unit. */
   max-width: none;
-  flex: 0 1 auto;
+  min-width: 56px;
+  flex: 0 1000000 auto;
   padding: 2px 7px;
   border-radius: 999px;
   background: color-mix(in srgb, var(--muted) 12%, transparent);
