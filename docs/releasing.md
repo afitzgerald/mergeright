@@ -19,7 +19,7 @@ Application identity in your keychain. If you have several, set `MAC_SIGN_IDENTI
 It uses the existing notarization profile and GitHub CLI login. It starts and stops
 Colima, with 8 GB of memory and 4 CPUs, when the Ubuntu packages need it. The signing and cross-build toolchain setup is below.
 
-The three private releases use `mac-vX.Y.Z`, `desktop-vX.Y.Z` and `android-vX.Y.Z`.
+The three releases use `mac-vX.Y.Z`, `desktop-vX.Y.Z` and `android-vX.Y.Z`.
 `./desktop publish` also uploads the iPhone and Mac apps to TestFlight, so every platform
 ships one version and one build number. `SKIP_TESTFLIGHT=1` or `SKIP_ANDROID=1` leaves that
 part out. Only `./desktop publish` takes a new version. `Scripts/release.sh both` (and `ios`,
@@ -69,7 +69,7 @@ installer names, versions, and publishing commands.
      directory with the completed archives and export options for upload retries.
    - Direct download (`zip`): the unsandboxed Mac app, signed and zipped into the GitHub
      release. Not part of `both`.
-   - Homebrew (`brew`): signs and notarizes the Mac app for the private tap.
+   - Homebrew (`brew`): signs and notarizes the Mac app for the tap.
    - Windows and Ubuntu (`windows-ubuntu`, or `windows` or `ubuntu` alone): builds the
      installers locally and publishes them with GitHub-generated notes.
    - Android (`android`): builds the signed 64-bit ARM APK and publishes it on its own release.
@@ -113,7 +113,7 @@ The `zip` build is signed with `MAC_SIGN_IDENTITY` (a Developer ID Application i
 set, and ad hoc otherwise. The script does not notarize it. See [signing.md](signing.md) for the
 `notarytool` steps.
 
-## Publish to the private Homebrew tap
+## Publish to the Homebrew tap
 
 `./desktop publish` publishes the Homebrew build with the rest. It needs `MAC_SIGN_IDENTITY`
 (the wrapper finds the only Developer ID Application identity in your keychain) and the
@@ -124,9 +124,8 @@ published `mac-vX.Y.Z` tag. Otherwise it takes the highest tag one patch up. Eve
 cask, and the GitHub releases use that version. The numeric build number still identifies the bundled What's New notes.
 
 The script staples and validates the app before creating the final ZIP. It publishes that
-ZIP to the private GitHub release, then writes `Casks/mergeright.rb` on `main` using the
-uploaded asset ID and GitHub's SHA-256. The repository doubles as the tap. Installers need
-repository read access. The publishing identity needs Contents write access and permission
+ZIP to the GitHub release, then writes `Casks/mergeright.rb` on `main` using the
+release download URL and GitHub's SHA-256. The repository doubles as the tap. The publishing identity needs Contents write access and permission
 to update that file on `main`.
 
 If the release succeeded but the cask write failed, run `Scripts/publish-cask.sh X.Y.Z` from

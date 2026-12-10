@@ -33,16 +33,14 @@ The web review screen renders Markdown, bundled Mermaid diagrams and authenticat
 
 ## Install on macOS with Homebrew
 
-The private tap serves Apple Silicon Macs running macOS 27 or later. Use a GitHub account with read access. Git uses your SSH key to clone the tap, and GitHub CLI downloads the private release.
+The tap serves Apple Silicon Macs running macOS 27 or later.
 
 ```sh
-brew install gh
-gh auth login --hostname github.com --git-protocol ssh
-brew tap afitzgerald/mergeright git@github.com:afitzgerald/mergeright-tauri.git &&
+brew tap afitzgerald/mergeright https://github.com/afitzgerald/mergeright-tauri &&
   brew install --cask afitzgerald/mergeright/mergeright
 ```
 
-For updates, run `brew update`, then upgrade while signed in to GitHub CLI:
+For updates, run `brew update`, then upgrade:
 
 ```sh
 brew upgrade --cask afitzgerald/mergeright/mergeright
@@ -50,7 +48,7 @@ brew upgrade --cask afitzgerald/mergeright/mergeright
 
 ## Install or upgrade on Windows and Ubuntu
 
-Open [private releases](https://github.com/afitzgerald/mergeright-tauri/releases) with a GitHub account that can read the repository. Choose the latest release titled **Windows and Ubuntu**. Download the asset for your system. Replace `<version>` with the release version.
+Open [releases](https://github.com/afitzgerald/mergeright-tauri/releases). Choose the latest release titled **Windows and Ubuntu**. Download the asset for your system. Replace `<version>` with the release version.
 
 | System | Release asset | Install or upgrade |
 | --- | --- | --- |

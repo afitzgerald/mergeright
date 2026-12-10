@@ -12,7 +12,7 @@ on:
         default: both
         options: [both, macos, ios, zip, windows-ubuntu]
       release:
-        description: Publish the private GitHub release (main only)
+        description: Publish the GitHub release (main only)
         type: boolean
         default: true
 
@@ -280,7 +280,7 @@ jobs:
           pattern: MergeRight-*
           path: dist
           merge-multiple: true
-      - name: Publish the private Windows and Ubuntu release
+      - name: Publish the Windows and Ubuntu release
         env:
           GH_TOKEN: ${{ github.token }}
           RELEASE_BUILD: ${{ needs.desktop-version.outputs.build }}

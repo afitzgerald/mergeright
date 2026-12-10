@@ -15,14 +15,11 @@ fi
 
 file=Casks/mergeright.rb
 cask=$(cat <<CASK
-require "#{Tap.fetch('afitzgerald/mergeright').path}/Scripts/homebrew/macos_download"
-
 cask "mergeright" do
   version "$version"
   sha256 "${digest#sha256:}"
 
-  url "https://api.github.com/repos/$repo/releases/assets/$id",
-      using: MergeRightDownloadStrategy
+  url "https://github.com/$repo/releases/download/mac-v$version/MergeRight-$version-arm64.zip"
   name "MergeRight"
   desc "Inbox for GitHub pull requests"
   homepage "https://github.com/$repo"
