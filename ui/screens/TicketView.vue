@@ -17,6 +17,7 @@ const props = defineProps({
   write: { type: Function, required: true },
   reload: { type: Function, required: true },
   loadPilot: { type: Function, required: true },
+  copy: { type: Function, required: true },
   mac: Boolean, mobile: Boolean,
   // Editing state kept per pull request (a Map the host owns), so drafts survive the view unmounting.
   memory: { type: Map, default: undefined },
@@ -48,7 +49,16 @@ const state = ref(props.memory?.get(props.getPullRequest()) ?? remember());
 const fields = computed(() => issue.value ? ticketFields(issue.value, state.value.fields) : {});
 const completed = computed(() => ["completed", "canceled"].includes(issue.value?.state?.type));
 const completionTarget = computed(() => fields.value.states?.find(({ type }) => type === (completed.value ? "unstarted" : "completed")));
-const title = computed(() => [issue.value?.identifier, issue.value?.title].filter(Boolean).join(" ") || "Linear issue");
+const title = computed(() => issue.value?.title || "Linear issue");
+const copied = ref(false);
+let copiedTimer;
+async function copyLink() {
+  if (!issueURL.value) return;
+  await props.copy(issueURL.value);
+  clearTimeout(copiedTimer);
+  copied.value = true;
+  copiedTimer = setTimeout(() => { copied.value = false; }, 1200);
+}
 const issueURL = computed(() => https(issue.value?.url ?? props.model.url)?.href);
 const feed = computed(() => issue.value ? activityFeed(issue.value) : []);
 const activityError = computed(() => props.model.error ?? issue.value?.activityError ?? issue.value?.extrasError);
@@ -351,6 +361,8 @@ async function expand(event, id) {
         <span :class="completed ? 'positive' : 'muted'" v-html="icon(completed ? 'doneFilled' : 'circle')"></span>
       </button>
       <h3 :class="{ 'ticket-completed': completed }">{{ title }}</h3>
+      <button v-if="issue.identifier && issueURL" type="button" class="ticket-identifier" :data-copied="copied ? '' : undefined"
+        :aria-label="`Copy link to ${issue.identifier}`" :title="`Copy link to ${issue.identifier}`" @click="copyLink">{{ issue.identifier }}</button>
       <a v-if="issueURL" :href="issueURL" data-external aria-label="Open in Linear" title="Open in Linear" v-html="icon('external')"></a>
     </header>
     <p v-if="state.error" class="negative" role="status">{{ state.error }}</p>

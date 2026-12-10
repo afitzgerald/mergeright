@@ -25,6 +25,7 @@ const fixture = `
   let issue = structuredClone(fixture);
   const writes = window.writes = [];
   window.reads = 0;
+  window.copies = [];
   const summary = { ticketUrl: fixture.url, title: "Fixture PR" };
   const view = createDetail({
     element: document.querySelector("#detail"), state: detailStore, flush: nextTick, onUpdate: async () => {},
@@ -32,7 +33,8 @@ const fixture = `
       if (window.holdMenu) await new Promise(resolve => { window.finishMenu = resolve; });
       return loadControls();
     },
-    async engine(action, { id, ticketId, kind, input, userId, body, parentId, commentId } = {}) {
+    async engine(action, { id, ticketId, kind, input, userId, body, parentId, commentId, text } = {}) {
+      if (action === "copyText") return window.copies.push(text);
       if (action === "detail") return { pr: { ...summary, id }, body: "Fixture conversation",
         ticketPending: true, preferences: { firstDetailTab: "ticket" } };
       if (action === "detailTicket") {
@@ -93,7 +95,10 @@ test("the ticket handles initial loading, fallback, and activity with safe marku
   await expect(ticket.getByRole("link", { name: "Open in Linear" })).toHaveAttribute("href", discussion.url);
   await page.evaluate(() => { window.failRead = false; });
   await ticket.getByRole("button", { name: "Retry Linear ticket" }).click();
-  await expect(ticket.getByRole("heading", { name: "APP-101 Finish work" })).toBeVisible();
+  await expect(ticket.getByRole("heading", { name: "Finish work", exact: true })).toBeVisible();
+  await ticket.getByRole("button", { name: "Copy link to APP-101" }).click();
+  await expect(ticket.getByRole("button", { name: "Copy link to APP-101" })).toHaveAttribute("data-copied", "");
+  await expect.poll(() => page.evaluate(() => window.copies)).toEqual([discussion.url]);
   await expect(ticket.locator(".ticket-attachments [data-media-kind=image]")).toHaveAttribute("data-media-label", "Mockup.png");
   await expect(ticket.locator(".ticket-attachments img")).toHaveCount(0);
   await expect(ticket.locator('.ticket-comment [data-media-kind="video"]')).toHaveCount(1);
