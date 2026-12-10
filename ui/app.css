@@ -1,4 +1,5 @@
 @import "glass-controls/tokens.css";
+@import "glass-controls/select.css";
 @font-face {
   font-family: Inter;
   src: url("vendor/fonts/InterVariable.woff2") format("woff2");
@@ -83,28 +84,6 @@ body.desktop:not(.mac) { --ui-font: Inter, system-ui, sans-serif; }
 button, input, select { font: inherit; color: inherit; }
 button { cursor: pointer; }
 button:focus-visible, input:focus-visible, select:focus-visible:not([data-pointer]) { outline: var(--chrome-focus-width) solid var(--accent); outline-offset: var(--chrome-focus-offset); }
-/* Windows (WebView2) draws a select's list as a square, unthemed Chromium popup. Draw it as the
-   glass popover instead. Scoped to .windows, not just @supports: WebKit 27 has base-select too,
-   and the Mac and Ubuntu keep their native menus. Phones keep theirs (Android uses SelectSheet). */
-@supports (appearance: base-select) {
-  /* Important: settings.css sets appearance: none on its pickers, and that would keep the old popup. */
-  .windows select, .windows ::picker(select) { appearance: base-select !important; }
-  .windows select { align-items: center; gap: 4px; }
-  .windows select::picker-icon { content: "⌄"; font-size: .9em; line-height: 0; translate: 0 -.25em; opacity: .7; }
-  /* The settings pickers draw their own up-down glyph; the ticket menus are invisible over their pill. */
-  .windows :is(.settings-picker, .ticket-menu) select::picker-icon { display: none; }
-  .windows ::picker(select) {
-    padding: 4px; margin-block: 2px; border: 1px solid var(--popover-border); border-radius: var(--popover-radius);
-    background: var(--popover-fill); color: var(--popover-fg); box-shadow: var(--popover-shadow);
-    -webkit-backdrop-filter: var(--popover-blur); backdrop-filter: var(--popover-blur); font: 13px/1.4 system-ui, sans-serif;
-  }
-  /* body raises these over settings.css, which paints each option for the old popup. */
-  body.windows select option { min-height: 25px; padding: 3px 10px 3px 6px; border-radius: 7px; gap: 6px; background: none; color: inherit; }
-  body.windows select option::checkmark { content: "✓"; width: 1em; }
-  body.windows select option:not(:checked)::checkmark { visibility: hidden; }
-  body.windows select option:is(:hover, :focus-visible) { outline: none; background: Highlight; color: HighlightText; }
-  body.windows select option:disabled { opacity: .5; background: none; color: inherit; }
-}
 /* A dialog's autofocus counts as focus-visible in WebKit; a tap shouldn't leave a ring on its first button.
    markTouchInput clears .touch-input on Tab, so a hardware keyboard still shows it. */
 .touch-input :is(button, a)[autofocus]:focus-visible { outline: none; }

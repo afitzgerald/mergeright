@@ -1228,6 +1228,8 @@ body.desktop .detail .file-list { padding: 0 0 8px; }
 .desktop .detail .mac-file-row button.file-comment-count { gap: 2px; padding: 1px 5px; min-height: 0; font-size: 10px; font-weight: 600; }
 .desktop .detail .mac-file-row button.file-comment-count .ui-icon { width: 10px; height: 9px; }
 .desktop .file-commit-picker select { min-height: 24px; padding-inline: 3px 0; font-size: 13px; }
+/* Room for the chevron glass-controls select.css draws where the engine has base-select. */
+@supports (appearance: base-select) { .glass-selects .file-commit-picker select { padding-inline-end: 22px; } }
 .desktop .detail .mac-file-row button[data-detail="file"] { color: var(--text); }
 .desktop .diff-file-count { flex: 1; font-size: 11px; color: var(--muted); }
 .desktop .diff-change-walk { min-height: 0; padding: 6px 12px; gap: 10px; }
