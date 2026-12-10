@@ -1,9 +1,3 @@
 # Advisories Scripts/audit.sh accepts for now. Each entry says why and when it goes.
 [advisories]
-ignore = [
-    # serde_json: the fix (1.0.157) was published 2026-12-07 and is under the 72-hour hold
-    # (Scripts/dependency_age.sh). Bump with `cargo update -p serde_json` from 2026-12-10 and
-    # delete both lines.
-    "RUSTSEC-2026-0649",
-    "RUSTSEC-2026-0650",
-]
+ignore = []
