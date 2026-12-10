@@ -19,6 +19,8 @@ import { android } from "./settings-model.js";
 document.body.classList.toggle("mobile", !desktop);
 if (!desktop) markTouchInput();
 document.body.classList.toggle("desktop", desktop);
+// Desktop selects open the glass popover where the engine has base-select (glass-controls select.css).
+document.body.classList.toggle("glass-selects", desktop);
 document.body.classList.toggle("mac", mac);
 document.body.classList.toggle("window-active", document.hasFocus());
 window.addEventListener("focus", () => document.body.classList.add("window-active"));

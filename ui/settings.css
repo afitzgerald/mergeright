@@ -212,7 +212,12 @@
   text-align: end;
   cursor: pointer;
 }
-.settings-picker select option { color: var(--settings-text); background: var(--settings-card); }
+/* The old popup takes these colours. With base-select, glass-controls select.css colours the list. */
+@supports not (appearance: base-select) {
+  .settings-picker select option { color: var(--settings-text); background: var(--settings-card); }
+}
+/* The rule above sets appearance: none; the picker keeps its own glyph and drops the chevron (background: none). */
+.glass-selects .settings-picker select { appearance: base-select; }
 .settings-button, .settings-stepper button, .settings-segments button {
   appearance: none;
   border: 1px solid var(--settings-divider);

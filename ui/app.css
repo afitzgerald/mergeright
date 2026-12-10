@@ -1,4 +1,5 @@
 @import "glass-controls/tokens.css";
+@import "glass-controls/select.css";
 @font-face {
   font-family: Inter;
   src: url("vendor/fonts/InterVariable.woff2") format("woff2");
