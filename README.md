@@ -60,8 +60,11 @@ Open [private releases](https://github.com/afitzgerald/mergeright-tauri/releases
 | Ubuntu 24.04 LTS, Arm64 | `MergeRight-<version>-ubuntu-arm64.deb` | Run the command below in the download directory. |
 
 ```sh
+sudo apt-get update
 sudo apt install "./MergeRight-<version>-ubuntu-$(dpkg --print-architecture).deb"
 ```
+
+`apt install` fetches dependencies from your package mirror, so `apt-get update` must finish with no `E:` lines first. If it says "Mirror sync in progress", wait 15–30 minutes and run it again.
 
 Windows requires the WebView2 Runtime. The installer is unsigned, so Windows may show an unknown publisher. On Ubuntu, run MergeRight in a desktop session with a Secret Service keyring such as GNOME Keyring. To upgrade on either system, download the installer from the newer release and repeat the install step.
 
