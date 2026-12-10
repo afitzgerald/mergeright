@@ -124,8 +124,16 @@ published `mac-vX.Y.Z` tag. Otherwise it takes the highest tag one patch up. Eve
 cask, and the GitHub releases use that version. The numeric build number still identifies the bundled What's New notes.
 
 The script staples and validates the app before creating the final ZIP. It publishes that
-ZIP to the GitHub release, then writes `Casks/mergeright.rb` on `main` using the
-release download URL and GitHub's SHA-256. The repository doubles as the tap. The publishing identity needs Contents write access and permission
+ZIP to the GitHub release, then writes `Casks/mergeright.rb` on `main` through the GitHub
+contents API, with the asset's download URL and GitHub's SHA-256. The repository doubles as the
+tap:
+
+```sh
+brew tap afitzgerald/mergeright https://github.com/afitzgerald/mergeright-tauri
+brew install --cask afitzgerald/mergeright/mergeright
+```
+
+The write is a compare-and-swap on the file's blob, and it refuses to replace a newer version. The publishing identity needs Contents write access and permission
 to update that file on `main`.
 
 If the release succeeded but the cask write failed, run `Scripts/publish-cask.sh X.Y.Z` from

@@ -12,4 +12,6 @@ cask "mergeright" do
   container type: :zip
 
   app "MergeRight.app"
+
+  uninstall quit: "com.fitzgeraldweb.mergeright"
 end
