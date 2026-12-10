@@ -174,6 +174,7 @@ export function createDetail({ element, state: shared = createDetailState(), flu
     getPullRequest: () => shared.selected,
     write: (kind, payload) => engine("write", { ...payload, kind }),
     reload: () => load(undefined, true),
+    copy: (text) => engine("copyText", { text }),
   };
 
   // Work that waits for the pane to patch: scroll to restore, the zoom key, the capture of the

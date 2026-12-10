@@ -8,6 +8,9 @@
 .detail .ticket-heading { display: flex; align-items: baseline; gap: 8px; }
 .detail .ticket-heading h3 { flex: 1; margin: 0; font-weight: 650; }
 .ticket-heading > a { flex: none; color: var(--text); }
+.ticket-identifier { flex: none; padding: 1px 3px; border: 0; border-radius: 5px; background: transparent; color: var(--muted); font: inherit; font-size: 12px; font-variant-numeric: tabular-nums; cursor: pointer; }
+.ticket-identifier:hover { background: var(--hover); }
+.ticket-identifier[data-copied]::after { content: "\2713"; margin-inline-start: 4px; color: var(--good); }
 .ticket-heading .ticket-completed { text-decoration: line-through; }
 .ticket-fields { display: grid; gap: 7px; min-width: 0; border: 0; margin: 0; padding: 0; }
 .ticket-fields[disabled] .ticket-menu, .ticket-fields[disabled] .ticket-action { opacity: .7; }
