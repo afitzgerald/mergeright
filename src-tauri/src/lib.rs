@@ -419,6 +419,20 @@ pub fn run() {
     let builder = builder
         .plugin(tauri_plugin_clipboard_manager::init())
         .plugin(tauri_plugin_opener::init());
+    // WebKit has no prefers-reduced-transparency, so reduce_transparency.m marks every web view's page.
+    #[cfg(any(target_os = "macos", target_os = "ios"))]
+    let builder = builder.plugin(
+        tauri::plugin::Builder::<tauri::Wry>::new("reduce-transparency")
+            .on_webview_ready(|webview| {
+                extern "C" {
+                    fn mergeright_install_reduce_transparency(web: *mut std::ffi::c_void);
+                }
+                let _ = webview.with_webview(|web| unsafe {
+                    mergeright_install_reduce_transparency(web.inner().cast())
+                });
+            })
+            .build(),
+    );
     let app = builder
         .build(tauri::generate_context!())
         .expect("could not start MergeRight");
