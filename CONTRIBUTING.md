@@ -12,7 +12,8 @@ node --test 'tests/*.test.mjs'                    # shared UI logic
 Run both before you open a pull request. Vite builds `ui/` into `web/dist/`, and Tauri embeds
 `web/dist/`. Run `npm --prefix web ci` once. After that, `cargo tauri build` and `cargo tauri dev` run
 `npm --prefix web run build` for you. Plain `cargo check` and `cargo test` need `web/dist/` to exist,
-so run that build once first. `npm --prefix web test` runs the browser contracts.
+so run that build once first. `npm --prefix web test` runs the browser contracts in Chromium and
+WebKit; CI runs both engines on one Ubuntu runner.
 The README has the macOS and iOS build commands.
 `docs/signing.md` covers code signing and TestFlight.
 
@@ -77,9 +78,16 @@ blocker or the row and detail layout.
 
 ## Screenshots for UI changes
 
-Capture a screenshot of each affected platform for visible UI changes. Show the affected screen
-in the state that demonstrates the change. Include the screenshots when sharing the result for
-review and in the pull request description.
+Capture screenshots of visible UI changes by browser engine, not by operating system: Chromium
+(WebView2 on Windows, Android) and WebKit (Mac, iPhone, WebKitGTK on Linux), each in light and
+dark. Show the affected screen in the state that demonstrates the change. Include the screenshots
+when sharing the result for review and in the pull request description.
+
+Take them from a local contract run. Several contracts save one when a `*_SHOT` or `*_SHOTS`
+variable names the output, for example `SELECT_SHOTS=/tmp/shots npm --prefix web test`
+(`rg -n '_SHOT' web/contracts`). CI never sets these. A simulator, emulator or native-window
+capture (`--snapshot`) is an optional extra check for native or device-specific visuals, not a
+requirement.
 
 ## Pull request titles are release notes
 

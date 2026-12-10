@@ -48,4 +48,6 @@ node --test 'tests/*.test.mjs'                 # logic, in Node
 CONTRACT_PORT=4250 npm --prefix web test      # components in Chromium and WebKit (web/contracts/)
 ```
 
+The contracts' Playwright projects are browser engines (`chromium`, `webkit`), not operating systems. CI runs both on one Ubuntu runner. Screenshots for review come from local runs; see [CONTRIBUTING.md](../CONTRIBUTING.md#screenshots-for-ui-changes).
+
 The desktop smoke suite in the README drives the built app.

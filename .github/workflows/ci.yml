@@ -1,5 +1,6 @@
 # Runs the Rust and UI tests on every pull request and every push to main.
-# The crate links macOS frameworks, so it builds only on a macOS runner.
+# The crate links macOS frameworks, so it builds only on a macOS runner. The web UI tests target
+# browser engines, not operating systems, so they run Chromium and WebKit on one Ubuntu runner.
 name: CI
 
 on:
@@ -36,8 +37,21 @@ jobs:
       - name: Rust tests
         run: cargo test --manifest-path src-tauri/Cargo.toml
 
+  web:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Install the web dependencies and browsers
+        run: npm --prefix web ci && cd web && npx playwright install --with-deps chromium webkit
+
       - name: UI tests
         run: node --test 'tests/*.test.mjs'
+
+      # Both Playwright projects: chromium (WebView2, Android) and webkit (WKWebView, WebKitGTK).
+      - name: Browser contracts
+        run: npm --prefix web test
 
   # Nothing under 72 hours old gets in: a crate that Cargo.lock adds or changes, or an action
   # in a workflow. Actions must also be pinned to a commit SHA. See Scripts/dependency_age.sh.
