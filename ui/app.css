@@ -989,8 +989,8 @@ body:not(.mobile) .filter-notice button { padding: 2px 10px; border: 1px solid v
 
 /* Native sidebar material on Mac: the window is transparent and the sidebar column lets it show.
    --glass is transparent only then. Each rule falls back to its opaque fill when --glass is unset,
-   and the solid chrome preferences unset it. */
-:root[data-native-glass]:not([data-chrome="solid"]) body.mac:not(.focus-mode) { --glass: transparent; }
+   and the solid chrome preferences and the system Reduce Transparency unset it. */
+:root[data-native-glass]:not([data-chrome="solid"], [data-transparency="reduce"]) body.mac:not(.focus-mode) { --glass: transparent; }
 @media (prefers-reduced-transparency: reduce), (prefers-contrast: more), (forced-colors: active) {
   :root[data-native-glass] body.mac { --glass: initial; }
 }

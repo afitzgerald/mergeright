@@ -12,6 +12,7 @@ import SettingsLinear from "./SettingsLinear.vue";
 import SettingsPicker from "./SettingsPicker.vue";
 import SettingsStepper from "./SettingsStepper.vue";
 import SettingsToggle from "./SettingsToggle.vue";
+import { systemSolid } from "../system-transparency.js";
 
 const { ctx } = defineProps({ ctx: Object });
 const state = computed(() => ctx.state);
@@ -34,7 +35,7 @@ const triageLists = ["urgentLabels", "deprioritizedLabels"];
       and refresh your inbox.</p></div>
   </SettingsGroup>
   <SettingsLinear :state="state" :replace="ctx.replaceLinear" />
-  <SettingsGroup title="Appearance">
+  <SettingsGroup title="Appearance" :footer="systemSolid ? 'Solid while the system reduces transparency.' : ''">
     <SettingsPicker title="Transparency" name="chromeLevel" attribute="data-chrome-level" :values="chromeLevels" :prefs="display" />
   </SettingsGroup>
   <SettingsGroup title="Filters">

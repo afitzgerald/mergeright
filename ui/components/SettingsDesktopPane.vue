@@ -12,6 +12,7 @@ import SettingsPicker from "./SettingsPicker.vue";
 import SettingsStepper from "./SettingsStepper.vue";
 import SettingsToggle from "./SettingsToggle.vue";
 import SettingsTokenEditor from "./SettingsTokenEditor.vue";
+import { systemSolid } from "../system-transparency.js";
 
 const { ctx } = defineProps({ ctx: Object });
 const state = computed(() => ctx.state);
@@ -111,7 +112,7 @@ const display = computed(() => ({ chromeLevel: ctx.chromeLevel }));
   </template>
 
   <template v-else>
-    <SettingsGroup title="Appearance">
+    <SettingsGroup title="Appearance" :footer="systemSolid ? 'Transparency is solid while the system reduces transparency.' : ''">
       <SettingsPicker title="Appearance" name="appearance" :values="[['system', 'System'], ['light', 'Light'], ['dark', 'Dark']]" :prefs="prefs" />
       <SettingsPicker title="Transparency" name="chromeLevel" attribute="data-chrome-level" :values="chromeLevels" :prefs="display" />
     </SettingsGroup>
