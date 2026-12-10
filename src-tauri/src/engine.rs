@@ -1367,7 +1367,9 @@ impl Engine {
         &self,
         bundle: Option<&crate::whats_new::Bundle>,
     ) -> Result<Value, String> {
-        let Some(bundle) = bundle else {
+        // Sample data keeps no record of an earlier version, so every launch would count as an
+        // update, and someone trying the app for the first time would be told what changed in it.
+        let Some(bundle) = bundle.filter(|_| !self.0.demo) else {
             return Ok(json!([]));
         };
         let mut state = self.0.state.lock().await;
@@ -4794,6 +4796,18 @@ mod tests {
         assert_eq!(saved.whats_new_seen_build.as_deref(), Some("1297"));
         assert_eq!(saved.accounts, [fixture.account.clone()]);
         assert_eq!(saved.pull_requests, [fixture.pr.clone()]);
+    }
+
+    #[tokio::test]
+    async fn sample_data_shows_no_launch_notes() {
+        let bundle =
+            crate::whats_new::Bundle::from_markdown("# build-1297\n* Current", "1297".into())
+                .unwrap();
+        assert_eq!(bundle.unseen(None).len(), 1);
+        assert_eq!(
+            fixture().take_whats_new(Some(&bundle)).await.unwrap(),
+            json!([])
+        );
     }
 
     impl OfflineFixture {
