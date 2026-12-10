@@ -4,3 +4,5 @@ export const desktop = mac || !/iPhone|iPad|iPod|Macintosh|Android/.test(navigat
 export const ios = /iPhone|iPad|iPod/.test(navigator.userAgent) || (/Macintosh/.test(navigator.userAgent) && !mac);
 // WebKit on Mac and iOS draws a native switch for <input type="checkbox" switch>. Elsewhere app CSS draws one.
 export const nativeSwitch = mac || ios ? "" : undefined;
+// WebView2 on Windows: the only desktop shell that draws a select as Chromium's unthemed popup.
+export const windows = /Windows/.test(navigator.userAgent);
