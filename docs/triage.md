@@ -122,19 +122,20 @@ order. Ready means the list is empty.
 | # | Blocker | Final? |
 |---|---|---|
 | 1 | Merged or closed (`Finished`, returned alone) | yes |
-| 2 | Draft | yes |
-| 3 | Conflicts | yes |
-| 4 | Required checks failing | no |
-| 5 | Changes requested | no |
-| 6 | Needs an approving review | no |
-| 7 | Unresolved threads | no |
-| 8 | Checks still running (required or optional) | no |
-| 9 | Behind the base branch | no |
-| 10 | Branch rules not satisfied (`Rules`) | no |
-| 11 | GitHub still computing (`Computing`) | no |
+| 2 | In the merge queue, or a merge request still in progress (`ActiveMerge`, returned alone) | yes |
+| 3 | Draft | yes |
+| 4 | Conflicts | yes |
+| 5 | Required checks failing | no |
+| 6 | Changes requested | no |
+| 7 | Needs an approving review | no |
+| 8 | Unresolved threads | no |
+| 9 | Checks still running (required or optional) | no |
+| 10 | Behind the base branch | no |
+| 11 | Branch rules not satisfied (`Rules`) | no |
+| 12 | GitHub still computing (`Computing`) | no |
 
 An app-only wait for checks does not hide a GitHub `Blocked` or `Computing` state. Otherwise
-rules 10 and 11 supply a reason when no more specific blocker was found.
+rules 11 and 12 supply a reason when no more specific blocker was found.
 
 - **Needs an approving review** applies when the decision is `review_required`, or the decision
   is empty or `none` and approvals are not known to be unneeded. `approvals_required` is
@@ -465,8 +466,6 @@ under Following, because the default settings follow nothing.
 
 ## 11. Known gaps
 
-- **Behind the base branch** and **branch rules not satisfied** - never set from GitHub. Only the
-  demo sets `Blocked`. See section 4.
 - **Team progress** - the live app shows none. `owed_by_team` uses the team minimums for the
   bucket decision only.
 - **Conflicting hunks** - not shown. The Files tab marks every file both sides touched since the

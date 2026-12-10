@@ -1,4 +1,4 @@
-# Runs tests/desktop-smoke.py against a MergeRight .deb under Xvfb. See "Desktop UI smoke tests" in README.md.
+# Runs tests/desktop-smoke.py against a MergeRight .deb under Xvfb. See "Desktop UI smoke tests" in docs/development.md.
 FROM ubuntu:24.04
 ENV DEBIAN_FRONTEND=noninteractive
 COPY dist/ubuntu-smoke/*.deb /tmp/mergeright.deb

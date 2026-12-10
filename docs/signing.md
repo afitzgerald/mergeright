@@ -26,7 +26,7 @@ Notification permission is keyed mostly by bundle identifier. It usually survive
 
 ## Local builds: a self-signed certificate
 
-The README signs with `-` for a quick test. For daily work, create a self-signed code-signing
+[development.md](development.md) signs with `-` for a quick test. For daily work, create a self-signed code-signing
 certificate once. OpenSSL 3 needs the legacy PKCS12 options, or the macOS importer fails with
 "MAC verification failed".
 

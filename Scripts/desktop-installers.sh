@@ -86,13 +86,15 @@ build_desktop_installers() {
 publish_desktop_installers() {
     local build=$1 version=$2 dir=$3 commit=$4 kind=${5:-both} assets=()
     if [[ $kind != ubuntu ]]; then
-        assets+=("$dir/MergeRight-${version}-"windows-{x64,arm64}-setup.exe "$dir/MergeRight.cer")
+        # The text after `#` is the name the release page shows for the certificate.
+        assets+=("$dir/MergeRight-${version}-"windows-{x64,arm64}-setup.exe
+            "$dir/MergeRight.cer#MergeRight.cer: Windows test certificate, not needed to install")
     fi
     if [[ $kind != windows ]]; then assets+=("$dir/MergeRight-${version}-"ubuntu-{amd64,arm64}.deb); fi
     if gh release view "desktop-v$version" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
         gh release upload "desktop-v$version" --repo "$GITHUB_REPOSITORY" --clobber "${assets[@]}"
     else
         gh release create "desktop-v$version" --repo "$GITHUB_REPOSITORY" --target "$commit" \
-            --title "Windows and Ubuntu $version (build $build)" --generate-notes "${assets[@]}"
+            --title "Windows and Ubuntu $version (build $build)" --generate-notes --latest=false "${assets[@]}"
     fi
 }

@@ -89,6 +89,6 @@ publish_android_apk() {
         gh release upload "android-v$version" --repo "$GITHUB_REPOSITORY" --clobber "$apk"
     else
         gh release create "android-v$version" --repo "$GITHUB_REPOSITORY" --target "$commit" \
-            --title "Android $version (build $build)" --generate-notes "$apk"
+            --title "Android $version (build $build)" --generate-notes --latest=false "$apk"
     fi
 }

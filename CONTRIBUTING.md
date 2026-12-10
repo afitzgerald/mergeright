@@ -14,7 +14,7 @@ Run both before you open a pull request. Vite builds `ui/` into `web/dist/`, and
 `npm --prefix web run build` for you. Plain `cargo check` and `cargo test` need `web/dist/` to exist,
 so run that build once first. `npm --prefix web test` runs the browser contracts in Chromium and
 WebKit; CI runs both engines on one Ubuntu runner.
-The README has the macOS and iOS build commands.
+[docs/development.md](docs/development.md) has the build commands for each platform.
 `docs/signing.md` covers code signing and TestFlight.
 
 Put new logic that can fail without anyone noticing under a test: ranking rules, diff parsing,
@@ -119,4 +119,4 @@ not change a published release.
 ## Decisions, not oversights
 
 - **No webhooks.** A desktop and phone app has nowhere to receive one. Polling is the design.
-- **Cached patches expire after 14 days.** See the README for the offline limits.
+- **Cached patches expire after 14 days.** See [docs/usage.md](docs/usage.md#offline-and-size-limits) for the offline limits.

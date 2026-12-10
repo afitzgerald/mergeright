@@ -50,4 +50,4 @@ CONTRACT_PORT=4250 npm --prefix web test      # components in Chromium and WebKi
 
 The contracts' Playwright projects are browser engines (`chromium`, `webkit`), not operating systems. CI runs both on one Ubuntu runner. Screenshots for review come from local runs; see [CONTRIBUTING.md](../CONTRIBUTING.md#screenshots-for-ui-changes).
 
-The desktop smoke suite in the README drives the built app.
+The desktop smoke suite in [development.md](development.md#desktop-ui-smoke-tests) drives the built app.
