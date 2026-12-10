@@ -61,22 +61,22 @@ The following are **proposals**. Start with three roles: **work surface** for wh
 
 The most revealing comparison is already inside Moomux: perform the same keyboard task on the web and native key bars. If the active modifier, next action and last terminal row are equally easy to find, the two renderers can look different and still belong to the same system. Apply that standard to MergeRight’s review flow. A native rewrite becomes a product decision only when a specific task still fails after the web controls meet the shared contract.
 
-[mr-shell]: https://github.com/afitzgerald/mergeright-tauri/blob/29d6c2d/ui/index.html#L9-L95
-[mr-window]: https://github.com/afitzgerald/mergeright-tauri/blob/29d6c2d/src-tauri/tauri.macos.conf.json#L5-L16
-[mr-toolbar]: https://github.com/afitzgerald/mergeright-tauri/blob/29d6c2d/ui/app.css#L100-L165
-[mr-drag]: https://github.com/afitzgerald/mergeright-tauri/blob/29d6c2d/ui/mac-titlebar.js#L1-L25
-[mr-tabs]: https://github.com/afitzgerald/mergeright-tauri/blob/29d6c2d/ui/app.js#L286-L335
-[mr-menus]: https://github.com/afitzgerald/mergeright-tauri/blob/29d6c2d/ui/app.css#L695-L716
-[mr-phone]: https://github.com/afitzgerald/mergeright-tauri/blob/29d6c2d/ui/app.css#L841-L871
-[mr-diff]: https://github.com/afitzgerald/mergeright-tauri/blob/29d6c2d/ui/review.css#L1290-L1328
-[mr-zoom]: https://github.com/afitzgerald/mergeright-tauri/blob/29d6c2d/ui/reading-zoom.js#L3-L89
-[mr-widget]: https://github.com/afitzgerald/mergeright-tauri/blob/29d6c2d/src-tauri/gen/apple/Widget/MergeRightWidget.swift#L47-L158
-[mr-icons]: https://github.com/afitzgerald/mergeright-tauri/blob/29d6c2d/ui/icons.js#L110-L209
-[mr-tokens]: https://github.com/afitzgerald/mergeright-tauri/blob/29d6c2d/ui/app.css#L9-L98
-[mr-pop]: https://github.com/afitzgerald/mergeright-tauri/blob/29d6c2d/ui/app.css#L944-L961
-[mr-review]: https://github.com/afitzgerald/mergeright-tauri/blob/29d6c2d/ui/review.css#L763-L838
-[mr-settings]: https://github.com/afitzgerald/mergeright-tauri/blob/29d6c2d/ui/settings.css#L480-L496
-[mr-platform]: https://github.com/afitzgerald/mergeright-tauri/blob/29d6c2d/ui/app.js#L14-L105
+[mr-shell]: https://github.com/afitzgerald/mergeright/blob/29d6c2d/ui/index.html#L9-L95
+[mr-window]: https://github.com/afitzgerald/mergeright/blob/29d6c2d/src-tauri/tauri.macos.conf.json#L5-L16
+[mr-toolbar]: https://github.com/afitzgerald/mergeright/blob/29d6c2d/ui/app.css#L100-L165
+[mr-drag]: https://github.com/afitzgerald/mergeright/blob/29d6c2d/ui/mac-titlebar.js#L1-L25
+[mr-tabs]: https://github.com/afitzgerald/mergeright/blob/29d6c2d/ui/app.js#L286-L335
+[mr-menus]: https://github.com/afitzgerald/mergeright/blob/29d6c2d/ui/app.css#L695-L716
+[mr-phone]: https://github.com/afitzgerald/mergeright/blob/29d6c2d/ui/app.css#L841-L871
+[mr-diff]: https://github.com/afitzgerald/mergeright/blob/29d6c2d/ui/review.css#L1290-L1328
+[mr-zoom]: https://github.com/afitzgerald/mergeright/blob/29d6c2d/ui/reading-zoom.js#L3-L89
+[mr-widget]: https://github.com/afitzgerald/mergeright/blob/29d6c2d/src-tauri/gen/apple/Widget/MergeRightWidget.swift#L47-L158
+[mr-icons]: https://github.com/afitzgerald/mergeright/blob/29d6c2d/ui/icons.js#L110-L209
+[mr-tokens]: https://github.com/afitzgerald/mergeright/blob/29d6c2d/ui/app.css#L9-L98
+[mr-pop]: https://github.com/afitzgerald/mergeright/blob/29d6c2d/ui/app.css#L944-L961
+[mr-review]: https://github.com/afitzgerald/mergeright/blob/29d6c2d/ui/review.css#L763-L838
+[mr-settings]: https://github.com/afitzgerald/mergeright/blob/29d6c2d/ui/settings.css#L480-L496
+[mr-platform]: https://github.com/afitzgerald/mergeright/blob/29d6c2d/ui/app.js#L14-L105
 [mx-arch]: https://github.com/afitzgerald/moomux-tauri/blob/c0fb2e1/docs/architecture.md#terminal-renderers
 [mx-glass]: https://github.com/afitzgerald/moomux-tauri/blob/c0fb2e1/src-tauri/gen/apple/Sources/moomux-tauri/PhoneGhosttyKeyBar.swift#L301-L306
 [mx-toolbar]: https://github.com/afitzgerald/moomux-tauri/blob/c0fb2e1/ui/mac-toolbar.js#L3-L68

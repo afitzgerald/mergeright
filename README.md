@@ -14,7 +14,7 @@
   <a href="#install">Install</a> ·
   <a href="docs/usage.md">User guide</a> ·
   <a href="docs/ranking.md">How ranking works</a> ·
-  <a href="https://github.com/afitzgerald/mergeright-tauri/releases/latest">Latest release</a>
+  <a href="https://github.com/afitzgerald/mergeright/releases/latest">Latest release</a>
 </p>
 
 ![The MergeRight inbox beside an open pull request. The header gives the reason for its rank, and a "Why this rank" note lists the rules that placed it.](docs/screenshots/inbox.png)
@@ -73,7 +73,7 @@ MergeRight connects to GitHub.com accounts. It does not support GitHub Enterpris
 ### Mac
 
 ```sh
-brew tap afitzgerald/mergeright https://github.com/afitzgerald/mergeright-tauri &&
+brew tap afitzgerald/mergeright https://github.com/afitzgerald/mergeright &&
   brew install --cask afitzgerald/mergeright/mergeright
 ```
 
@@ -83,11 +83,11 @@ For updates, run `brew update`, then upgrade:
 brew upgrade --cask afitzgerald/mergeright/mergeright
 ```
 
-Without Homebrew, download `MergeRight-<version>-arm64.zip` from the [latest release](https://github.com/afitzgerald/mergeright-tauri/releases/latest), unzip it, and move MergeRight to Applications. The app is signed and notarized.
+Without Homebrew, download `MergeRight-<version>-arm64.zip` from the [latest release](https://github.com/afitzgerald/mergeright/releases/latest), unzip it, and move MergeRight to Applications. The app is signed and notarized.
 
 ### Windows and Ubuntu
 
-Open [releases](https://github.com/afitzgerald/mergeright-tauri/releases). Choose the latest release titled **Windows and Ubuntu**. Download the asset for your system. Replace `<version>` with the release version.
+Open [releases](https://github.com/afitzgerald/mergeright/releases). Choose the latest release titled **Windows and Ubuntu**. Download the asset for your system. Replace `<version>` with the release version.
 
 | System | Release asset | Install or upgrade |
 | --- | --- | --- |
@@ -107,7 +107,7 @@ Windows requires the WebView2 Runtime. The installer is signed with a test certi
 
 ### Android
 
-Open [releases](https://github.com/afitzgerald/mergeright-tauri/releases). Choose the latest release titled **Android**, download `MergeRight-<version>-android-arm64.apk` on the phone, and open it. Android asks you to allow installs from the app you downloaded it with. A newer APK installs over the one you have.
+Open [releases](https://github.com/afitzgerald/mergeright/releases). Choose the latest release titled **Android**, download `MergeRight-<version>-android-arm64.apk` on the phone, and open it. Android asks you to allow installs from the app you downloaded it with. A newer APK installs over the one you have.
 
 ## Try it with sample data
 
@@ -121,7 +121,7 @@ Sign-in asks for GitHub's `repo` scope, because GitHub has no narrower scope tha
 
 ## Status
 
-MergeRight is early. The first release was in November 2026, and new versions ship often. One person, [@afitzgerald](https://github.com/afitzgerald), builds it. The Mac app is the most complete. The Windows, Ubuntu and Android apps are newer, and each release smoke-tests them. If something breaks, please [open an issue](https://github.com/afitzgerald/mergeright-tauri/issues/new).
+MergeRight is early. The first release was in November 2026, and new versions ship often. One person, [@afitzgerald](https://github.com/afitzgerald), builds it. The Mac app is the most complete. The Windows, Ubuntu and Android apps are newer, and each release smoke-tests them. If something breaks, please [open an issue](https://github.com/afitzgerald/mergeright/issues/new).
 
 ## Documentation
 

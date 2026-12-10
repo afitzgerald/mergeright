@@ -129,9 +129,13 @@ contents API, with the asset's download URL and GitHub's SHA-256. The repository
 tap:
 
 ```sh
-brew tap afitzgerald/mergeright https://github.com/afitzgerald/mergeright-tauri
+brew tap afitzgerald/mergeright https://github.com/afitzgerald/mergeright
 brew install --cask afitzgerald/mergeright/mergeright
 ```
+
+The repository was named `mergeright-tauri` until December 2026. GitHub redirects the old
+address, so a tap or link made before then keeps working. Never create a repository with the old
+name: that ends the redirect.
 
 The write is a compare-and-swap on the file's blob, and it refuses to replace a newer version. The publishing identity needs Contents write access and permission
 to update that file on `main`.
