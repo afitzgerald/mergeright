@@ -71,7 +71,6 @@ Then build the app and run the desktop smoke suite (see [docs/development.md](do
 
 | What | Waiting for | Why |
 | --- | --- | --- |
-| `serde_json` 1.0.157 | 2026-12-10 (72 hours after release) | It fixes RUSTSEC-2026-0649 and -0650, but was published on 2026-12-07. `.cargo/audit.toml` accepts both advisories until then. On the day: `cargo update -p serde_json`, run the age check, delete the two `ignore` lines |
 | Tauri 2.13 | A stable `tauri-plugin-wdio-webdriver` 2.0 | Every 1.5.x release of the smoke-test WebDriver plugin pins GTK 0.18, and 2.13 needs GTK 0.19. Only the pre-release `2.0.0-next.1` supports 2.13. The upgrade then also needs `gtk` 0.19 and `libsecret` 0.5 on Linux, the tray's `icon_as_template` moved to the `_templated` API (CI denies the deprecation), `TrayIconBuilder::autosave_name`, and `@tauri-apps/cli` 2.13 in the Dockerfile. Check the Linux code in the `mergeright-release` Colima VM |
 | `glib` 0.18 (unsound, RUSTSEC-2024-0429) | Tauri 2.13 | It comes with GTK 0.18, so it moves with the Tauri upgrade. Linux only |
 | `chrono` (unmaintained, RUSTSEC-2026-0543) | A decision to move to `time` or `jiff` | MergeRight uses it directly in 14 places. There is no known vulnerability, so `cargo audit` warns and passes |
