@@ -91,6 +91,8 @@ export function installEvents(ctx) {
       if (!event.target.closest(".file-scope")) element.querySelector(".file-scope[open]")?.removeAttribute("open");
       if (!event.target.closest(".pull-diff-options")) element.querySelector(".pull-diff-options[open]")?.removeAttribute("open");
       if (!event.target.closest(".merge-methods")) element.querySelector(".merge-methods[open]")?.removeAttribute("open");
+      if (!event.target.closest(".pr-action-menu")) element.querySelector(".pr-action-menu[open]")?.removeAttribute("open");
+      if (!event.target.closest(".rank-info")) document.querySelector(".desktop-header .rank-info[open]")?.removeAttribute("open");
     }, true);
   }
   element.addEventListener("toggle", (event) => {
