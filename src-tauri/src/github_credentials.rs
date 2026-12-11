@@ -387,11 +387,17 @@ async fn refresh(client_id: String, refresh_token: String) -> Result<DeviceCrede
         ],
     )
     .await?;
-    if body["error"] == "bad_refresh_token" {
+    let error = body["error"].as_str();
+    // These mean the stored pair can never work again; retrying only repeats the failure.
+    if matches!(
+        error,
+        Some("bad_refresh_token" | "unauthorized_client" | "incorrect_client_credentials")
+    ) {
         return Err(RECONNECT.into());
     }
-    if !status.is_success() || body.get("error").is_some() {
-        return Err(format!("GitHub could not renew device access (HTTP {status}). Try again or sign in again in Settings."));
+    if !status.is_success() || error.is_some() {
+        let detail = error.map_or(String::new(), |code| format!(", {code}"));
+        return Err(format!("GitHub could not renew device access (HTTP {status}{detail}). Try again or sign in again in Settings."));
     }
     let credential = DeviceCredential::from_response(&body, client_id, started)?;
     if credential.rotation.is_none() {
