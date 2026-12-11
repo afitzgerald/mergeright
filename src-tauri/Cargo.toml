@@ -24,7 +24,7 @@ chrono = { version = "0.4", features = ["serde"] }
 regex = "1"
 futures-util = "0.3"
 url = "2"
-reqwest = { version = "0.13", default-features = false, features = ["json", "rustls"] }
+reqwest = { version = "0.13", default-features = false, features = ["gzip", "json", "rustls"] }
 base64 = "0.22"
 percent-encoding = "2"
 uuid = { version = "1", features = ["v4"] }
@@ -76,3 +76,11 @@ tokio = { version = "1", features = ["test-util"] }
 
 [profile.dev.package."*"]
 debug = "line-tables-only"
+
+# Release builds are 35 % smaller with these three (24.1 MB to 15.8 MB on macOS arm64) and take
+# about as long to build. Stripping removes function names from crash reports; panic messages
+# keep their file and line.
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = "symbols"

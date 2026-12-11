@@ -1,4 +1,4 @@
-import { escape } from "./markup.js";
+import { escape, sizedAvatar } from "./markup.js";
 import { desktop } from "./platform.js";
 
 // Formatting shared by the inbox regions.
@@ -26,7 +26,10 @@ export function hostname(value) {
 
 export function avatar(url, name, login = name) {
   let photo;
-  try { if (new URL(url).protocol === "https:") photo = url; } catch { /* No avatar URL. */ }
+  try {
+    const href = new URL(url);
+    if (href.protocol === "https:") photo = sizedAvatar(href);
+  } catch { /* No avatar URL. */ }
   const initials = name.trim().split(desktop ? /[\s_-]+/ : /\s+/).slice(0, 2).map((part) => [...part][0]).join("").toUpperCase();
   return `<span class="inbox-avatar" title="${escape(login)}"><span aria-hidden="true">${escape(initials)}</span>
     ${photo ? `<img src="${escape(photo)}" alt="" decoding="sync">` : ""}</span>`;

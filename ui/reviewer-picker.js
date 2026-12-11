@@ -1,5 +1,5 @@
 import {icon} from "./icons.js";
-import {escape} from "./markup.js";
+import {escape, sizedAvatar} from "./markup.js";
 import {positionPicker} from "./position-picker.js";
 
 export function normalizeReviewer(value) {
@@ -148,7 +148,7 @@ export function reviewerAvatar(person) {
   let image = "";
   try {
     const url = new URL(person.avatarUrl);
-    if (url.protocol === "https:" && !url.username && !url.password) image = `<img src="${escape(url.href)}" alt="" decoding="sync">`;
+    if (url.protocol === "https:" && !url.username && !url.password) image = `<img src="${escape(sizedAvatar(url))}" alt="" decoding="sync">`;
   } catch {
     // Initials cover people and teams without a GitHub avatar.
   }

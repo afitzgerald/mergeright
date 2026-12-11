@@ -55,6 +55,7 @@ const cornerItems = computed(() => typeof corner.value === "string" ? [] : corne
 const hasCorner = computed(() => Boolean(cornerText.value) || cornerItems.value.length > 0);
 const title = computed(() => props.row.title.replace(/-(?=\S)/g, "-⁠"));
 const activity = computed(() => props.row.lastActivityAt ?? props.row.updated);
+const age = computed(() => (store.clock, relativeTime(activity.value)));
 const showAge = computed(() => props.row.bucket !== "mine" && (props.row.bucket !== "needsMyReview" || props.row.tier === 9) && activity.value);
 const person = computed(() => props.row.mine && store.snapshot.accounts === 1 ? ""
   : avatar(props.row.authorAvatarUrl, props.row.authorDisplayName || props.row.author, props.row.author));
@@ -69,11 +70,11 @@ const subtitle = computed(() => reasonSummary(props.row));
     :title="row.reason" :aria-current="String(desktop && row.id === store.snapshot.selected)"><span class="row-body">
     <template v-if="desktop">
       <span class="row-top"><Raw :html="person" /><span class="row-title">{{ title }}</span><span class="row-number">#{{ row.number }}</span></span>
-      <span class="row-meta"><span :class="['unread-dot', { unread }]" :aria-label="unread ? 'Updated since read' : undefined" :aria-hidden="unread ? undefined : 'true'"></span><Raw :html="stack" /><span class="grow"></span>{{ cornerText }}<span v-for="c in cornerItems" :key="c.label" :class="`row-corner-item tone-${c.tone}`" :title="c.label"><Raw :html="icon(c.name, '', c.symbol)" />{{ c.count }}</span><time v-if="showAge" :datetime="new Date(activity * 1000).toISOString()">{{ relativeTime(activity) }}</time></span>
+      <span class="row-meta"><span :class="['unread-dot', { unread }]" :aria-label="unread ? 'Updated since read' : undefined" :aria-hidden="unread ? undefined : 'true'"></span><Raw :html="stack" /><span class="grow"></span>{{ cornerText }}<span v-for="c in cornerItems" :key="c.label" :class="`row-corner-item tone-${c.tone}`" :title="c.label"><Raw :html="icon(c.name, '', c.symbol)" />{{ c.count }}</span><time v-if="showAge" :datetime="new Date(activity * 1000).toISOString()">{{ age }}</time></span>
       <span v-if="row.labels.length" class="row-labels"><Raw v-for="label in row.labels.slice(0, 3)" :key="label.name ?? label" :html="prLabelChip(label)" /><template v-if="row.labels.length > 3">+{{ row.labels.length - 3 }}</template></span>
     </template>
     <template v-else>
-      <span class="row-top"><Raw v-if="row.draft" :html="icon('pencil')" /><span class="row-repo">{{ repo }} #{{ row.number }}</span><Raw :html="stack" /><span class="grow"></span><time v-if="showAge" :datetime="new Date(activity * 1000).toISOString()">{{ relativeTime(activity) }}</time></span>
+      <span class="row-top"><Raw v-if="row.draft" :html="icon('pencil')" /><span class="row-repo">{{ repo }} #{{ row.number }}</span><Raw :html="stack" /><span class="grow"></span><time v-if="showAge" :datetime="new Date(activity * 1000).toISOString()">{{ age }}</time></span>
       <span class="row-title">{{ title }}</span>
       <span v-if="person || subtitle || hasCorner" class="row-meta"><Raw :html="person" /><span v-if="person">{{ row.author }}</span><template v-if="person && subtitle">·</template><span v-if="subtitle" class="row-subtitle">{{ subtitle }}</span><span class="grow"></span>{{ cornerText }}<span v-for="c in cornerItems" :key="c.label" :class="`row-corner-item tone-${c.tone}`" :title="c.label"><Raw :html="icon(c.name, '', c.symbol)" />{{ c.count }}</span></span>
     </template></span>

@@ -34,8 +34,11 @@ export function createSettings({ dialog, engine, desktop, mac = desktop, onUpdat
     device: undefined, usingToken: false, replaceLinear: false, justSignedIn: "", notice: "", chromeLevel: "default",
     desktop, mac, standalone, credentialStore, panes, onSheetCancel,
   });
+  // The view mounts when something first shows it. On the desktop that is the Settings window,
+  // so the main window loads it only for onboarding and the sheets it opens itself.
   let ui;
-  const viewReady = Promise.resolve(mountView({ header, article, message, ctx })).then(mounted => { ui = mounted; });
+  let viewReady;
+  const view = () => viewReady ??= Promise.resolve(mountView({ header, article, message, ctx })).then(mounted => { ui = mounted; });
 
   function onSheetCancel() {
     cancelDevice();
@@ -49,18 +52,18 @@ export function createSettings({ dialog, engine, desktop, mac = desktop, onUpdat
   async function presentLaunchNotes(show) {
     const releases = await engine("takeWhatsNew");
     if (!show || !Array.isArray(releases) || !releases.length) return;
-    await viewReady;
+    await view();
     const sheet = ui.releaseSheet(releases);
     dialog.after(sheet);
     sheet.showModal();
   }
 
   async function open(onboarding = false, section) {
-    await viewReady;
     if (desktop && !standalone && !onboarding && !section) {
       await window.__TAURI__.core.invoke("open_settings_window");
       return;
     }
+    await view();
     if (dialog.open) {
       if (!desktop && dialog.hidden) {
         dialog.hidden = false;

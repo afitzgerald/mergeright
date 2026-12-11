@@ -145,9 +145,15 @@ async function refreshView() {
       queued = false;
       const query = store.query;
       const requestedScope = store.ownerScope;
-      const snapshot = await engine("snapshot", { query, scope: requestedScope, phone: !desktop });
+      const snapshot = await engine("snapshot", { query, scope: requestedScope, phone: !desktop, seen: store.snapshot?.stamp });
       if (query !== store.query || requestedScope !== store.ownerScope) {
         queued = true;
+        continue;
+      }
+      // Null: the inbox is as the last read left it, so only the detail gets a turn, for a
+      // reload it put off while a form had the focus.
+      if (!snapshot) {
+        renderSurface();
         continue;
       }
       const linked = snapshot.openPR && snapshot.openSerial !== currentDeepLink;
@@ -296,8 +302,9 @@ function renderSurface(openTicket) {
   const opened = detailView.open(id, row, openTicket ? { ticket: true } : route);
   detailView.applyChecks(store.snapshot?.selectedChecks, row);
   opened.then(() => {
-    if (store.snapshot?.selected) return;
-    detailStore.empty = { noAccount: !store.snapshot?.accounts, ready: true };
+    const noAccount = !store.snapshot?.accounts;
+    if (store.snapshot?.selected || detailStore.empty?.ready && detailStore.empty.noAccount === noAccount) return;
+    detailStore.empty = { noAccount, ready: true };
   }).catch(report);
 }
 
@@ -676,6 +683,11 @@ if (desktop) {
 await refreshView();
 const refreshVisibleView = () => {
   if (document.hidden) return;
+  // Ages redraw from the clock: each second while a row is under a minute old, else each minute.
+  const now = Math.floor(Date.now() / 1000);
+  const fresh = Object.values(store.snapshot?.sections ?? {}).some(groups => groups.some(group =>
+    group.rows.some(row => now - (row.lastActivityAt ?? row.updated) < 60)));
+  if (fresh || now - store.clock >= 60) store.clock = now;
   detailView.refreshCheckDurations();
   refreshView();
 };
