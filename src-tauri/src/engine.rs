@@ -116,8 +116,6 @@ struct State {
     labels_changed_during_sync: HashMap<String, Vec<Label>>,
     fetches: HashMap<String, FetchStatus>,
     poll_failures: u32,
-    /// The last sync could not save the inbox, so the next one saves even if nothing changed.
-    save_failed: bool,
     low_budget: bool,
     retried_mergeability: HashSet<String>,
     auto_requested: BTreeSet<(String, String, String)>,
@@ -359,7 +357,6 @@ impl Engine {
                 labels_changed_during_sync: HashMap::new(),
                 fetches: if demo_mode { demo::fetches() } else { HashMap::new() },
                 poll_failures: 0,
-                save_failed: false,
                 low_budget: false,
                 retried_mergeability: HashSet::new(),
                 auto_requested: BTreeSet::new(),
@@ -980,12 +977,12 @@ impl Engine {
             let synced_at = std::mem::replace(&mut candidate.synced_at, state.stored.synced_at);
             let changed = candidate != state.stored;
             candidate.synced_at = synced_at;
-            let persist_result = if changed || state.save_failed {
+            // A failed save anywhere left the file behind, so this sync saves even when unchanged.
+            let persist_result = if changed || self.0.storage.unsaved() {
                 self.0.storage.save(&candidate)
             } else {
                 Ok(())
             };
-            state.save_failed = persist_result.is_err();
             state.stored = candidate;
             if let Err(error) = persist_result {
                 errors.push(error);
@@ -6008,8 +6005,22 @@ mod tests {
         assert_eq!(engine.0.storage.load().unwrap().synced_at, synced_at);
 
         let renamed = PullRequest { title: "Renamed".into(), ..fixture.pr.clone() };
-        sync(renamed).await.unwrap();
+        sync(renamed.clone()).await.unwrap();
         assert_eq!(engine.0.storage.load().unwrap().pull_requests[0].title, "Renamed");
+
+        // A save outside a sync fails: the next sync saves even though it changed nothing.
+        fs::remove_file(&file).unwrap();
+        fs::create_dir_all(file.join("blocker")).unwrap();
+        let stored = engine.0.state.lock().await.stored.clone();
+        assert!(engine.0.storage.save(&stored).is_err());
+        fs::remove_dir_all(&file).unwrap();
+        fs::write(&file, "untouched").unwrap();
+        sync(renamed).await.unwrap();
+        assert_ne!(
+            fs::read(&file).unwrap(),
+            b"untouched",
+            "a failed save was not retried"
+        );
     }
 
     #[tokio::test]

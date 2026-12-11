@@ -10,7 +10,10 @@ use std::{
     fs,
     io::Write,
     path::{Path, PathBuf},
-    sync::OnceLock,
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        OnceLock,
+    },
     time::Duration,
 };
 
@@ -167,6 +170,8 @@ impl ReviewMark {
 pub struct Storage {
     root: Option<PathBuf>,
     read_error: OnceLock<String>,
+    /// The last save of the inbox failed, so the file may be older than the inbox in memory.
+    unsaved: AtomicBool,
 }
 
 impl Storage {
@@ -174,6 +179,7 @@ impl Storage {
         Self {
             root: (!demo).then(|| root.to_owned()),
             read_error: OnceLock::new(),
+            unsaved: AtomicBool::new(false),
         }
     }
 
@@ -279,6 +285,16 @@ impl Storage {
     }
 
     pub fn save(&self, data: &Stored) -> Result<(), String> {
+        let result = self.write_inbox(data);
+        self.unsaved.store(result.is_err(), Ordering::Relaxed);
+        result
+    }
+
+    pub fn unsaved(&self) -> bool {
+        self.unsaved.load(Ordering::Relaxed)
+    }
+
+    fn write_inbox(&self, data: &Stored) -> Result<(), String> {
         self.ensure_writable()?;
         let Some(root) = &self.root else {
             return Ok(());

@@ -109,6 +109,8 @@ pub struct Desktop {
     tray: TrayIcon<Wry>,
     selection_actions: [MenuItem<Wry>; 6],
     rendered: Mutex<Option<(TrayState, bool)>>,
+    /// A click built the panel, and its page has not asked for the state yet.
+    tray_opening: AtomicBool,
 }
 
 fn shortcut(app: &AppHandle, id: &str, title: &str, key: &str) -> tauri::Result<MenuItem<Wry>> {
@@ -261,7 +263,10 @@ fn app_menu(app: &AppHandle, selection: &[MenuItem<Wry>; 6]) -> tauri::Result<Me
 
 fn open_tray(app: &AppHandle, anchor: Rect) -> tauri::Result<()> {
     // The panel is a whole web process, so the first click builds it. Its page asks for the
-    // state when it has loaded, and `desktop_tray_state` shows the panel then.
+    // state when it has loaded, and `desktop_tray_state` shows the panel then. A second click
+    // before that shows or hides the panel here, so the page load no longer shows it.
+    let desktop = app.state::<Desktop>();
+    desktop.tray_opening.store(false, Ordering::Relaxed);
     let (window, loaded) = match app.get_webview_window(TRAY_WINDOW) {
         Some(window) => (window, true),
         None => {
@@ -283,7 +288,7 @@ fn open_tray(app: &AppHandle, anchor: Rect) -> tauri::Result<()> {
     if window.is_visible()? {
         return window.hide();
     }
-    let state = tray_state(&app.state::<Desktop>());
+    let state = tray_state(&desktop);
     window.set_size(LogicalSize::new(TRAY_WIDTH, state.panel_height()))?;
     let point = anchor.position.to_physical::<f64>(window.scale_factor()?);
     let monitor = window.monitor_from_point(point.x, point.y)?;
@@ -303,6 +308,7 @@ fn open_tray(app: &AppHandle, anchor: Rect) -> tauri::Result<()> {
         (point.y + size.height).round() as i32,
     ))?;
     if !loaded {
+        desktop.tray_opening.store(true, Ordering::Relaxed);
         return Ok(());
     }
     let _ = app.emit_to(TRAY_WINDOW, TRAY_EVENT, state);
@@ -362,6 +368,7 @@ pub fn init(app: &mut App, demo: bool) -> tauri::Result<()> {
         tray,
         selection_actions,
         rendered: Mutex::new(None),
+        tray_opening: AtomicBool::new(false),
     });
     crate::desktop_notifications::initialize(handle);
     Ok(())
@@ -496,10 +503,15 @@ pub fn desktop_native_glass() -> bool {
 #[tauri::command]
 pub fn desktop_tray_state(window: WebviewWindow, desktop: State<'_, Desktop>) -> TrayState {
     // The page of a panel built by a click has loaded: `open_tray` left the panel for it to show.
-    if window.label() == TRAY_WINDOW && !window.is_visible().unwrap_or(true) {
+    // Any other call (a reload, a focus) only reads the state.
+    let state = tray_state(&desktop);
+    if window.label() == TRAY_WINDOW
+        && desktop.tray_opening.swap(false, Ordering::Relaxed)
+        && state.visible
+    {
         let _ = window.show().and_then(|()| window.set_focus());
     }
-    tray_state(&desktop)
+    state
 }
 
 fn tray_state(desktop: &Desktop) -> TrayState {

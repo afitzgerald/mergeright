@@ -321,13 +321,20 @@ export function createDetail({ element, state: shared = createDetailState(), flu
         const changedTicket = row && row.ticketUrl !== loadedSummary?.ticketUrl;
         const changedBucket = mobile && row?.bucket && row.bucket !== loadedSummary?.bucket;
         const changedConflict = typeof row?.conflicted === "boolean" && row.conflicted !== current?.conflicted;
-        // The app calls this on every poll. A queued row reads its queue again every 30 s.
-        if (shared.data && typeof row?.inMergeQueue === "boolean" &&
-            (row.inMergeQueue !== current?.inMergeQueue || row.inMergeQueue && Date.now() - queueReadAt >= 30_000)) {
-          queueReadAt = Date.now();
-          shared.summary = row;
-          shared.data.pr = {...shared.data.pr, inMergeQueue: row.inMergeQueue, mergeRequest: row.mergeRequest, mergeStatus: row.mergeStatus};
-          void loadMergeInfo({queueOnly: true});
+        // The app calls this on every poll. A queued row takes the row's merge state when it
+        // changes, and reads its queue from the network again every 30 s.
+        if (shared.data && typeof row?.inMergeQueue === "boolean") {
+          const changedQueue = row.inMergeQueue !== current?.inMergeQueue;
+          const changedMerge = JSON.stringify([row.mergeStatus, row.mergeRequest]) !==
+            JSON.stringify([shared.data.pr?.mergeStatus, shared.data.pr?.mergeRequest]);
+          if (changedQueue || row.inMergeQueue && changedMerge) {
+            shared.summary = row;
+            shared.data.pr = {...shared.data.pr, inMergeQueue: row.inMergeQueue, mergeRequest: row.mergeRequest, mergeStatus: row.mergeStatus};
+          }
+          if (changedQueue || row.inMergeQueue && Date.now() - queueReadAt >= 30_000) {
+            queueReadAt = Date.now();
+            void loadMergeInfo({queueOnly: true});
+          }
         }
         if (changedConflict) {
           if (!row.conflicted && shared.message === finalMergeBlock(source())) shared.message = "";
