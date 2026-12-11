@@ -1,8 +1,8 @@
 cask "mergeright" do
-  version "0.2.6"
-  sha256 "88d2085f3cf67a2a3952293a6a3a6c3d614ab26d77919227adcfd57f9fe06d47"
+  version "0.2.7"
+  sha256 "5e888e14e650be259895d793c51f1346ff681574661c8f3c4ed7d72272bccdd0"
 
-  url "https://github.com/afitzgerald/mergeright/releases/download/mac-v0.2.6/MergeRight-0.2.6-arm64.zip"
+  url "https://github.com/afitzgerald/mergeright/releases/download/mac-v0.2.7/MergeRight-0.2.7-arm64.zip"
   name "MergeRight"
   desc "Ranked inbox for GitHub pull requests"
   homepage "https://github.com/afitzgerald/mergeright"
