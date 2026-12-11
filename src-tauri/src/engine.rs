@@ -24,6 +24,7 @@ use url::Url;
 const HOLD: Duration = Duration::from_secs(5);
 const SEARCH_INDEX_GRACE: i64 = 120;
 const COMMIT_FILES_CAP: usize = 40;
+const MAX_DETAILS: usize = 8;
 const CHECK_WATCH_INTERVAL: Duration = Duration::from_secs(15);
 
 /// "0.1.29 (777731)" for a release, "0.1.0" for a local build. The release sets the version
@@ -1973,23 +1974,24 @@ impl Engine {
             {
                 return;
             }
-            let wanted: HashMap<_, _> = state
+            let state = &mut *state;
+            let wanted: HashSet<&str> = state.stored.pull_requests.iter().map(|pr| pr.url.as_str()).collect();
+            state.linear_refs.retain(|url, _| wanted.contains(url.as_str()));
+            // Clone only the rows that need a lookup, not the whole inbox.
+            let mut missing: Vec<_> = state
                 .stored
                 .pull_requests
                 .iter()
-                .map(|pr| (pr.url.clone(), pr.clone()))
-                .collect();
-            state.linear_refs.retain(|url, _| wanted.contains_key(url));
-            let mut missing: Vec<_> = wanted
-                .into_values()
                 .filter(|pr| {
                     state
                         .linear_refs
                         .get(&pr.url)
                         .is_none_or(|entry| now >= entry.expires)
                 })
+                .cloned()
                 .collect();
             missing.sort_by(|left, right| left.url.cmp(&right.url));
+            missing.dedup_by(|left, right| left.url == right.url);
             (state.linear_epoch, missing)
         };
         if pulls.is_empty() {
@@ -2023,7 +2025,7 @@ impl Engine {
             for (pr, reference) in chunk.iter().zip(references) {
                 let (url, ttl) = match reference {
                     Ok(Some(url)) => (Some(url), 900),
-                    Ok(None) => (None, 300),
+                    Ok(None) => (None, 900),
                     Err(()) => (
                         state
                             .linear_refs
@@ -2553,6 +2555,11 @@ impl Engine {
         let files = self.revision_files(Some(slot), &request.account, pr);
         if files.is_some() {
             slot.files = files.clone();
+        }
+        // Each slot holds a full detail and its patches; the disk cache serves older pull requests.
+        while state.details.len() > MAX_DETAILS {
+            let Some(oldest) = state.details.iter().min_by_key(|(_, slot)| slot.serial).map(|(id, _)| id.clone()) else { break };
+            state.details.remove(&oldest);
         }
         Ok((request, files))
     }
@@ -5591,6 +5598,28 @@ mod tests {
         let unmarked = invoke(&reopened, "cachedDetail", json!({"id": other.id})).await;
         assert_eq!(unmarked["files"], saved["files"]);
         assert_eq!(unmarked["bookmarks"], json!([]));
+    }
+
+    #[tokio::test]
+    async fn detail_slots_keep_only_the_newest_few() {
+        let fixture = OfflineFixture::new();
+        let engine = &fixture.engine;
+        let prs: Vec<_> = (0..MAX_DETAILS + 3)
+            .map(|n| PullRequest { id: format!("capped-{n}"), ..fixture.pr.clone() })
+            .collect();
+        {
+            let mut state = engine.0.state.lock().await;
+            let mut stored = state.stored.clone();
+            stored.pull_requests = prs.clone();
+            engine.commit(&mut state, stored).unwrap();
+        }
+        for pr in &prs {
+            engine.begin_detail(pr).await.unwrap();
+        }
+        let state = engine.0.state.lock().await;
+        assert_eq!(state.details.len(), MAX_DETAILS);
+        assert!(state.details.contains_key("capped-10"));
+        assert!(!state.details.contains_key("capped-0"));
     }
 
     #[tokio::test]

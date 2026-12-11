@@ -290,6 +290,12 @@ mod mac {
     }
 
     pub fn badge(app: &AppHandle, count: u64) {
+        // Every publish calls this; touch the Dock only when the number changes.
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static SHOWN: AtomicU64 = AtomicU64::new(u64::MAX);
+        if SHOWN.swap(count, Ordering::Relaxed) == count {
+            return;
+        }
         let _ = app.run_on_main_thread(move || {
             let Some(main) = MainThreadMarker::new() else {
                 return;

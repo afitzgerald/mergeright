@@ -42,6 +42,8 @@ static HTTP: LazyLock<Result<Client, String>> = LazyLock::new(|| {
         .user_agent("MergeRight")
         .connect_timeout(Duration::from_secs(12))
         .timeout(Duration::from_secs(35))
+        // The default 90 s equals the poll interval, so each cycle would open new connections.
+        .pool_idle_timeout(Duration::from_secs(180))
         .retry(reqwest::retry::never())
         .redirect(reqwest::redirect::Policy::none());
     #[cfg(target_os = "android")]
@@ -1146,6 +1148,8 @@ type RuleKey = (String, String, String, String);
 // Rules and teams fall back to their previous answer when a refresh fails.
 static RULES: LazyLock<TtlCache<RuleKey, Option<Rules>>> = LazyLock::new(TtlCache::keeping_expired);
 static BYPASS: LazyLock<TtlCache<RuleKey, bool>> = LazyLock::new(TtlCache::new);
+// The inbox page size that last got past RESOURCE_LIMITS_EXCEEDED, per account.
+static INBOX_PAGE_SIZE: LazyLock<TtlCache<String, u32>> = LazyLock::new(TtlCache::new);
 static TEAMS: LazyLock<TtlCache<String, Value>> = LazyLock::new(TtlCache::keeping_expired);
 type RepoKey = (String, String, String);
 static ALERTS: LazyLock<TtlCache<RepoKey, Vec<Value>>> = LazyLock::new(TtlCache::new);
@@ -1325,13 +1329,20 @@ impl GitHub<'_> {
                 retry,
             )
         };
-        let mut reply = request(50, after.is_none()).await?;
+        let start = INBOX_PAGE_SIZE.fresh(&self.scope).unwrap_or(50);
+        let mut reply = request(start, after.is_none()).await?;
         // A resource error can accompany partial data. Retry from the same cursor.
-        for first in [20, 5, 1] {
+        let mut used = start;
+        for first in [20, 5, 1].into_iter().filter(|first| *first < start) {
             if !reply.graphql_resource_limited() {
                 break;
             }
             reply = request(first, false).await?;
+            used = first;
+        }
+        // Start the next cycle at the size that worked. The hour lets a repository's size recover.
+        if used < start && !reply.graphql_resource_limited() {
+            INBOX_PAGE_SIZE.put(self.scope.clone(), used, Duration::from_secs(3600));
         }
         let data = reply.graphql_data(self.token)?;
         if !data["search"]["nodes"].is_array()
@@ -1481,7 +1492,7 @@ impl GitHub<'_> {
                 }
                 rules
             });
-        let retry;
+        let ttl;
         if let Some(rules) = &mut rules {
             let ids: std::collections::BTreeSet<_> = value
                 .as_ref()
@@ -1507,12 +1518,13 @@ impl GitHub<'_> {
                     None => rules.viewer_can_bypass = None,
                 }
             }
-            retry = rules.viewer_can_bypass.is_none();
+            // An unreadable ruleset stays unreadable, so ask again less often than after a failure.
+            ttl = if rules.viewer_can_bypass.is_none() { 1800 } else { 3600 };
         } else {
-            retry = true;
+            ttl = 300;
             rules = RULES.last(&key).flatten();
         }
-        RULES.put(key, rules.clone(), Duration::from_secs(if retry { 300 } else { 3600 }));
+        RULES.put(key, rules.clone(), Duration::from_secs(ttl));
         Ok(rules)
     }
 }
@@ -3601,7 +3613,11 @@ async fn check_log(
             .collect::<Vec<_>>()
             .join("\n\n")
     };
-    Ok(crate::check_log::analyze_log(&log, text(&payload["name"])))
+    // A log can be megabytes, so scan it off the async worker threads.
+    let name = text(&payload["name"]).to_owned();
+    tokio::task::spawn_blocking(move || crate::check_log::analyze_log(&log, &name))
+        .await
+        .map_err(|_| "Could not read the GitHub Actions log".to_owned())
 }
 
 #[cfg(test)]
@@ -4119,22 +4135,25 @@ mod tests {
             (200, "", error.to_string()),
             (200, "", error.to_string()),
             (200, "", json!({"data": page}).to_string()),
+            // The next cycle starts at the size that worked.
+            (200, "", json!({"data": page}).to_string()),
         ]);
 
-        let loaded = github
-            .inbox_page(
+        let load = || {
+            github.inbox_page(
                 "github.inbox.requested_next_page",
                 query,
                 REQUESTED.to_owned(),
                 Some("previous".to_owned()),
             )
-            .await
-            .unwrap();
+        };
+        let loaded = load().await.unwrap();
+        assert_eq!(load().await.unwrap(), page);
 
         assert_eq!(loaded, page);
         let requests = server.join().unwrap();
-        assert_eq!(requests.len(), 3);
-        for ((_, payload), size) in requests.iter().zip([50, 20, 5]) {
+        assert_eq!(requests.len(), 4);
+        for ((_, payload), size) in requests.iter().zip([50, 20, 5, 5]) {
             assert_eq!(payload["query"], query);
             assert_eq!(
                 payload["variables"],
