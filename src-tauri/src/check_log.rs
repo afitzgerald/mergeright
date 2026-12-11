@@ -189,7 +189,8 @@ pub(crate) fn analyze_log(log: &str, check_name: &str) -> Value {
             cleaned = next;
         }
     }
-    let cleaned = cleaned.replace("\r\n", "\n").replace('\r', "\n");
+    // Most logs have no carriage returns: skip two more full copies then.
+    let cleaned = if cleaned.contains('\r') { cleaned.replace("\r\n", "\n").replace('\r', "\n") } else { cleaned };
     let lines: Vec<_> = cleaned.split('\n').collect();
     let check_name = if check_name.is_empty() {
         "Check"
@@ -266,5 +267,13 @@ mod tests {
                 assert_eq!(finding[key], fixture[key], "demo #{number}: {key}");
             }
         }
+    }
+
+    #[test]
+    fn carriage_returns_are_normalised_and_plain_logs_pass_through() {
+        let crlf = analyze_log("one\r\nError: boom\r\ntwo", "t");
+        let lf = analyze_log("one\nError: boom\ntwo", "t");
+        assert_eq!(crlf["log"], lf["log"]);
+        assert!(!crlf["log"].as_str().unwrap().contains('\r'));
     }
 }

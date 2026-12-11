@@ -10,7 +10,7 @@ query InboxSlice($query: String!, $after: String, $first: Int!) {
         additions deletions changedFiles mergeable mergeStateStatus reviewDecision
         # membership
         headRefName baseRefName headRefOid
-        repository { nameWithOwner isPrivate owner { login } name }
+        repository { nameWithOwner owner { login } name }
         author { login avatarUrl __typename ... on User { name } }
         labels(first: 20) { totalCount nodes { name color } }
         assignees(first: 10) { nodes { login avatarUrl name } }

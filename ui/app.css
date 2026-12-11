@@ -546,8 +546,7 @@ button.saved-filter-choice:hover { background: var(--hover); }
   background: var(--control-group-fill);
   color: var(--control-group-fg);
   box-shadow: var(--control-group-shadow);
-  -webkit-backdrop-filter: var(--control-group-blur);
-  backdrop-filter: var(--control-group-blur);
+  /* The toolbar behind these pills is opaque, so a backdrop blur would only cost GPU time. */
 }
 .mac :is(.toolbar-actions, .layout-picker) .tool-button { color: var(--control-group-fg); }
 .mac .layout-picker .tool-button[aria-pressed="true"] { background: var(--control-group-selected); }

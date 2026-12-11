@@ -130,6 +130,8 @@ function sharpen(sidebarChanged) {
   const nativeIcon = `.ui-icon[data-${platform}-symbol]`;
   const unsized = `${nativeIcon}:not([data-symbol-size])`;
   const selector = sidebarChanged ? `${unsized}, .sidebar ${nativeIcon}` : unsized;
+  // Measure every icon first, then write: a write between two reads forces a layout each time.
+  const measured = [];
   for (const element of document.querySelectorAll(selector)) {
     const { width, height } = element.getBoundingClientRect();
     const side = Math.round(Math.max(width, height) * ratio);
@@ -139,6 +141,9 @@ function sharpen(sidebarChanged) {
     const weight = Math.min(900, Math.max(100, Math.round(parseFloat(getComputedStyle(element).fontWeight) / 100) * 100 || 400));
     const size = `${pixels}@${weight}`;
     if (element.dataset.symbolSize === size) continue;
+    measured.push([element, size]);
+  }
+  for (const [element, size] of measured) {
     element.dataset.symbolSize = size;
     request(`${element.getAttribute(`data-${platform}-symbol`)}@${size}`);
   }
