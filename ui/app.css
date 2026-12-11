@@ -246,7 +246,8 @@ body.focus-mode:not(.mobile) { --toolbar-offset: 0px; --list-edge: 0px; }
 .account-name { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; color: var(--muted); }
 .account-name small { display: block; font-size: 10px; color: var(--muted); }
 .account-rate-limit { grid-column: 1 / -1; width: 100%; height: 7px; }
-.account-rate-limit::-webkit-meter-optimum-value { background: var(--warning); }
+.account-rate-limit::-webkit-meter-optimum-value { background: var(--muted); }
+.account-rate-limit.is-warning::-webkit-meter-optimum-value { background: var(--warning); }
 .account-rate-limit.is-low::-webkit-meter-optimum-value { background: var(--danger); }
 .sidebar-footer { display: flex; gap: 2px; align-items: center; margin-top: auto; }
 .mac .sidebar-footer { display: none; }
@@ -269,6 +270,7 @@ body.focus-mode:not(.mobile) { --toolbar-offset: 0px; --list-edge: 0px; }
 .compact.shelf-open .sidebar { z-index: 3; }
 .compact.shelf-open .sidebar-content { width: 200px; background: var(--surface); border-right: 1px solid var(--line); box-shadow: 6px 0 16px #0002; }
 .compact:not(.shelf-open) .sidebar-footer { flex-direction: column; }
+.compact:not(.shelf-open) .account-rate-limit { grid-column: 1; justify-self: center; }
 .focus-mode .workspace { grid-template-columns: minmax(0, 1fr); }
 .focus-mode :is(.sidebar, .inbox) { display: none; }
 

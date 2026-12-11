@@ -84,6 +84,8 @@ struct Core {
     /// The saved ETag pages are read at the first sync, off the startup path.
     conditional_restored: AtomicBool,
     checks_watch: std::sync::Mutex<Option<tauri::async_runtime::JoinHandle<()>>>,
+    /// The selected PR's next checks request: none before this time.
+    checks_due: std::sync::Mutex<Option<(String, tokio::time::Instant)>>,
 }
 
 struct State {
@@ -383,6 +385,7 @@ impl Engine {
             poll_wake: Notify::new(),
             conditional_restored: AtomicBool::new(false),
             checks_watch: std::sync::Mutex::default(),
+            checks_due: std::sync::Mutex::default(),
         }))
     }
 
@@ -402,7 +405,7 @@ impl Engine {
             }
             engine
                 .poll_inbox(|| async {
-                    let _ = engine.refresh().await;
+                    let _ = engine.refresh_polled().await;
                 })
                 .await;
         });
@@ -476,12 +479,22 @@ impl Engine {
         let Some(request) = self.begin_check_request().await else {
             return;
         };
+        let id = request.pr.id.clone();
+        let due = self.0.checks_due.lock().unwrap().clone();
+        if due.is_some_and(|(due_id, at)| due_id == id && tokio::time::Instant::now() < at) {
+            return;
+        }
         let Ok(token) = self.account_token(&request.account, request.account_epoch).await else {
             return;
         };
         let checks = github::fetch_checks(&request.account, &token, &request.pr).await;
-        let Some((widget, notices, refresh)) = self.finish_check_request(request, checks).await
-        else {
+        let finished = self.finish_check_request(request, checks).await;
+        let wait = {
+            let state = self.0.state.lock().await;
+            next_checks_wait(&state.stored.pull_requests, &id, now())
+        };
+        *self.0.checks_due.lock().unwrap() = Some((id, tokio::time::Instant::now() + wait));
+        let Some((widget, notices, refresh)) = finished else {
             return;
         };
         if let Some(app) = self.0.app.as_ref() {
@@ -642,7 +655,12 @@ impl Engine {
     }
 
     pub async fn refresh(&self) -> Result<(), String> {
-        self.refresh_until(None).await
+        self.refresh_until(None, false).await
+    }
+
+    /// A timed poll: a cheap probe first, and the full inbox only when it changed.
+    async fn refresh_polled(&self) -> Result<(), String> {
+        self.refresh_until(None, true).await
     }
 
     #[cfg(any(target_os = "ios", test))]
@@ -650,12 +668,13 @@ impl Engine {
         &self,
         expires: oneshot::Receiver<()>,
     ) -> Result<(), String> {
-        self.refresh_until(Some(expires)).await
+        self.refresh_until(Some(expires), false).await
     }
 
     async fn refresh_until(
         &self,
         mut expires: Option<oneshot::Receiver<()>>,
+        probe: bool,
     ) -> Result<(), String> {
         self.0.storage.ensure_writable()?;
         let _guard = tokio::select! {
@@ -726,7 +745,7 @@ impl Engine {
                                 _ => {}
                             }
                         }
-                        github::fetch_inbox(&account, &token, &followed, refresh).await
+                        github::fetch_inbox(&account, &token, &followed, refresh, probe).await
                     }
                     Err(error) => Err(error.into()),
                 };
@@ -836,6 +855,12 @@ impl Engine {
                 }
                 had_result = true;
                 match result {
+                    Ok(inbox) if inbox.unchanged => {
+                        synced = true;
+                        synced_accounts.insert(account.id.clone());
+                        let status = state.fetches.entry(account.id.clone()).or_default();
+                        status.update_limits(None, inbox.rate_limit, epoch);
+                    }
                     Ok(inbox) => {
                         synced = true;
                         synced_accounts.insert(account.id.clone());
@@ -3663,6 +3688,49 @@ fn ensure_file_revision<'a>(
         })
 }
 
+/// How long the checks watch waits before asking about the selected PR again. A check rarely
+/// finishes early, so the wait is half the time left until the soonest running check reaches
+/// its usual duration: long at first, every 15 s near the end. The usual duration comes from
+/// finished runs of the same check name in the same repository, already in the inbox.
+fn next_checks_wait(rows: &[PullRequest], id: &str, now: i64) -> Duration {
+    const NEAR: i64 = 15;
+    const FAR: i64 = 120;
+    const UNKNOWN: i64 = 45;
+    let Some(selected) = rows.iter().find(|pr| pr.id == id) else {
+        return Duration::from_secs(NEAR as u64);
+    };
+    let at = |run: &Value, key: &str| run[key].is_string().then(|| github::time(&run[key]));
+    let mut usual = HashMap::<&str, i64>::new();
+    for run in rows
+        .iter()
+        .filter(|pr| pr.repo == selected.repo)
+        .flat_map(|pr| &pr.check_runs)
+    {
+        if let (Some(name), Some(started), Some(completed)) =
+            (run["name"].as_str(), at(run, "startedAt"), at(run, "completedAt"))
+        {
+            if completed > started && run["state"] != "pending" {
+                let longest = usual.entry(name).or_default();
+                *longest = (*longest).max(completed - started);
+            }
+        }
+    }
+    let running = selected
+        .check_runs
+        .iter()
+        .filter(|run| run["completedAt"].is_null() || run["state"] == "pending");
+    let wait = running
+        .map(|run| {
+            match (run["name"].as_str().and_then(|name| usual.get(name)), at(run, "startedAt")) {
+                (Some(usual), Some(started)) => ((started + usual - now) / 2).clamp(NEAR, FAR),
+                _ => UNKNOWN,
+            }
+        })
+        .min()
+        .unwrap_or(NEAR);
+    Duration::from_secs(wait as u64)
+}
+
 fn poll_interval(
     prefs: &Preferences,
     inactive_for: Duration,
@@ -4286,6 +4354,58 @@ fn apply_appearance(_app: &AppHandle, _appearance: &str) {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn checks_wait_long_early_and_short_near_a_checks_usual_duration() {
+        let start = 1_000_000;
+        let iso = |at: i64| chrono::DateTime::from_timestamp(at, 0).unwrap().to_rfc3339();
+        let done = |name: &str, took: i64| json!({"name": name, "state": "success",
+            "startedAt": iso(start - 5_000), "completedAt": iso(start - 5_000 + took)});
+        let running = |name: &str| json!({"name": name, "state": "in_progress",
+            "startedAt": iso(start), "completedAt": null});
+        let pr = |id: &str, repo: &str, runs: Vec<Value>| PullRequest {
+            id: id.into(), repo: repo.into(), check_runs: runs, ..PullRequest::default()
+        };
+        let history = pr("old", "acme/app", vec![done("build", 600), done("lint", 60)]);
+        let elsewhere = pr("other", "acme/site", vec![done("e2e", 40)]);
+        let rows = |runs| vec![history.clone(), elsewhere.clone(), pr("sel", "acme/app", runs)];
+        let wait = |runs, at| next_checks_wait(&rows(runs), "sel", at).as_secs();
+        // Ten minutes to go: the longest wait.
+        assert_eq!(wait(vec![running("build")], start + 60), 120);
+        // A minute to go: half of it.
+        assert_eq!(wait(vec![running("build")], start + 540), 30);
+        // Past its usual duration: every 15 s.
+        assert_eq!(wait(vec![running("build")], start + 700), 15);
+        // The soonest check sets the pace.
+        assert_eq!(wait(vec![running("build"), running("lint")], start + 20), 20);
+        // No history in this repository: a middle wait.
+        assert_eq!(wait(vec![running("e2e")], start), 45);
+        // Nothing running: the watch's base tick.
+        assert_eq!(wait(vec![done("build", 600)], start), 15);
+    }
+
+    #[tokio::test]
+    async fn an_unchanged_probe_keeps_the_rows_and_records_its_budget() {
+        let fixture = OfflineFixture::new();
+        let engine = &fixture.engine;
+        let account = fixture.account.clone();
+        let rows = engine.0.state.lock().await.stored.pull_requests.clone();
+        assert!(!rows.is_empty());
+        let budget = github::RateLimit { limit: 5000, remaining: 4321, cost: 1, reset_at: now() + 900 };
+        let unchanged = github::Inbox {
+            merged_nodes: Default::default(),
+            pull_requests: vec![],
+            avatar_url: None,
+            omissions: Default::default(),
+            page_failure: None,
+            rate_limit: Some(budget),
+            unchanged: true,
+        };
+        engine.finish_refresh(vec![(account.clone(), 0, Ok(unchanged))]).await.unwrap();
+        let state = engine.0.state.lock().await;
+        assert_eq!(state.stored.pull_requests, rows);
+        assert_eq!(state.fetches[&account.id].rate_limit, Some(budget));
+    }
+
     #[tokio::test]
     async fn partial_refresh_uses_successful_rows_and_total_failure_keeps_the_snapshot() {
         let fixture = OfflineFixture::new();
@@ -4327,6 +4447,7 @@ mod tests {
             },
             page_failure: None,
             rate_limit: Some(budget),
+            unchanged: false,
         };
         let denied = || {
             Err(
@@ -4456,6 +4577,7 @@ mod tests {
                 team_search_limited: true,
             },
             rate_limit: None,
+            unchanged: false,
             page_failure: Some(github::ProviderFailure {
                 message: "throttled".into(),
                 retry_at: Some(retry_at),
@@ -5520,6 +5642,7 @@ mod tests {
                     omissions: Default::default(),
                     page_failure: None,
                     rate_limit: None,
+                    unchanged: false,
                 }),
             )])
             .await
@@ -5614,6 +5737,7 @@ mod tests {
                     omissions: Default::default(),
                     page_failure: None,
                     rate_limit: None,
+                    unchanged: false,
                 }),
             )])
             .await
@@ -6021,6 +6145,7 @@ mod tests {
                 omissions: Default::default(),
                 page_failure: None,
                 rate_limit: None,
+                unchanged: false,
             };
             engine.finish_refresh(vec![(fixture.account.clone(), 0, Ok(inbox))])
         };
@@ -6333,6 +6458,7 @@ mod tests {
                     omissions: Default::default(),
                     page_failure: None,
                     rate_limit: None,
+                    unchanged: false,
                 }),
             )
         };
@@ -6545,6 +6671,7 @@ mod tests {
                     omissions: Default::default(),
                     page_failure: None,
                     rate_limit: None,
+                    unchanged: false,
                 }),
             )])
             .await
@@ -7741,6 +7868,7 @@ mod tests {
                 omissions: Default::default(),
                 page_failure: None,
                 rate_limit: None,
+                unchanged: false,
             };
             fixture.engine.finish_refresh(vec![(fixture.account.clone(), 0, Ok(inbox))])
                 .await.unwrap();
