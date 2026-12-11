@@ -1,5 +1,6 @@
 @import "glass-controls/tokens.css";
 @import "glass-controls/select.css";
+@import "glass-controls/sidebar.css";
 @font-face {
   font-family: Inter;
   src: url("vendor/fonts/InterVariable.woff2") format("woff2");
@@ -120,10 +121,10 @@ body.focus-mode:not(.mobile) { --toolbar-offset: 0px; --list-edge: 0px; }
 /* Leave room for the native window controls in the macOS toolbar. */
 .mac .app-toolbar { flex-basis: 45px; padding-left: calc(var(--sidebar-width) + 8px); }
 .mac.compact .app-toolbar, .mac.focus-mode .app-toolbar { padding-left: 96px; }
-.mac :is(.toolbar-title, .sync-status, .org-picker summary, .org-options button, .sidebar-group h2, .sidebar .nav-button) {
+.mac :is(.toolbar-title, .sync-status, .org-picker summary, .org-options button, .chrome-sidebar-heading, .sidebar .chrome-sidebar-item) {
   -webkit-user-select: none; user-select: none;
 }
-.mac :is(.toolbar-title, .sync-status, .sidebar-group h2) { cursor: default; }
+.mac :is(.toolbar-title, .sync-status, .chrome-sidebar-heading) { cursor: default; }
 .toolbar-title {
   margin: 0; font-size: 15px; font-weight: 650; color: var(--muted);
   white-space: nowrap; text-overflow: ellipsis; overflow: hidden; flex: 0 1 auto;
@@ -222,24 +223,14 @@ body.focus-mode:not(.mobile) { --toolbar-offset: 0px; --list-edge: 0px; }
 .sidebar { min-height: 0; min-width: 0; position: relative; background: var(--sidebar); border-right: 1px solid var(--line); }
 .sidebar-content { height: 100%; width: 100%; overflow: auto; display: flex; flex-direction: column; padding: 2px 9px 9px 10px; }
 .sidebar-group + .sidebar-group { margin-top: 17px; }
-.sidebar-group h2 { margin: 0 0 2px 4px; font-size: 11px; line-height: 15px; font-weight: 650; color: var(--quiet); }
-.nav-button {
-  display: flex; position: relative; width: 100%; height: 32px; align-items: center; gap: 7px;
-  padding: 0 6px 0 8px; border: 0; border-radius: 9px; background: transparent;
-  text-align: left; white-space: nowrap; cursor: default;
-}
-.nav-button:hover, .nav-button[aria-current="page"], .nav-button[aria-pressed="true"] { background: var(--tool-fill); }
-.nav-button[aria-current="page"] .nav-label { font-weight: 630; }
-.nav-button[aria-pressed="true"], .nav-button[aria-pressed="true"] .glyph { color: var(--accent); }
-.nav-label { flex: 1; overflow: hidden; text-overflow: ellipsis; }
+.chrome-sidebar-item[aria-current="page"] .chrome-sidebar-label { font-weight: 630; }
+.chrome-sidebar-item[aria-pressed="true"], .chrome-sidebar-item[aria-pressed="true"] .glyph { color: var(--accent); }
 .glyph { display: grid; width: 22px; height: 22px; place-items: center; flex: none; font-size: 20px; }
 .sidebar .glyph { color: var(--quiet); }
-.count {
-  flex: none; background: var(--tool-fill); border-radius: 9px; padding: 1px 5px;
-  color: var(--muted); font-size: 10px; font-variant-numeric: tabular-nums; line-height: 13px;
-}
-.review-count .count { color: white; background: var(--accent); }
-.count:empty, .compact-count { display: none; }
+/* MergeRight keeps its own selected and hover fill; glass-controls uses --control-group-selected. */
+.chrome-sidebar-item:is(:hover, [aria-current="page"], [aria-pressed="true"]), .chrome-sidebar-count { background: var(--tool-fill); }
+.review-count .chrome-sidebar-count { color: white; background: var(--accent); }
+.compact-count { display: none; }
 .account-row { display: grid; grid-template-columns: 18px minmax(0, 1fr); gap: 3px 6px; align-items: center; min-width: 0; padding: 2px 6px; min-height: 28px; }
 .account-row[aria-disabled="true"] { opacity: .5; }
 .account-row .inbox-avatar { width: 18px; height: 18px; font-size: 9px; }
@@ -257,18 +248,12 @@ body.focus-mode:not(.mobile) { --toolbar-offset: 0px; --list-edge: 0px; }
   border-radius: 50%; font-size: 8px; line-height: 1; font-weight: 510;
 }
 .inbox-avatar img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; border-radius: inherit; }
-.compact .sidebar { margin-top: 35px; background: var(--surface); }
-.compact .sidebar::before { content: ""; position: absolute; inset: -35px -1px auto 0; height: 35px; background: var(--panel); border-bottom: 1px solid var(--line); }
-.compact .sidebar-content { padding-top: 11px; width: 52px; overflow: hidden auto; transition: width var(--chrome-duration) var(--chrome-ease); }
-.compact .sidebar-group h2 { white-space: nowrap; }
-.compact:not(.shelf-open) .sidebar-group h2 { visibility: hidden; }
-.compact:not(.shelf-open) .sidebar .nav-button { padding-inline: 4px; }
-.compact:not(.shelf-open) :is(.nav-label, .account-name, .count:not(.compact-count)) { display: none; }
-.compact:not(.shelf-open) .compact-count:not(:empty) { display: block; position: absolute; right: -5px; top: 0; padding: 0 4px; font-weight: 650; background: #666; color: #fff; }
+.compact .sidebar { margin-top: 35px; background: var(--surface); --chrome-sidebar-shelf-width: 200px; --chrome-sidebar-fill: var(--surface); }
+.compact .sidebar::before { content: ""; position: absolute; inset: -35px auto auto 0; width: calc(var(--sidebar-width) + 1px); height: 35px; background: var(--panel); border-bottom: 1px solid var(--line); }
+.compact .sidebar-content { padding-top: 11px; overflow: hidden auto; }
+.compact:not(.shelf-open) .compact-count:not(:empty) { display: block; background: #666; color: #fff; }
 .compact:not(.shelf-open) .review-count .compact-count:not(:empty) { background: var(--accent); }
-.compact .sidebar .nav-button[aria-current="page"] .glyph { color: var(--accent); }
-.compact.shelf-open .sidebar { z-index: 3; }
-.compact.shelf-open .sidebar-content { width: 200px; background: var(--surface); border-right: 1px solid var(--line); box-shadow: 6px 0 16px #0002; }
+.compact .sidebar .chrome-sidebar-item[aria-current="page"] .glyph { color: var(--accent); }
 .compact:not(.shelf-open) .sidebar-footer { flex-direction: column; }
 .compact:not(.shelf-open) .account-rate-limit { grid-column: 1; justify-self: center; }
 .focus-mode .workspace { grid-template-columns: minmax(0, 1fr); }
@@ -570,7 +555,6 @@ button.saved-filter-choice:hover { background: var(--hover); }
   --mac-inbox-section-divider: color-mix(in srgb, var(--text) 13%, var(--surface));
 }
 .desktop .compact-count { font-variant-numeric: tabular-nums; }
-.desktop.compact:not(.shelf-open) .compact-count:not(:empty) { right: -3px; padding-block: 1px; }
 .desktop:not(.compact) .sidebar .glyph { color: var(--accent); }
 .desktop.compact .sidebar { margin-top: var(--mac-inbox-section-height); }
 .desktop.compact .sidebar::before {
@@ -611,21 +595,17 @@ button.saved-filter-choice:hover { background: var(--hover); }
   background: linear-gradient(to right, var(--strip-header) var(--sidebar-width),
     var(--strip-inbox-header) var(--sidebar-width) var(--list-edge), var(--detail) var(--list-edge));
 }
-.mac.compact .sidebar { background: var(--strip-surface); border-right-color: var(--strip-divider); }
+.mac.compact .sidebar:not([data-shelf]) { background: var(--strip-surface); border-right-color: var(--strip-divider); }
 .mac.compact .sidebar::before { background: var(--strip-header); }
 .mac.compact .inbox-group:first-child .group-title { background: var(--strip-inbox-header); }
-.mac.compact:not(.shelf-open) .sidebar .nav-button { justify-content: center; padding-inline: 0; }
 .mac.compact:not(.shelf-open) .sidebar-content { padding-inline-end: 10px; }
 .mac.compact:not(.shelf-open) #buckets .glyph { width: 26px; height: 26px; }
 .mac.compact:not(.shelf-open) :is([data-bucket="needsMyReview"], [data-bucket="watching"]) .glyph { font-size: 26px; }
 .mac.compact:not(.shelf-open) [data-bucket="following"] .glyph { font-size: 24px; }
-.mac.compact:not(.shelf-open) .sidebar .nav-button:is(:hover, [aria-current="page"], [aria-pressed="true"]) {
+.mac.compact:not(.shelf-open) .sidebar .chrome-sidebar-item:is(:hover, [aria-current="page"], [aria-pressed="true"]) {
   background: var(--strip-selection);
 }
 .mac.compact:not(.shelf-open) .compact-count:not(:empty) {
-  right: -4px;
-  min-width: 15px;
-  text-align: center;
   background: var(--strip-badge);
 }
 .mac.compact:not(.shelf-open) [aria-current="page"] .compact-count:not(:empty) {

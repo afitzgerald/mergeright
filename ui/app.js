@@ -10,7 +10,7 @@ import { installMacTitlebar } from "./mac-titlebar.js";
 import { mountSavedFilters } from "./screens/saved-filters-entry.js";
 import { createInboxSearch } from "./inbox-search.js";
 import { loadControls } from "./controls.js";
-import { bindPullRefresh, bindTabBarMinimize, installAndroidBack, installStatusBarTap, markTouchInput } from "glass-controls";
+import { bindPullRefresh, bindSidebarShelf, bindTabBarMinimize, installAndroidBack, installStatusBarTap, markTouchInput } from "glass-controls";
 import { store, visibleSyncError } from "./store.js";
 import { ageStep } from "./inbox-format.js";
 import { tabs } from "./components/phone-tabs.js";
@@ -43,7 +43,7 @@ const $ = (id) => document.getElementById(id);
 const search = $("search");
 const detail = $("detail");
 const rows = $("rows");
-const sidebar = document.querySelector(".sidebar-content");
+const sidebar = document.querySelector(".sidebar");
 const syncPaneBounds = desktop ? installPaneResizing(document.body) : () => {};
 if (!desktop) bindTabBarMinimize(rows, $("bottom-tabs"));
 
@@ -56,7 +56,7 @@ let queued = false;
 let reading = false;
 let manualRefreshes = 0;
 let selectInFlight = false;
-let shelfTimer;
+let closeShelf = () => {};
 let reportedAt; // syncedAt when store.reportedError was set
 let shownAges; // the age labels store.clock last drew
 const phoneRoutes = new Map();
@@ -266,8 +266,7 @@ function render(openTicket = false) {
     document.body.classList.remove("focus-mode");
   }
   if (!compact || store.snapshot.sidebarShelf === false || store.focusMode) {
-    clearTimeout(shelfTimer);
-    document.body.classList.remove("shelf-open");
+    closeShelf();
   }
   syncPaneBounds();
   savedFilters.setFilters(store.snapshot.filters);
@@ -508,7 +507,7 @@ async function dispatch(action) {
       if (!store.snapshot?.selected && !store.focusMode) return;
       store.focusMode = !store.focusMode;
       document.body.classList.toggle("focus-mode", store.focusMode);
-      document.body.classList.remove("shelf-open");
+      closeShelf();
       render();
       await detailView.shortcut("focusMode");
       return;
@@ -645,13 +644,11 @@ if (!mac) {
   listen("native://deep-link", () => refreshView().catch(report)).catch(report);
 }
 if (desktop) {
-  function scheduleShelf(open) {
-    clearTimeout(shelfTimer);
-    if (!store.snapshot?.compactSidebar || store.snapshot.sidebarShelf === false || store.focusMode) return;
-    shelfTimer = setTimeout(() => document.body.classList.toggle("shelf-open", open), store.snapshot.shelfDelayMs ?? 150);
-  }
-  sidebar.addEventListener("pointerenter", (event) => { if (event.pointerType === "mouse") scheduleShelf(true); });
-  sidebar.addEventListener("pointerleave", () => scheduleShelf(false));
+  closeShelf = bindSidebarShelf(sidebar, {
+    delay: () => store.snapshot?.shelfDelayMs ?? 150,
+    enabled: () => sidebar.hasAttribute("data-compact") && store.snapshot?.sidebarShelf !== false && !store.focusMode,
+    onChange: (open) => document.body.classList.toggle("shelf-open", open),
+  });
   document.addEventListener("keydown", (event) => {
     if (event.target !== document.body && !rows.contains(event.target)) return;
     if (event.altKey || event.metaKey || event.ctrlKey || !["ArrowUp", "ArrowDown", "Home", "End"].includes(event.key)) return;
