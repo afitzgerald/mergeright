@@ -12,6 +12,7 @@ import { createInboxSearch } from "./inbox-search.js";
 import { loadControls } from "./controls.js";
 import { bindPullRefresh, bindTabBarMinimize, installAndroidBack, installStatusBarTap, markTouchInput } from "glass-controls";
 import { store, visibleSyncError } from "./store.js";
+import { ageStep } from "./inbox-format.js";
 import { tabs } from "./components/phone-tabs.js";
 import { desktop, mac } from "./platform.js";
 import { android, helpLinks } from "./settings-model.js";
@@ -57,6 +58,7 @@ let manualRefreshes = 0;
 let selectInFlight = false;
 let shelfTimer;
 let reportedAt; // syncedAt when store.reportedError was set
+let shownAges; // the age labels store.clock last drew
 const phoneRoutes = new Map();
 let pendingPhoneRoute;
 let phonePush;
@@ -683,11 +685,15 @@ if (desktop) {
 await refreshView();
 const refreshVisibleView = () => {
   if (document.hidden) return;
-  // Ages redraw from the clock: each second while a row is under a minute old, else each minute.
+  // Ages redraw from the clock, and only when one of them would read differently.
   const now = Math.floor(Date.now() / 1000);
-  const fresh = Object.values(store.snapshot?.sections ?? {}).some(groups => groups.some(group =>
-    group.rows.some(row => now - (row.lastActivityAt ?? row.updated) < 60)));
-  if (fresh || now - store.clock >= 60) store.clock = now;
+  const times = [store.snapshot?.syncedAt, ...Object.values(store.snapshot?.sections ?? {}).flatMap(groups =>
+    groups.flatMap(group => group.rows.map(row => row.lastActivityAt ?? row.updated)))];
+  const ages = times.filter(Number.isFinite).map(time => ageStep(time, now).join(" ")).join();
+  if (ages !== shownAges) {
+    shownAges = ages;
+    store.clock = now;
+  }
   detailView.refreshCheckDurations();
   refreshView();
 };

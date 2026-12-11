@@ -5,13 +5,19 @@ import { desktop } from "./platform.js";
 export const bucketIcons = { needsMyReview: "eye", mine: "person", watching: "binoculars", following: "buildings", drafts: "pencil" };
 const syncAge = new Intl.RelativeTimeFormat("en", { style: "narrow", numeric: "always" });
 
-export function relativeTime(seconds) {
-  if (!Number.isFinite(seconds)) return "";
-  const elapsed = Math.max(0, Math.floor(Date.now() / 1000 - seconds));
+// The count and unit `relativeTime` shows for a time, at `now` (both in seconds).
+export function ageStep(seconds, now = Date.now() / 1000) {
+  const elapsed = Math.max(0, Math.floor(now - seconds));
   const [range, unit] = elapsed < 60 ? [1, "second"] : elapsed < 3600 ? [60, "minute"] :
     elapsed < 86400 ? [3600, "hour"] : elapsed < 604800 ? [86400, "day"] : elapsed < 2629800 ? [604800, "week"] :
     elapsed < 31557600 ? [2629800, "month"] : [31557600, "year"];
-  return syncAge.format(-Math.floor(elapsed / range), unit).replace(" ago", "").replace(/^in /, "");
+  return [Math.floor(elapsed / range), unit];
+}
+
+export function relativeTime(seconds) {
+  if (!Number.isFinite(seconds)) return "";
+  const [count, unit] = ageStep(seconds);
+  return syncAge.format(-count, unit).replace(" ago", "").replace(/^in /, "");
 }
 
 export function numberBadge(group) {
