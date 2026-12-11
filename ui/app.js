@@ -10,7 +10,8 @@ import { installMacTitlebar } from "./mac-titlebar.js";
 import { mountSavedFilters } from "./screens/saved-filters-entry.js";
 import { createInboxSearch } from "./inbox-search.js";
 import { loadControls } from "./controls.js";
-import { bindPullRefresh, bindSidebarShelf, bindTabBarMinimize, installAndroidBack, installStatusBarTap, markTouchInput } from "glass-controls";
+import { bindPullRefresh, bindTabBarMinimize, installAndroidBack, installStatusBarTap, markTouchInput } from "glass-controls";
+import { bindSidebar } from "./sidebar-shelf.js";
 import { store, visibleSyncError } from "./store.js";
 import { ageStep } from "./inbox-format.js";
 import { tabs } from "./components/phone-tabs.js";
@@ -56,7 +57,7 @@ let queued = false;
 let reading = false;
 let manualRefreshes = 0;
 let selectInFlight = false;
-let closeShelf = () => {};
+let syncSidebar = () => {}; // sets data-compact and closes the shelf (bindCompactSidebar)
 let reportedAt; // syncedAt when store.reportedError was set
 let shownAges; // the age labels store.clock last drew
 const phoneRoutes = new Map();
@@ -265,9 +266,7 @@ function render(openTicket = false) {
     store.focusMode = false;
     document.body.classList.remove("focus-mode");
   }
-  if (!compact || store.snapshot.sidebarShelf === false || store.focusMode) {
-    closeShelf();
-  }
+  syncSidebar();
   syncPaneBounds();
   savedFilters.setFilters(store.snapshot.filters);
   syncSettingsTab();
@@ -507,7 +506,6 @@ async function dispatch(action) {
       if (!store.snapshot?.selected && !store.focusMode) return;
       store.focusMode = !store.focusMode;
       document.body.classList.toggle("focus-mode", store.focusMode);
-      closeShelf();
       render();
       await detailView.shortcut("focusMode");
       return;
@@ -644,11 +642,7 @@ if (!mac) {
   listen("native://deep-link", () => refreshView().catch(report)).catch(report);
 }
 if (desktop) {
-  closeShelf = bindSidebarShelf(sidebar, {
-    delay: () => store.snapshot?.shelfDelayMs ?? 150,
-    enabled: () => sidebar.hasAttribute("data-compact") && store.snapshot?.sidebarShelf !== false && !store.focusMode,
-    onChange: (open) => document.body.classList.toggle("shelf-open", open),
-  });
+  ({ sync: syncSidebar } = bindSidebar(sidebar));
   document.addEventListener("keydown", (event) => {
     if (event.target !== document.body && !rows.contains(event.target)) return;
     if (event.altKey || event.metaKey || event.ctrlKey || !["ArrowUp", "ArrowDown", "Home", "End"].includes(event.key)) return;

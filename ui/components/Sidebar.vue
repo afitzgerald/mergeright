@@ -16,7 +16,7 @@ const accounts = computed(() => (store.snapshot?.accountRows ?? []).map((account
 </script>
 
 <template>
-  <aside class="sidebar chrome-sidebar" :data-compact="desktop && store.snapshot?.compactSidebar ? '' : undefined">
+  <aside class="sidebar chrome-sidebar">
     <div class="sidebar-content">
       <section class="sidebar-group">
         <h2 class="chrome-sidebar-heading">Inbox</h2>
