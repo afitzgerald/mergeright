@@ -145,7 +145,7 @@ fn count(value: &Value) -> u32 {
         .unwrap_or_default()
 }
 
-fn time(value: &Value) -> i64 {
+pub(crate) fn time(value: &Value) -> i64 {
     DateTime::parse_from_rfc3339(text(value))
         .map(|date| date.timestamp())
         .unwrap_or_default()
@@ -376,7 +376,7 @@ async fn json_reply(
     attempt: u8,
 ) -> Result<JsonReply, ProviderFailure> {
     let background = operation.starts_with("github.inbox.")
-        && !matches!(operation, "github.inbox.requested" | "github.inbox.authored" | "github.inbox.involved")
+        && !matches!(operation, "github.inbox.requested" | "github.inbox.authored" | "github.inbox.involved" | "github.inbox.probe")
         || matches!(operation, "github.branch_rules" | "github.review_resolution" | "github.dependabot_alerts");
     let (response, slot, started) = send_scoped(scope, operation, request, attempt, background).await?;
     let status = response.status();
@@ -970,6 +970,22 @@ pub struct Inbox {
     pub omissions: InboxOmissions,
     pub page_failure: Option<ProviderFailure>,
     pub rate_limit: Option<RateLimit>,
+    /// A poll's probe matched the last full refresh: keep this account's stored rows.
+    pub unchanged: bool,
+}
+
+impl Inbox {
+    fn unchanged(rate_limit: Option<RateLimit>) -> Self {
+        Self {
+            pull_requests: Vec::new(),
+            merged_nodes: HashSet::new(),
+            avatar_url: None,
+            omissions: InboxOmissions::default(),
+            page_failure: None,
+            rate_limit,
+            unchanged: true,
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
@@ -1151,6 +1167,67 @@ static BYPASS: LazyLock<TtlCache<RuleKey, bool>> = LazyLock::new(TtlCache::new);
 // The inbox page size that last got past RESOURCE_LIMITS_EXCEEDED, per account.
 static INBOX_PAGE_SIZE: LazyLock<TtlCache<String, u32>> = LazyLock::new(TtlCache::new);
 static TEAMS: LazyLock<TtlCache<String, Value>> = LazyLock::new(TtlCache::keeping_expired);
+/// The last total of each inbox search, keyed by account scope and search terms.
+static SEARCH_TOTALS: LazyLock<TtlCache<(String, String), u64>> = LazyLock::new(TtlCache::new);
+const INBOX_PAGE: u64 = 50;
+
+/// Each inbox search's total and row fingerprints, from the last full refresh, in search order.
+type Baseline = Vec<(String, u64, Vec<String>)>;
+static BASELINES: LazyLock<TtlCache<String, Baseline>> = LazyLock::new(TtlCache::new);
+/// Fields the probe does not compare (thread resolution, per-check progress) can go stale
+/// for at most this long.
+const BASELINE_TTL: Duration = Duration::from_secs(600);
+/// The probe asks only for what changes a row's bucket or badges. Per-check counts would
+/// double its cost; the rollup state changes when a run finishes.
+const PROBE_FIELDS: &str = "issueCount nodes { ... on PullRequest { id updatedAt headRefOid \
+    mergeable mergeStateStatus reviewDecision isDraft state \
+    commits(last: 1) { nodes { commit { statusCheckRollup { state } } } } } }";
+
+fn search_fingerprint(term: &str, data: &Value) -> (String, u64, Vec<String>) {
+    let search = &data["search"];
+    let mut rows: Vec<String> = nodes(search)
+        .iter()
+        .filter(|node| node["id"].is_string())
+        .map(|node| {
+            let rollup = &node["commits"]["nodes"][0]["commit"]["statusCheckRollup"]["state"];
+            [
+                &node["id"], &node["updatedAt"], &node["headRefOid"], &node["mergeable"],
+                &node["mergeStateStatus"], &node["reviewDecision"], &node["isDraft"],
+                &node["state"], rollup,
+            ]
+            .map(Value::to_string)
+            .join(" ")
+        })
+        .collect();
+    rows.sort();
+    (term.to_owned(), search["issueCount"].as_u64().unwrap_or(u64::MAX), rows)
+}
+
+fn probe_query(baseline: &Baseline) -> String {
+    let params = (0..baseline.len()).map(|i| format!("$q{i}: String!")).collect::<Vec<_>>();
+    let searches = baseline
+        .iter()
+        .enumerate()
+        .map(|(i, (_, total, _))| {
+            let first = first_page_size(*total);
+            format!("s{i}: search(type: ISSUE, first: {first}, query: $q{i}) {{ {PROBE_FIELDS} }}")
+        })
+        .collect::<Vec<_>>();
+    format!(
+        "query InboxProbe({}) {{ rateLimit {{ limit remaining resetAt cost }} {} }}",
+        params.join(", "),
+        searches.join(" ")
+    )
+}
+
+/// Measured GraphQL cost of an inbox page: 1 point up to 16 results, 2 at 25, 4 at 50.
+/// Three spare slots absorb new pull requests between polls.
+fn first_page_size(last_total: u64) -> u64 {
+    [15, 25, INBOX_PAGE]
+        .into_iter()
+        .find(|size| last_total + 3 <= *size)
+        .unwrap_or(INBOX_PAGE)
+}
 type RepoKey = (String, String, String);
 static ALERTS: LazyLock<TtlCache<RepoKey, Vec<Value>>> = LazyLock::new(TtlCache::new);
 // A finished Actions job's log never changes; the day bounds memory, not correctness.
@@ -1227,6 +1304,8 @@ fn retain_scopes(keep: impl Fn(&str) -> bool) {
     RULES.retain(|key| keep(&key.0));
     BYPASS.retain(|key| keep(&key.0));
     TEAMS.retain(|key| keep(key));
+    SEARCH_TOTALS.retain(|key| keep(&key.0));
+    BASELINES.retain(|key| keep(key));
     ALERTS.retain(|key| keep(&key.0));
     LOG_REPORTS.retain(|key| keep(&key.0));
     if let Ok(mut cache) = CONDITIONAL.lock() {
@@ -1329,31 +1408,85 @@ impl GitHub<'_> {
                 retry,
             )
         };
-        let start = INBOX_PAGE_SIZE.fresh(&self.scope).unwrap_or(50);
-        let mut reply = request(start, after.is_none()).await?;
-        // A resource error can accompany partial data. Retry from the same cursor.
-        let mut used = start;
-        for first in [20, 5, 1].into_iter().filter(|first| *first < start) {
-            if !reply.graphql_resource_limited() {
-                break;
+        // A resource error lowers this account's largest page for an hour.
+        let mut full = u64::from(INBOX_PAGE_SIZE.fresh(&self.scope).unwrap_or(50));
+        // GraphQL charges for the page size requested, not the results returned. Size a
+        // first page from this search's last total; a full small page fetches again at the
+        // largest size.
+        let size_key = (self.scope.clone(), term.clone());
+        let mut first = after
+            .is_none()
+            .then(|| SEARCH_TOTALS.last(&size_key))
+            .flatten()
+            .map_or(full, |total| first_page_size(total).min(full));
+        let mut reply = request(first, after.is_none()).await?;
+        loop {
+            // A resource error can accompany partial data. Retry from the same cursor.
+            let start = first;
+            for smaller in [20, 5, 1].into_iter().filter(|smaller| *smaller < start) {
+                if !reply.graphql_resource_limited() {
+                    break;
+                }
+                reply = request(smaller, false).await?;
+                first = smaller;
             }
+            // Start the next cycle at the size that worked. The hour lets a repository's size
+            // recover.
+            if first < start && !reply.graphql_resource_limited() {
+                full = first;
+                INBOX_PAGE_SIZE.put(self.scope.clone(), first as u32, Duration::from_secs(3600));
+            }
+            let data = reply.graphql_data(self.token)?;
+            if !data["search"]["nodes"].is_array()
+                || !data["search"]["issueCount"].is_u64()
+                || !data["search"]["pageInfo"]["hasNextPage"].is_boolean()
+            {
+                return Err("GitHub returned an incomplete inbox page."
+                    .to_owned()
+                    .into());
+            }
+            if after.is_none() {
+                let total = data["search"]["issueCount"].as_u64().unwrap_or_default();
+                SEARCH_TOTALS.put(size_key.clone(), total, Duration::from_secs(86_400));
+            }
+            if first >= full || !flag(&data["search"]["pageInfo"]["hasNextPage"]) {
+                return Ok(data);
+            }
+            first = full;
             reply = request(first, false).await?;
-            used = first;
         }
-        // Start the next cycle at the size that worked. The hour lets a repository's size recover.
-        if used < start && !reply.graphql_resource_limited() {
-            INBOX_PAGE_SIZE.put(self.scope.clone(), used, Duration::from_secs(3600));
-        }
-        let data = reply.graphql_data(self.token)?;
-        if !data["search"]["nodes"].is_array()
-            || !data["search"]["issueCount"].is_u64()
-            || !data["search"]["pageInfo"]["hasNextPage"].is_boolean()
+    }
+
+    /// One request for every inbox search. `Some` carries the probe's budget when nothing a
+    /// row shows has changed since the last full refresh; `None` asks for a full refresh.
+    async fn inbox_unchanged(
+        &self,
+        terms: &[String],
+    ) -> Result<Option<Option<RateLimit>>, ProviderFailure> {
+        let Some(baseline) = BASELINES.fresh(&self.scope) else {
+            return Ok(None);
+        };
+        // A search must fit in one probe page for its rows to be compared.
+        if baseline.len() != terms.len()
+            || baseline
+                .iter()
+                .zip(terms)
+                .any(|((term, total, _), wanted)| term != wanted || total + 3 > INBOX_PAGE)
         {
-            return Err("GitHub returned an incomplete inbox page."
-                .to_owned()
-                .into());
+            return Ok(None);
         }
-        Ok(data)
+        let variables: serde_json::Map<String, Value> = terms
+            .iter()
+            .enumerate()
+            .map(|(i, term)| (format!("q{i}"), json!(term)))
+            .collect();
+        let data = self
+            .graphql_request("github.inbox.probe", &probe_query(&baseline), Value::Object(variables))
+            .await?;
+        let unchanged = baseline.iter().enumerate().all(|(i, expected)| {
+            search_fingerprint(&expected.0, &json!({ "search": data[format!("s{i}")] })) == *expected
+        });
+        Ok(unchanged.then(|| page_rate(&data)))
     }
 
     /// The last teams answer for this account, fresh or not.
@@ -1534,6 +1667,7 @@ pub(crate) async fn fetch_inbox(
     token: &str,
     following: &[String],
     refresh: InboxRefresh,
+    probe: bool,
 ) -> Result<Inbox, ProviderFailure> {
     let github = GitHub::for_account(account, token)?;
     let follow_terms = following
@@ -1559,6 +1693,22 @@ pub(crate) async fn fetch_inbox(
             .collect::<Vec<_>>();
         (!org_terms.is_empty()).then(|| format!("is:open is:pr draft:false archived:false -author:@me -reviewed-by:@me -review:approved sort:updated-desc {}", org_terms.join(" ")))
     };
+    let terms = |team: Option<String>| {
+        [REQUESTED, AUTHORED, INVOLVED]
+            .map(str::to_owned)
+            .into_iter()
+            .chain((!follow_terms.is_empty()).then(|| follow_query.clone()))
+            .chain(team)
+            .collect::<Vec<_>>()
+    };
+    // A probe needs a current team search term; stale teams take the full refresh.
+    if let Some(teams) = TEAMS.fresh(&github.scope).filter(|_| probe) {
+        if let Some(rate_limit) = github.inbox_unchanged(&terms(team_query(&teams))).await? {
+            return Ok(Inbox::unchanged(rate_limit));
+        }
+    }
+    // Rows that a failed refresh leaves behind must not be kept by a later probe.
+    BASELINES.remove(&github.scope);
     let early_query = github.known_viewer_teams().map(|teams| team_query(&teams));
     let team_search = |query: Option<String>| async {
         match query {
@@ -1575,7 +1725,7 @@ pub(crate) async fn fetch_inbox(
             if follow_terms.is_empty() {
                 Ok(Value::Null)
             } else {
-                fetch("github.inbox.followed", follow_query).await
+                fetch("github.inbox.followed", follow_query.clone()).await
             }
         },
         github.viewer_teams(account),
@@ -1588,7 +1738,7 @@ pub(crate) async fn fetch_inbox(
     let team_slice = if early_query.as_ref() == Some(&fresh_query) {
         early_slice
     } else {
-        team_search(fresh_query).await?
+        team_search(fresh_query.clone()).await?
     };
     let team_members: HashMap<u64, HashSet<String>> = orgs
         .iter()
@@ -1653,6 +1803,18 @@ pub(crate) async fn fetch_inbox(
             .into_iter()
             .filter(|pr| !review_ids.contains(&pr.node_id)),
     );
+    if page_failure.is_none() {
+        let searches = [&requested[0], &authored, &involved]
+            .into_iter()
+            .chain((!follow_terms.is_empty()).then_some(&followed))
+            .chain(fresh_query.is_some().then_some(&team_slice));
+        let baseline = terms(fresh_query.clone())
+            .iter()
+            .zip(searches)
+            .map(|(term, data)| search_fingerprint(term, data))
+            .collect();
+        BASELINES.put(github.scope.clone(), baseline, BASELINE_TTL);
+    }
     let avatar_url = requested[0]["viewer"]["login"]
         .as_str()
         .filter(|login| login.eq_ignore_ascii_case(&account.login))
@@ -1685,6 +1847,7 @@ pub(crate) async fn fetch_inbox(
         },
         rate_limit: budget,
         page_failure,
+        unchanged: false,
     })
 }
 
@@ -4162,6 +4325,75 @@ mod tests {
                 })
             );
         }
+    }
+
+    #[test]
+    fn a_probe_matches_the_full_refresh_it_follows_until_a_row_changes() {
+        let rollup = |state: &str| json!({"nodes": [{"commit": {"oid": "abc", "statusCheckRollup": {
+            "state": state, "contexts": {"totalCount": 1, "nodes": []}}}}]});
+        let full_node = |id: &str, state: &str| json!({
+            "id": id, "number": 1, "title": "t", "updatedAt": "2026-12-11T10:00:00Z",
+            "headRefOid": "abc", "mergeable": "MERGEABLE", "mergeStateStatus": "CLEAN",
+            "reviewDecision": null, "isDraft": false, "state": "OPEN",
+            "labels": {"totalCount": 0, "nodes": []}, "commits": rollup(state)
+        });
+        let probe_node = |id: &str, state: &str| json!({
+            "state": "OPEN", "isDraft": false, "reviewDecision": null, "mergeStateStatus": "CLEAN",
+            "mergeable": "MERGEABLE", "headRefOid": "abc", "updatedAt": "2026-12-11T10:00:00Z",
+            "id": id, "commits": {"nodes": [{"commit": {"statusCheckRollup": {"state": state}}}]}
+        });
+        let full = json!({"search": {"issueCount": 2, "nodes": [full_node("a", "PENDING"), full_node("b", "SUCCESS")]}});
+        let baseline = vec![search_fingerprint(REQUESTED, &full)];
+        let probe = |a: &str| json!({"search": {"issueCount": 2, "nodes": [probe_node("b", "SUCCESS"), probe_node("a", a)]}});
+        assert_eq!(search_fingerprint(REQUESTED, &probe("PENDING")), baseline[0]);
+        assert_ne!(search_fingerprint(REQUESTED, &probe("FAILURE")), baseline[0]);
+        let query = probe_query(&baseline);
+        assert!(query.starts_with("query InboxProbe($q0: String!) { rateLimit"));
+        assert!(query.contains("s0: search(type: ISSUE, first: 15, query: $q0)"));
+    }
+
+    #[test]
+    fn first_page_size_follows_the_last_total_with_spare_slots() {
+        assert_eq!(first_page_size(0), 15);
+        assert_eq!(first_page_size(12), 15);
+        assert_eq!(first_page_size(13), 25);
+        assert_eq!(first_page_size(22), 25);
+        assert_eq!(first_page_size(23), 50);
+        assert_eq!(first_page_size(400), 50);
+    }
+
+    #[tokio::test]
+    #[ignore = "binds a local HTTP fixture server"]
+    async fn inbox_page_sizes_from_the_last_total_and_refetches_a_full_page() {
+        let query = query!("inboxSlice");
+        let term = "is:open is:pr author:@me page-size-test";
+        let page = |total: u64, more: bool| {
+            json!({"data": {"search": {
+                "nodes": [], "issueCount": total,
+                "pageInfo": {"hasNextPage": more, "endCursor": null}
+            }}})
+            .to_string()
+        };
+        let (github, server) = replay(vec![
+            (200, "", page(4, false)),
+            (200, "", page(20, true)),
+            (200, "", page(20, false)),
+            (200, "", page(20, false)),
+        ]);
+        for _ in 0..3 {
+            github
+                .inbox_page("github.inbox.authored", query, term.to_owned(), None)
+                .await
+                .unwrap();
+        }
+        let sizes: Vec<_> = server
+            .join()
+            .unwrap()
+            .iter()
+            .map(|(_, payload)| payload["variables"]["first"].clone())
+            .collect();
+        // Unknown total: 50. Four results: 15, which came back full, so 50 again. Twenty: 25.
+        assert_eq!(sizes, [json!(50), json!(15), json!(50), json!(25)]);
     }
 
     #[test]

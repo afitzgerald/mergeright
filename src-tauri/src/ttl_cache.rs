@@ -52,7 +52,6 @@ impl<K: Eq + Hash, V: Clone> TtlCache<K, V> {
         }
     }
 
-    #[cfg(test)]
     pub(crate) fn remove(&self, key: &K) {
         if let Ok(mut cache) = self.entries.lock() {
             cache.remove(key);

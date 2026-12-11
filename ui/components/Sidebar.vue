@@ -11,7 +11,7 @@ const filters = computed(() => (store.snapshot?.filters ?? []).filter((filter) =
 const accounts = computed(() => (store.snapshot?.accountRows ?? []).map((account) => {
   const limit = account.rateLimit;
   const budget = desktop ? accountBudget(limit) : undefined;
-  return { ...account, host: hostname(account.host), limit, lowBudget: budget && budget.fraction < 0.25 ? budget : undefined };
+  return { ...account, host: hostname(account.host), limit, budget };
 }));
 </script>
 
@@ -53,10 +53,12 @@ const accounts = computed(() => (store.snapshot?.accountRows ?? []).map((account
             <!-- avatar() returns trusted markup; display: contents keeps its span a direct grid child. -->
             <span style="display: contents" v-html="avatar(account.avatarUrl, account.displayName || account.login)"></span>
             <span class="account-name">{{ account.login }}<small>{{ account.host }}</small></span>
-            <meter v-if="account.lowBudget" class="account-rate-limit" :class="{ 'is-low': account.lowBudget.fraction < 0.1 }"
-              min="0" :max="account.limit.limit" :value="account.limit.remaining"
+            <meter v-if="account.budget" class="account-rate-limit"
+              :class="{ 'is-warning': account.budget.fraction < 0.25, 'is-low': account.budget.fraction < 0.1 }"
+              min="0" :max="account.limit.limit" :value="account.limit.remaining" :optimum="account.limit.limit"
+              :low="account.limit.limit * 0.1" :high="account.limit.limit * 0.25"
               :aria-label="`API budget for ${account.login}`"
-              :title="`${account.limit.remaining} of ${account.limit.limit} API points left, resets ${account.lowBudget.reset}`"></meter>
+              :title="`${account.limit.remaining} of ${account.limit.limit} API points left, resets ${account.budget.reset}`"></meter>
           </div>
         </div>
       </section>

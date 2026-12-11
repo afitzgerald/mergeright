@@ -55,7 +55,7 @@ The screenshots use the built-in sample data. They come from `--snapshot`, descr
 - **Linear.** A pull request linked to a Linear issue gets a Linear tab. Edit workflow fields, releases, labels and subscribers, open related issues, or reply in a comment thread.
 - **Search and filters.** Filter by owner, search with qualifiers, follow repositories, and mute repositories, authors or labels.
 - **Review tools.** Bookmark files, queue inline comments, reply to a thread or resolve it, request reviewers, and manage labels.
-- **Live checks.** While the open pull request has pending checks, MergeRight polls its CI every 15 seconds.
+- **Live checks.** While the open pull request has pending checks, MergeRight polls its CI. It asks rarely at first and every 15 seconds as a check nears its usual duration, learned from finished runs in the same repository.
 - **Menu bar and widget.** Open a pull request from the Mac menu bar or an iPhone widget.
 
 ## Install
