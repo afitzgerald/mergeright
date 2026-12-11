@@ -356,8 +356,6 @@ pub fn run() {
             desktop::init(app, demo)?;
             #[cfg(feature = "native-glass")]
             desktop::apply_native_glass(app);
-            // The in-window picker remains available if the auxiliary window cannot open.
-            let _ = desktop_labels::init(app);
             if let Some(request) = desktop_snapshot::request() {
                 desktop_snapshot::run(app.handle(), request);
             }

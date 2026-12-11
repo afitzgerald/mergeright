@@ -12,7 +12,7 @@ pub struct Account {
     pub enabled: bool,
 }
 
-#[derive(Clone, Copy, Debug, Deserialize, Serialize)]
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Serialize)]
 pub struct SavedFilter<T = String> {
     pub id: T,
     pub name: T,

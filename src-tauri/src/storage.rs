@@ -30,7 +30,7 @@ pub struct MergeAttempt {
     pub affected: Vec<u32>,
 }
 
-#[derive(Clone, Debug, Default, Deserialize, Serialize)]
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct Stored {
     pub accounts: Vec<Account>,
@@ -151,7 +151,7 @@ fn decode_preferences<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Pref
     Value::deserialize(deserializer).map(Preferences::decode_saved)
 }
 
-#[derive(Clone, Debug, Deserialize, Serialize)]
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 #[serde(untagged)]
 pub enum ReviewMark {
     Recent { head: String, until: i64 },

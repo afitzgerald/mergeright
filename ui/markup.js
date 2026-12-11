@@ -2,6 +2,12 @@ import "./mermaid.js";
 import { icon } from "./icons.js";
 import { escape } from "./vendor/hunkwork/index.js";
 
+// GitHub sends an avatar at up to 460 px unless asked for less. The largest one drawn is 24 pt.
+export function sizedAvatar(href) {
+  if (href.hostname === "avatars.githubusercontent.com") href.searchParams.set("s", "72");
+  return href.href;
+}
+
 export { escape };
 
 function markdownLink(text, href) {
@@ -245,7 +251,7 @@ function markdownTokens(source) {
 function mermaidMarkup(source, fallback) {
   if (source.length > 50_000) return fallback;
   return `<figure class="md-diagram">
-    <iframe data-mermaid="${escape(source)}" sandbox="allow-scripts" title="Diagram" tabindex="-1"
+    <iframe data-mermaid="${escape(source)}" sandbox="allow-scripts" title="Diagram" tabindex="-1" loading="lazy"
       src="mermaid-frame.html" referrerpolicy="no-referrer" aria-hidden="true"></iframe>
     ${fallback}
   </figure>`;

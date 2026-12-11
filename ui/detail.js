@@ -53,6 +53,7 @@ export function createDetail({ element, state: shared = createDetailState(), flu
 
   let loadedSummary;
   let loadTimer;
+  let queueReadAt = 0;
   const fileListMemories = new Map();
   // What the load layer, the commands and the listeners share besides the state.
   const session = { request: 0, resynced: undefined, retryRoute: undefined, lastCommentAnchor: undefined,
@@ -320,8 +321,10 @@ export function createDetail({ element, state: shared = createDetailState(), flu
         const changedTicket = row && row.ticketUrl !== loadedSummary?.ticketUrl;
         const changedBucket = mobile && row?.bucket && row.bucket !== loadedSummary?.bucket;
         const changedConflict = typeof row?.conflicted === "boolean" && row.conflicted !== current?.conflicted;
+        // The app calls this on every poll. A queued row reads its queue again every 30 s.
         if (shared.data && typeof row?.inMergeQueue === "boolean" &&
-            (row.inMergeQueue || row.inMergeQueue !== current?.inMergeQueue)) {
+            (row.inMergeQueue !== current?.inMergeQueue || row.inMergeQueue && Date.now() - queueReadAt >= 30_000)) {
+          queueReadAt = Date.now();
           shared.summary = row;
           shared.data.pr = {...shared.data.pr, inMergeQueue: row.inMergeQueue, mergeRequest: row.mergeRequest, mergeStatus: row.mergeStatus};
           void loadMergeInfo({queueOnly: true});
@@ -1069,7 +1072,7 @@ export function createDetail({ element, state: shared = createDetailState(), flu
   const hasFailingChecks = (pr) => model.hasFailingChecks(shared, pr);
 
   function refreshCheckDurations() {
-    if (visibleTab() !== "checks") return;
+    if (visibleTab() !== "checks" || !shared.data || !model.hasRunningChecks(shared, source())) return;
     shared.clock = Date.now();
   }
 
@@ -1170,5 +1173,5 @@ export function createDetail({ element, state: shared = createDetailState(), flu
   if (mobile) installPhoneGestures(ctx);
 
   return { state: shared, diffHtml: () => plainDiff, diffSlots: () => plainSlots, open, applyChecks, refreshCheckDurations, shortcut, setDiffPreferences, search, stepDiffFind, closeDiffFind, hasQueuedDraft, phoneRoute,
-    setViewerLogins(logins) { shared.viewerLogins = logins; } };
+    setViewerLogins(logins) { if (String(logins) !== String(shared.viewerLogins)) shared.viewerLogins = logins; } };
 }

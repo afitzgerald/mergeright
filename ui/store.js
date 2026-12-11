@@ -4,6 +4,8 @@ import { shallowReactive } from "vue";
 // Shallow: each engine refresh replaces `snapshot` whole, which is what re-renders.
 export const store = shallowReactive({
   snapshot: undefined,
+  // Epoch seconds, moved by app.js when a shown age can have changed. Age labels read it.
+  clock: 0,
   bucket: "needsMyReview",
   ownerScope: "all",
   focusMode: false,

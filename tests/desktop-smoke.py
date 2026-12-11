@@ -197,7 +197,12 @@ def smoke(app, mac):
     main = app.command("GET", "/window")
     app.click('[data-detail="manageLabels"]')
     if mac:
-        app.command("POST", "/window", {"handle": "label-panel"})
+        # The app builds the label panel for the first picker.
+        def label_panel():
+            with suppress(DriverError):
+                app.command("POST", "/window", {"handle": "label-panel"})
+                return True
+        wait_for("the label panel", label_panel)
     app.type("dialog.pr-label-picker[open] input", "desktop-smoke")
     app.click("[data-label-create]:not(:disabled)")
     app.see('.pr-label-option[aria-pressed="true"]:not(:disabled)')

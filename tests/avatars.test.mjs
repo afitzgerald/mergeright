@@ -48,10 +48,10 @@ for (const platform of ["desktop", "mobile"]) {
     // sam's comment, dana's textless review, lee's label event and zoe's push each carry a face.
     const faces = timeline.map(entry => entry.item?.authorAvatar ?? entry.row?.avatarUrl);
     assert.deepEqual(faces.sort(), ["dana", "lee", "sam", "zoe"].map(face));
-    for (const url of faces) assert.match(avatar("x", undefined, url), /<img src="https:\/\/avatars\.githubusercontent\.com\/u\/\w+\?v=4"/);
-    assert.match(avatar("ada", undefined, source(state).authorAvatarUrl), /<img src="https:\/\/avatars\.githubusercontent\.com\/u\/ada\?v=4"/);
+    for (const url of faces) assert.match(avatar("x", undefined, url), /<img src="https:\/\/avatars\.githubusercontent\.com\/u\/\w+\?v=4&amp;s=72"/);
+    assert.match(avatar("ada", undefined, source(state).authorAvatarUrl), /<img src="https:\/\/avatars\.githubusercontent\.com\/u\/ada\?v=4&amp;s=72"/);
     const roster = reviewerRoster(source(state).author, state.data.reviewers, state.data.reviews);
-    assert.match(reviewerAvatar(roster.find(person => person.login === "kim")), /<img src="https:\/\/avatars\.githubusercontent\.com\/u\/kim\?v=4"/);
+    assert.match(reviewerAvatar(roster.find(person => person.login === "kim")), /<img src="https:\/\/avatars\.githubusercontent\.com\/u\/kim\?v=4&amp;s=72"/);
   });
 }
 
@@ -65,5 +65,5 @@ test("a non-https avatar is not loaded; the monogram stays", async () => {
 test("the iPhone Reviewers page shows each reviewer's avatar", async () => {
   await render("mobile", detail, "reviewers");
   const faces = reviewersView(render.state).rows.map(row => row.face).join("");
-  for (const person of ["kim", "dana"]) assert.match(faces, new RegExp(`src="https://avatars\\.githubusercontent\\.com/u/${person}\\?v=4"`), person);
+  for (const person of ["kim", "dana"]) assert.match(faces, new RegExp(`src="https://avatars\\.githubusercontent\\.com/u/${person}\\?v=4&amp;s=72"`), person);
 });

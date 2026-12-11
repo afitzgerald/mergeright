@@ -121,6 +121,7 @@ DEALINGS IN THE SOFTWARE.
 | [alloc-no-stdlib](https://crates.io/crates/alloc-no-stdlib/3.0.0) | 3.0.0 | BSD-3-Clause |
 | [alloc-stdlib](https://crates.io/crates/alloc-stdlib/0.3.0) | 0.3.0 | BSD-3-Clause |
 | [anyhow](https://crates.io/crates/anyhow/1.0.104) | 1.0.104 | MIT OR Apache-2.0 |
+| [async-compression](https://crates.io/crates/async-compression/0.4.54) | 0.4.54 | MIT OR Apache-2.0 |
 | [atomic-waker](https://crates.io/crates/atomic-waker/1.1.2) | 1.1.2 | Apache-2.0 OR MIT |
 | [aws-lc-rs](https://crates.io/crates/aws-lc-rs/1.18.2) | 1.18.2 | ISC AND (Apache-2.0 OR ISC) |
 | [aws-lc-sys](https://crates.io/crates/aws-lc-sys/0.46.0) | 0.46.0 | ISC AND (Apache-2.0 OR ISC) AND Apache-2.0 AND MIT AND BSD-3-Clause AND (Apache-2.0 OR ISC OR MIT) AND (Apache-2.0 OR ISC OR MIT-0) |
@@ -145,6 +146,8 @@ DEALINGS IN THE SOFTWARE.
 | [cfb](https://crates.io/crates/cfb/0.14.0) | 0.14.0 | MIT |
 | [cfg-if](https://crates.io/crates/cfg-if/1.0.5) | 1.0.5 | MIT OR Apache-2.0 |
 | [chrono](https://crates.io/crates/chrono/0.4.45) | 0.4.45 | MIT OR Apache-2.0 |
+| [compression-codecs](https://crates.io/crates/compression-codecs/0.4.49) | 0.4.49 | MIT OR Apache-2.0 |
+| [compression-core](https://crates.io/crates/compression-core/0.4.34) | 0.4.34 | MIT OR Apache-2.0 |
 | [cookie](https://crates.io/crates/cookie/0.18.2) | 0.18.2 | MIT OR Apache-2.0 |
 | [core-foundation](https://crates.io/crates/core-foundation/0.10.1) | 0.10.1 | MIT OR Apache-2.0 |
 | [core-foundation-sys](https://crates.io/crates/core-foundation-sys/0.8.7) | 0.8.7 | MIT OR Apache-2.0 |

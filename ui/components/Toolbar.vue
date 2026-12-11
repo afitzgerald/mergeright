@@ -66,7 +66,7 @@ const layouts = [["unified", "Unified diff"], ["split", "Split diff"]];
 const syncing = computed(() => store.sync.syncing);
 const syncError = computed(() => store.sync.error);
 const syncedAt = computed(() => snapshot.value?.syncedAt);
-const syncTime = computed(() => syncedAt.value ? relativeTime(syncedAt.value) : "Never");
+const syncTime = computed(() => (store.clock, syncedAt.value ? relativeTime(syncedAt.value) : "Never"));
 const statusTitle = computed(() => snapshot.value
   ? syncError.value || (syncedAt.value ? new Date(syncedAt.value * 1000).toLocaleString() : "No sync has completed yet")
   : undefined);

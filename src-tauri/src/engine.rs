@@ -116,6 +116,8 @@ struct State {
     labels_changed_during_sync: HashMap<String, Vec<Label>>,
     fetches: HashMap<String, FetchStatus>,
     poll_failures: u32,
+    /// The last sync could not save the inbox, so the next one saves even if nothing changed.
+    save_failed: bool,
     low_budget: bool,
     retried_mergeability: HashSet<String>,
     auto_requested: BTreeSet<(String, String, String)>,
@@ -357,6 +359,7 @@ impl Engine {
                 labels_changed_during_sync: HashMap::new(),
                 fetches: if demo_mode { demo::fetches() } else { HashMap::new() },
                 poll_failures: 0,
+                save_failed: false,
                 low_budget: false,
                 retried_mergeability: HashSet::new(),
                 auto_requested: BTreeSet::new(),
@@ -972,7 +975,17 @@ impl Engine {
                     || candidate.pull_requests.iter().any(|pr| &pr.id == id)
             });
             let notifications = notifications(&state.stored, &mut candidate, epoch);
-            let persist_result = self.0.storage.save(&candidate);
+            // A sync that changed nothing but its own time writes nothing: a save rewrites the
+            // whole inbox and waits for the disk. `flush` saves the time at exit.
+            let synced_at = std::mem::replace(&mut candidate.synced_at, state.stored.synced_at);
+            let changed = candidate != state.stored;
+            candidate.synced_at = synced_at;
+            let persist_result = if changed || state.save_failed {
+                self.0.storage.save(&candidate)
+            } else {
+                Ok(())
+            };
+            state.save_failed = persist_result.is_err();
             state.stored = candidate;
             if let Err(error) = persist_result {
                 errors.push(error);
@@ -1128,7 +1141,17 @@ impl Engine {
 
     pub async fn dispatch(&self, action: &str, payload: Value) -> Result<Value, String> {
         match action {
-            "snapshot" => Ok(self.snapshot(&payload).await),
+            // The UI polls this. An inbox it has already seen answers null, so an idle window
+            // moves no list over IPC and redraws nothing.
+            "snapshot" => {
+                let mut snapshot = self.snapshot(&payload).await;
+                let stamp = stamp(&snapshot);
+                if payload["seen"].as_str() == Some(stamp.as_str()) {
+                    return Ok(Value::Null);
+                }
+                snapshot["stamp"] = json!(stamp);
+                Ok(snapshot)
+            }
             "refresh" => self.refresh().await.map(|_| json!(true)),
             "select" => {
                 let mut state = self.0.state.lock().await;
@@ -3055,6 +3078,8 @@ impl Engine {
             self.send_approval(&id).await;
         }
         let _in_flight = self.0.write_gate.lock().await;
+        // Syncs that changed nothing skipped their save, so the file can hold an older sync time.
+        let _ = self.0.storage.save(&self.0.state.lock().await.stored);
     }
 
     async fn perform_write(
@@ -3538,6 +3563,23 @@ fn field<'a>(payload: &'a Value, name: &str) -> Result<&'a str, String> {
         .as_str()
         .filter(|value| !value.trim().is_empty())
         .ok_or_else(|| format!("{name} is required."))
+}
+
+/// A hash of the value's JSON, taken without building the text.
+fn stamp(value: &Value) -> String {
+    struct Feed(std::hash::DefaultHasher);
+    impl std::io::Write for Feed {
+        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            std::hash::Hasher::write(&mut self.0, bytes);
+            Ok(bytes.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+    let mut feed = Feed(std::hash::DefaultHasher::new());
+    let _ = serde_json::to_writer(&mut feed, value);
+    format!("{:x}", std::hash::Hasher::finish(&feed.0))
 }
 
 async fn refresh_expired(expires: &mut Option<oneshot::Receiver<()>>) {
@@ -5925,6 +5967,49 @@ mod tests {
         pushed.updated_sha = "pushed".into();
         engine.begin_detail(&pushed).await.ok();
         assert!(engine.claim_resync(&pushed).await, "a new revision may sync");
+    }
+
+    #[tokio::test]
+    async fn a_snapshot_the_ui_has_seen_answers_null_until_the_inbox_changes() {
+        let engine = fixture();
+        let first = invoke(&engine, "snapshot", json!({})).await;
+        let seen = json!({"seen": first["stamp"]});
+        assert!(invoke(&engine, "snapshot", seen.clone()).await.is_null());
+        let id = engine.0.state.lock().await.stored.pull_requests[0].id.clone();
+        invoke(&engine, "select", json!({"id": id})).await;
+        let changed = invoke(&engine, "snapshot", seen).await;
+        assert_eq!(changed["selected"], id);
+        assert_ne!(changed["stamp"], first["stamp"]);
+    }
+
+    #[tokio::test]
+    async fn a_sync_that_changed_nothing_saves_nothing_until_exit() {
+        let fixture = OfflineFixture::new();
+        let engine = &fixture.engine;
+        let file = fixture.root.join("inbox.json");
+        let sync = |pr: PullRequest| {
+            let inbox = github::Inbox {
+                merged_nodes: Default::default(),
+                pull_requests: vec![pr],
+                avatar_url: None,
+                omissions: Default::default(),
+                page_failure: None,
+                rate_limit: None,
+            };
+            engine.finish_refresh(vec![(fixture.account.clone(), 0, Ok(inbox))])
+        };
+        sync(fixture.pr.clone()).await.unwrap();
+        fs::write(&file, "untouched").unwrap();
+        sync(fixture.pr.clone()).await.unwrap();
+        assert_eq!(fs::read(&file).unwrap(), b"untouched", "an unchanged sync rewrote the inbox");
+        engine.flush().await;
+        let synced_at = engine.0.state.lock().await.stored.synced_at;
+        assert!(synced_at.is_some());
+        assert_eq!(engine.0.storage.load().unwrap().synced_at, synced_at);
+
+        let renamed = PullRequest { title: "Renamed".into(), ..fixture.pr.clone() };
+        sync(renamed).await.unwrap();
+        assert_eq!(engine.0.storage.load().unwrap().pull_requests[0].title, "Renamed");
     }
 
     #[tokio::test]

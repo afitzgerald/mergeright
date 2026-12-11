@@ -260,13 +260,30 @@ fn app_menu(app: &AppHandle, selection: &[MenuItem<Wry>; 6]) -> tauri::Result<Me
 }
 
 fn open_tray(app: &AppHandle, anchor: Rect) -> tauri::Result<()> {
-    let Some(window) = app.get_webview_window(TRAY_WINDOW) else {
-        return Ok(());
+    // The panel is a whole web process, so the first click builds it. Its page asks for the
+    // state when it has loaded, and `desktop_tray_state` shows the panel then.
+    let (window, loaded) = match app.get_webview_window(TRAY_WINDOW) {
+        Some(window) => (window, true),
+        None => {
+            let page = WebviewUrl::App("tray-window.html".into());
+            let window = WebviewWindowBuilder::new(app, TRAY_WINDOW, page)
+                .title("MergeRight menu bar")
+                .inner_size(TRAY_WIDTH, 122.0)
+                .decorations(false)
+                .resizable(false)
+                .visible(false)
+                .focused(false)
+                .skip_taskbar(true)
+                .always_on_top(true)
+                .accept_first_mouse(true)
+                .build()?;
+            (window, false)
+        }
     };
     if window.is_visible()? {
         return window.hide();
     }
-    let state = desktop_tray_state(app.state::<Desktop>()).unwrap_or_default();
+    let state = tray_state(&app.state::<Desktop>());
     window.set_size(LogicalSize::new(TRAY_WIDTH, state.panel_height()))?;
     let point = anchor.position.to_physical::<f64>(window.scale_factor()?);
     let monitor = window.monitor_from_point(point.x, point.y)?;
@@ -285,6 +302,9 @@ fn open_tray(app: &AppHandle, anchor: Rect) -> tauri::Result<()> {
         x.round() as i32,
         (point.y + size.height).round() as i32,
     ))?;
+    if !loaded {
+        return Ok(());
+    }
     let _ = app.emit_to(TRAY_WINDOW, TRAY_EVENT, state);
     window.show()?;
     window.set_focus()
@@ -322,21 +342,6 @@ pub fn init(app: &mut App, demo: bool) -> tauri::Result<()> {
         action.set_enabled(false)?;
     }
     handle.set_menu(app_menu(handle, &selection_actions)?)?;
-    WebviewWindowBuilder::new(
-        handle,
-        TRAY_WINDOW,
-        WebviewUrl::App("tray-window.html".into()),
-    )
-    .title("MergeRight menu bar")
-    .inner_size(TRAY_WIDTH, 122.0)
-    .decorations(false)
-    .resizable(false)
-    .visible(false)
-    .focused(false)
-    .skip_taskbar(true)
-    .always_on_top(true)
-    .accept_first_mouse(true)
-    .build()?;
     let tray = TrayIconBuilder::with_id(TRAY_ID)
         .icon(Image::from_bytes(include_bytes!("../icons/menu.png"))?)
         .icon_as_template(true)
@@ -489,12 +494,21 @@ pub fn desktop_native_glass() -> bool {
 }
 
 #[tauri::command]
-pub fn desktop_tray_state(desktop: State<'_, Desktop>) -> Result<TrayState, String> {
-    let rendered = desktop.rendered.lock().map_err(|error| error.to_string())?;
-    Ok(rendered
+pub fn desktop_tray_state(window: WebviewWindow, desktop: State<'_, Desktop>) -> TrayState {
+    // The page of a panel built by a click has loaded: `open_tray` left the panel for it to show.
+    if window.label() == TRAY_WINDOW && !window.is_visible().unwrap_or(true) {
+        let _ = window.show().and_then(|()| window.set_focus());
+    }
+    tray_state(&desktop)
+}
+
+fn tray_state(desktop: &Desktop) -> TrayState {
+    let rendered = desktop.rendered.lock().ok();
+    rendered
         .as_ref()
+        .and_then(|rendered| rendered.as_ref())
         .map(|(tray, _)| tray.clone())
-        .unwrap_or_default())
+        .unwrap_or_default()
 }
 
 #[tauri::command]

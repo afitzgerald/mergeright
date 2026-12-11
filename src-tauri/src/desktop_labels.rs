@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::sync::Mutex;
 use tauri::{
-    App, AppHandle, Emitter, LogicalPosition, LogicalSize, Manager, State, WebviewUrl,
+    AppHandle, Emitter, LogicalPosition, LogicalSize, Manager, State, WebviewUrl,
     WebviewWindow, WebviewWindowBuilder, Window, WindowEvent,
 };
 
@@ -67,10 +67,8 @@ pub struct LabelAnchor {
     height: f64,
 }
 
-pub fn init(app: &mut App) -> tauri::Result<()> {
-    if app.get_webview_window(MAIN).is_none() {
-        return Ok(());
-    }
+/// Builds the hidden panel. Call it on the main thread.
+fn build(app: &AppHandle) -> tauri::Result<()> {
     let panel = WebviewWindowBuilder::new(app, PANEL, WebviewUrl::App("label-window.html".into()))
         .title("PR labels")
         .inner_size(WIDTH, HEIGHT + POINTER_HEIGHT)
@@ -84,7 +82,7 @@ pub fn init(app: &mut App) -> tauri::Result<()> {
         .accept_first_mouse(true)
         .build()?;
     let native = panel.ns_window()?.cast::<NSWindow>();
-    // The setup hook runs on the main thread while Tauri owns the window.
+    // This runs on the main thread while Tauri owns the window.
     if let Some(window) = unsafe { native.as_ref() } {
         window.setOpaque(false);
         window.setBackgroundColor(Some(&NSColor::clearColor()));
@@ -259,6 +257,24 @@ pub async fn desktop_label_open(
         );
     }
     let app = main.app_handle().clone();
+    // The panel is a whole web process, so the first picker builds it and waits for its page.
+    // The in-window picker opens instead if the panel cannot open or takes too long.
+    if app.get_webview_window(PANEL).is_none() {
+        let (send, receive) = tokio::sync::oneshot::channel();
+        let handle = app.clone();
+        app.run_on_main_thread(move || {
+            let _ = send.send(build(&handle).map_err(|error| error.to_string()));
+        })
+        .map_err(|error| error.to_string())?;
+        receive.await.map_err(|error| error.to_string())??;
+        let panel = app.state::<LabelPanel>();
+        for _ in 0..40 {
+            if panel.0.lock().is_ok_and(|state| state.ready) {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
+    }
     let (send, receive) = tokio::sync::oneshot::channel();
     app.clone()
         .run_on_main_thread(move || {

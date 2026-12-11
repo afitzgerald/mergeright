@@ -1,6 +1,6 @@
 // Pure helpers shared by detail.js (legacy renderer) and the Vue detail sections. They take the
 // detail state (ui/detail-state.js) as an argument, so Node tests can run them without Vue.
-import { escape, login } from "./markup.js";
+import { escape, login, sizedAvatar } from "./markup.js";
 
 export const tierIcons = ["merge", "conflict", "cross", "history", "bubble", "personPlus", "overdue", "clock", "eye", "more"];
 export const tierNames = [
@@ -55,7 +55,7 @@ export function avatar(name, initials, url) {
   let image = "";
   try {
     const href = new URL(url);
-    if (href.protocol === "https:" && !href.username && !href.password) image = `<img src="${escape(href.href)}" alt="" decoding="sync">`;
+    if (href.protocol === "https:" && !href.username && !href.password) image = `<img src="${escape(sizedAvatar(href))}" alt="" decoding="sync">`;
   } catch {
     // No avatar URL.
   }
