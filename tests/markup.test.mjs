@@ -29,11 +29,55 @@ test("preserves disclosure nesting and fenced code, without activating inline HT
     "<details><summary>Inner</summary>\n```html\n<!-- keep in code -->\n<details>literal</details>\n```\n</details>\n" +
     "</DETAILS>\nafter",
   );
-  assert.doesNotMatch(html, /hidden metadata|onclick=|<details[^>]+ open/);
-  assert.match(html, /^<p>before<\/p><details[^>]*><summary><strong>Outer<\/strong><\/summary>/);
-  assert.match(html, /<summary>Inner<\/summary><div><pre><code>&lt;!-- keep in code --&gt;\n&lt;details&gt;literal&lt;\/details&gt;/);
+  assert.doesNotMatch(html, /hidden metadata|onclick=/);
+  assert.match(html, /^<p>before<\/p><details class="md-disclosure" open><summary><strong>Outer<\/strong><\/summary>/);
+  assert.match(html, /<details class="md-disclosure"><summary>Inner<\/summary><div><pre><code>&lt;!-- keep in code --&gt;\n&lt;details&gt;literal&lt;\/details&gt;/);
   assert.match(html, /<\/details><\/div><\/details><p>after<\/p>$/);
   assert.match(markdown("<details>\nnever closes"), /never closes/);
+});
+
+test("only a disclosure's own open attribute expands it", () => {
+  const html = markdown(
+    '<details title="keep open if x > y" data-open="true">A</details>' +
+    '<details name="group" OPEN="">B</details><details title="x > y" open="open">C</details>',
+  );
+  assert.deepEqual(html.match(/<details[^>]*>/g), [
+    '<details class="md-disclosure">', '<details class="md-disclosure" open>', '<details class="md-disclosure" open>',
+  ]);
+});
+
+test("a screenshot table without outer pipes keeps its rows, captions and image attachments", () => {
+  const html = markdown([
+    "<details open>", "<summary>Previews</summary>", "",
+    "Example | Phone | Desktop", ":---|:---:|---:",
+    "Search | ![Small](https://example.test/phone) | ![Large](https://example.test/desktop)",
+    "**Edit** \\| save | <img src='https://example.test/edit' alt='Edit' onerror='bad()'> | [Notes](https://example.test/notes)",
+    "After the table.", "</details>",
+  ].join("\r\n"));
+  assert.match(html, /<thead><tr><th scope="col">Example<\/th><th scope="col">Phone<\/th><th scope="col">Desktop<\/th>/);
+  assert.match(html, /<tbody><tr><td>Search<\/td><td><figure class="md-media"/);
+  assert.match(html, /<td><strong>Edit<\/strong> \| save<\/td>/);
+  assert.deepEqual([...html.matchAll(/data-media-url="https:\/\/example.test\/(\w+)" data-media-kind="image" data-media-label="(\w+)"/g)]
+    .map(match => match.slice(1)), [["phone", "Small"], ["desktop", "Large"], ["edit", "Edit"]]);
+  assert.match(html, /data-external>Notes<\/a><\/td><\/tr><\/tbody><\/table><\/div><p>After the table\.<\/p>/);
+  assert.doesNotMatch(html, /onerror|<img/);
+});
+
+test("table images use the same safe destinations and code boundaries as standalone previews", () => {
+  const html = markdown([
+    "| Before | After |", "| --- | --- |",
+    "| **Screens** ![One](https://example.test/one) ![Two](https://example.test/two) | ![Blocked](http://example.test/blocked) |",
+    "| `![Literal](https://example.test/code)` | ![Bad](https://user:pass@example.test/private) |",
+  ].join("\n"));
+  assert.deepEqual(html.match(/data-media-url="[^"]*"/g), ['data-media-url="https://example.test/one"', 'data-media-url="https://example.test/two"']);
+  assert.match(html, /<strong>Screens<\/strong> <figure/);
+  assert.match(html, /<code>!\[Literal\]\(https:\/\/example.test\/code\)<\/code>/);
+  assert.doesNotMatch(html, /http:|user:pass|<img/);
+});
+
+test("ordinary pipes and mismatched separators do not start a table", () => {
+  const html = markdown("left | right\nrun A | B\n\none | two\n---|---|---\n\none \\| two\n---\n");
+  assert.doesNotMatch(html, /<table>/);
 });
 
 test("renders mixed list markers, headerless tables and rules", () => {
