@@ -39,7 +39,7 @@ An advisory you accept for now goes in `.cargo/audit.toml` as an `ignore` entry,
 ```sh
 npm --prefix web install --save-exact <package>@<version>   # .npmrc refuses releases under 3 days old
 Scripts/dependency_age.sh
-npm --prefix web run build && node --test 'tests/*.test.mjs' && CONTRACT_PORT=4250 npm --prefix web test
+node --test 'tests/*.test.mjs' && CONTRACT_PORT=4250 npm --prefix web test
 ```
 
 Versions are exact (`--save-exact`), so a lock refresh never moves a package by itself.
@@ -49,8 +49,7 @@ Versions are exact (`--save-exact`), so a lock refresh never moves a package by 
 ```sh
 (cd src-tauri && cargo update -p <crate>)          # or --precise <version>
 Scripts/dependency_age.sh                         # fails if anything new is under 72 hours old
-RUSTFLAGS="-D warnings" cargo check --manifest-path src-tauri/Cargo.toml --all-targets
-cargo test --manifest-path src-tauri/Cargo.toml
+RUSTFLAGS="-D warnings" cargo test --locked --manifest-path src-tauri/Cargo.toml
 ```
 
 If the age check fails, pin the crate back with `cargo update -p <crate> --precise <older version>` and try again once the release is old enough. CI denies warnings, so a deprecation in an update has to be fixed in the same change.

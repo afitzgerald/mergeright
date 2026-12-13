@@ -627,6 +627,7 @@ impl Engine {
         Some((widget_snapshot(&state), notices, refresh))
     }
 
+    #[cfg(any(target_os = "macos", target_os = "ios", test))]
     pub fn set_active(&self, active: bool) {
         let mut inactive_since = self.0.inactive_since.lock().unwrap();
         if active {
@@ -636,10 +637,12 @@ impl Engine {
         }
     }
 
+    #[cfg(any(target_os = "macos", target_os = "ios", test))]
     pub fn set_low_power(&self, low_power: bool) {
         self.0.low_power.store(low_power, Ordering::Relaxed);
     }
 
+    #[cfg(any(target_os = "macos", target_os = "ios", test))]
     pub fn set_suspended(&self, suspended: bool) {
         if self.0.suspended.swap(suspended, Ordering::Relaxed) && !suspended {
             self.0.poll_wake.notify_one();

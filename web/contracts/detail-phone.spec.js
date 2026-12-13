@@ -1,8 +1,6 @@
 import { expect, test } from "@playwright/test";
+import { openFixture } from "./open-fixture.js";
 
-const origin = "http://phone.test";
-// The Vite dev server (see playwright.config.js) serves the unbundled sources.
-const dev = process.env.CONTRACT_ORIGIN;
 const iphone = {
   viewport: { width: 390, height: 844 }, deviceScaleFactor: 3, isMobile: true, hasTouch: true,
   userAgent: "Mozilla/5.0 (iPhone; CPU iPhone OS 17_5 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.5 Mobile/15E148 Safari/604.1",
@@ -55,20 +53,7 @@ const fixture = platform => `
 </script>`;
 
 async function open(page, platform) {
-  await page.route("**/*", async route => {
-    const url = new URL(route.request().url());
-    if (url.origin !== origin) return route.abort();
-    if (url.pathname === "/") return route.fulfill({ contentType: "text/html", body: fixture(platform) });
-    if (url.pathname === "/favicon.ico") return route.fulfill({ status: 204 });
-    if (url.pathname === "/vue-shim.js") {
-      // Inline module scripts get no bare-import rewriting; reuse the optimized Vue URL a served module imports.
-      const source = await (await route.fetch({ maxRetries: 5, url: dev + "/detail-store.js" })).text();
-      const vue = source.match(/import \{ shallowReactive \} from "([^"]+)"/)[1];
-      return route.fulfill({ contentType: "text/javascript", body: `export * from ${JSON.stringify(vue)};` });
-    }
-    return route.fulfill({ response: await route.fetch({ maxRetries: 5, url: dev + url.pathname + url.search }) });
-  });
-  await page.goto(origin);
+  await openFixture(page, fixture(platform));
   await page.evaluate(() => window.opened);
 }
 

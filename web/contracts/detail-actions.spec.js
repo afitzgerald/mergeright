@@ -1,7 +1,6 @@
 import { expect, test } from "@playwright/test";
+import { openFixture } from "./open-fixture.js";
 
-const origin = "http://actions.test";
-const dev = process.env.CONTRACT_ORIGIN;
 // The pane with the action bar, security banner and merge sheet. The engine records writes and
 // the confirmation prompts on window so the tests can check what ran.
 const fixture = `
@@ -40,19 +39,7 @@ const fixture = `
 </script>`;
 
 async function open(page) {
-  await page.route("**/*", async route => {
-    const url = new URL(route.request().url());
-    if (url.origin !== origin) return route.abort();
-    if (url.pathname === "/") return route.fulfill({ contentType: "text/html", body: fixture });
-    if (url.pathname === "/favicon.ico") return route.fulfill({ status: 204 });
-    if (url.pathname === "/vue-shim.js") {
-      const source = await (await route.fetch({ maxRetries: 5, url: dev + "/detail-store.js" })).text();
-      const vue = source.match(/import \{ shallowReactive \} from "([^"]+)"/)[1];
-      return route.fulfill({ contentType: "text/javascript", body: `export * from ${JSON.stringify(vue)};` });
-    }
-    return route.fulfill({ response: await route.fetch({ maxRetries: 5, url: dev + url.pathname + url.search }) });
-  });
-  await page.goto(origin);
+  await openFixture(page, fixture);
   await page.evaluate(() => window.opened);
 }
 

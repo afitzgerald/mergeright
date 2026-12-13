@@ -2,18 +2,58 @@
 
 ## Build and test
 
-[docs/ui.md](docs/ui.md) describes how the interface is built and its design system.
+Run these commands from the repository root. Install web dependencies once per worktree
+and again when they change. Install the browsers on first use and after a Playwright
+upgrade. On Ubuntu, add `--with-deps` to the browser install command.
 
 ```sh
-cargo test --manifest-path src-tauri/Cargo.toml   # Rust engine
-node --test 'tests/*.test.mjs'                    # shared UI logic
+npm --prefix web ci
+(cd web && npx playwright install chromium webkit)
 ```
 
-Run both before you open a pull request. Vite builds `ui/` into `web/dist/`, and Tauri embeds
-`web/dist/`. Run `npm --prefix web ci` once. After that, `cargo tauri build` and `cargo tauri dev` run
-`npm --prefix web run build` for you. Plain `cargo check` and `cargo test` need `web/dist/` to exist,
-so run that build once first. `npm --prefix web test` runs the browser contracts in Chromium and
-WebKit; CI runs both engines on one Ubuntu runner.
+### While iterating
+
+Pick one [platform profile](web/contracts/platforms.js) that exercises the change.
+Match the file, profile and full test title. This builds the UI once and runs one
+case in each engine. Check for one pass in Chromium and one in WebKit.
+
+```sh
+pattern='iPhone the built app opens the inbox and switches buckets$'
+npm --prefix web test -- built-app.spec.js --grep "$pattern"
+```
+
+After editing only the test, reuse the same build and pattern.
+
+```sh
+npm --prefix web run test:contracts -- built-app.spec.js --grep "$pattern"
+```
+
+For Rust work, run `npm --prefix web run build` if `web/dist/` is missing or the UI
+has changed. Plain Cargo commands embed that build. `cargo tauri dev` and
+`cargo tauri build` run the UI build themselves.
+
+### Before finalizing
+
+For UI changes, run the full suite with one fresh build. Run the Node and Rust
+tests before opening a pull request. The Rust tests reuse the UI build.
+
+```sh
+npm --prefix web test
+node --test 'tests/*.test.mjs'
+RUSTFLAGS="-D warnings" cargo test --locked --manifest-path src-tauri/Cargo.toml
+```
+
+Verify shared UI behavior on Mac, Windows, Ubuntu, iPhone and Android in both
+engines. A shared case should produce ten passes. Use the
+[browser contracts](docs/ui.md#testing) for rendering and platform branches.
+For behavior that depends on a native API or WebView, run the relevant
+[native checks](docs/development.md#desktop-ui-smoke-tests) and report them separately.
+
+CI builds the UI once. Separate Ubuntu jobs run Chromium and WebKit against that build.
+The same files go to the macOS Rust tests, including the WKWebView integration test,
+and to `cargo check --all-targets` on Windows and Ubuntu. All three deny Rust warnings.
+The Node tests run once, independently of the UI build.
+
 [docs/development.md](docs/development.md) has the build commands for each platform.
 `docs/signing.md` covers code signing and TestFlight.
 
@@ -53,12 +93,9 @@ rsync -a --delete --exclude=target --exclude=Cargo.lock --exclude=.gitignore --e
 ```
 
 Update the exact dependency version in `src-tauri/Cargo.toml` and the release
-details above. Then run:
-
-```sh
-cargo test --manifest-path src-tauri/Cargo.toml
-node --test 'tests/*.test.mjs'
-```
+details above. Refresh the lock file with
+`cargo update --manifest-path src-tauri/Cargo.toml -p hunkwork`, then run the
+[final checks](#before-finalizing) against the new web and Rust files.
 
 Keep provider fetching and review state in MergeRight. GitHub already returns
 per-file patches; raw Git output can use `hunkwork::parse_git_diff` to produce the

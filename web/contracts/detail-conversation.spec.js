@@ -1,8 +1,8 @@
 import { readFileSync } from "node:fs";
 import { expect, test } from "@playwright/test";
+import { platforms } from "./platforms.js";
+import { openFixture } from "./open-fixture.js";
 
-const origin = "http://conversation.test";
-const dev = process.env.CONTRACT_ORIGIN;
 const detail = JSON.parse(readFileSync(new URL("../../tests/fixtures/conversation.json", import.meta.url), "utf8"));
 const fixture = (platform, data) => `
 <meta charset="utf-8">
@@ -33,20 +33,7 @@ const fixture = (platform, data) => `
 </script>`;
 
 async function open(page, platform, data = detail) {
-  await page.route("**/*", async route => {
-    const url = new URL(route.request().url());
-    if (url.protocol === "blob:") return route.continue();
-    if (url.origin !== origin) return route.abort();
-    if (url.pathname === "/") return route.fulfill({ contentType: "text/html", body: fixture(platform, data) });
-    if (url.pathname === "/favicon.ico") return route.fulfill({ status: 204 });
-    if (url.pathname === "/vue-shim.js") {
-      const source = await (await route.fetch({ maxRetries: 5, url: dev + "/detail-store.js" })).text();
-      const vue = source.match(/import \{ shallowReactive \} from "([^"]+)"/)[1];
-      return route.fulfill({ contentType: "text/javascript", body: `export * from ${JSON.stringify(vue)};` });
-    }
-    return route.fulfill({ response: await route.fetch({ maxRetries: 5, url: dev + url.pathname + url.search }) });
-  });
-  await page.goto(origin);
+  await openFixture(page, fixture(platform, data));
   await page.evaluate(() => window.opened);
 }
 
@@ -98,12 +85,8 @@ test("the phone conversation lists blockers, the counted history and the folded 
   await expect(pane.locator(".timeline-comment.quote-reply")).toHaveCount(2);
 });
 
-for (const [platform, agent, width] of [
-  ["Mac", "Macintosh", 1024], ["Windows", "Windows NT 10.0", 960], ["Ubuntu", "X11; Linux x86_64", 900],
-  ["iPhone", "iPhone", 390], ["Android", "Linux; Android", 412],
-]) test.describe(platform, () => {
-  const phone = platform === "iPhone" || platform === "Android";
-  test.use({ userAgent: `Mozilla/5.0 (${agent})`, viewport: { width, height: 900 }, isMobile: phone, hasTouch: phone });
+for (const [platform, profile] of Object.entries(platforms)) test.describe(platform, () => {
+  test.use(profile);
 
   test("the conversation shows and enlarges screenshots in expandable tables", async ({ page }) => {
     const assets = "https://github.com/user-attachments/assets";
@@ -121,7 +104,7 @@ for (const [platform, agent, width] of [
       return { mime: "image/png", base64: readFileSync(new URL(`../../docs/screenshots/${name}.png`, import.meta.url), "base64") };
     });
     await open(page, null, { pr: detail.pr, preferences: detail.preferences, body });
-    if (phone) await page.locator(".description-card .description-toggle").click();
+    if (profile.isMobile) await page.locator(".description-card .description-toggle").click();
     const groups = page.locator(".markdown .md-disclosure");
     await expect(groups.first()).toHaveJSProperty("open", true);
     await expect(groups.last()).toHaveJSProperty("open", false);
@@ -134,7 +117,7 @@ for (const [platform, agent, width] of [
     expect(await table.evaluate(element => element.scrollWidth <= element.clientWidth + 1)).toBe(true);
 
     const enlarge = table.getByRole("button", { name: "Enlarge Files" });
-    if (phone) await enlarge.tap();
+    if (profile.isMobile) await enlarge.tap();
     else await enlarge.click();
     const viewer = page.getByRole("dialog", { name: "Files" });
     await expect(viewer.getByRole("img")).toBeVisible();

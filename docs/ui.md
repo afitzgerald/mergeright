@@ -47,12 +47,20 @@ Both are off by default.
 
 ## Testing
 
+See [Build and test](../CONTRIBUTING.md#build-and-test) for setup, a focused run and
+the full checks. Set `CONTRACT_PORT` to a free port when running multiple worktrees.
+
+CI runs one Ubuntu job per Playwright project. Chromium covers the rendering engine used by WebView2 and Android WebView. WebKit covers WKWebView and WebKitGTK. Within each engine, [platform profiles](../web/contracts/platforms.js) select the Mac, Windows, Ubuntu, iPhone and Android layouts through the user agent, viewport and touch settings.
+
+The [inbox smoke test](../web/contracts/built-app.spec.js) serves the same `web/dist/` files that Tauri embeds. It stubs the Tauri bridge and switches buckets on all five profiles. The component contracts load individual Vue files from the Vite development server.
+
+To check a shared case on all five profiles in both engines, run the file against
+the current build. Add `--project=webkit` or `--project=chromium` to isolate a rendering issue.
+
 ```sh
-npm --prefix web ci && npm --prefix web run build
-node --test 'tests/*.test.mjs'                 # logic, in Node
-CONTRACT_PORT=4250 npm --prefix web test      # components in Chromium and WebKit (web/contracts/)
+CONTRACT_PORT=4250 npm --prefix web run test:contracts -- built-app.spec.js
 ```
 
-The contracts' Playwright projects are browser engines (`chromium`, `webkit`), not operating systems. CI runs both on one Ubuntu runner. Screenshots for review come from local runs; see [CONTRIBUTING.md](../CONTRIBUTING.md#screenshots-for-ui-changes).
+Screenshots for review come from local runs. See [CONTRIBUTING.md](../CONTRIBUTING.md#screenshots-for-ui-changes).
 
 The desktop smoke suite in [development.md](development.md#desktop-ui-smoke-tests) drives the built app.
