@@ -71,6 +71,11 @@
 .md-table th { padding-bottom: 5px; font-size: 0.94em; font-weight: 600; }
 .md-table thead + tbody tr:first-child td,
 .md-table tbody tr + tr td { padding-top: 5px; }
+.md-table table:has(.md-media) { width: 100%; overflow-wrap: normal; }
+.md-table table:has(.md-media) td { vertical-align: middle; padding-block: 6px; }
+.md-table table:has(.md-media) tbody tr + tr { border-top: 1px solid var(--md-shade); }
+.md-table .md-media { margin: 0; }
+.md-table .media-enlarge { margin-inline: auto; }
 :is(.markdown, .file-preview-markdown) blockquote {
   padding-inline-start: 8px;
   border-inline-start: 3px solid color-mix(in srgb, var(--md-secondary) 40%, transparent);

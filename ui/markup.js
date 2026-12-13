@@ -30,12 +30,13 @@ const knownTag = /<\/?(?:img|br|hr|p|div|span|a|pre|kbd|sub|sup|summary|details|
 const inlineToken = /\\(?<escaped>[!"#$%&'()*+,\-./:;<=>?@[\]\\^_`{|}~])|(?<ticks>`+)(?<code>[^\n]+?)\k<ticks>(?!`)|(?<image>!)?\[(?<label>(?:\\.|[^\]\\\n])*)\]\((?<href><[^<>\n]+>|(?:\\.|[^()\s\\]|\([^()\n]*\))+)\)|(?<marker>\*{1,3}|(?<![\p{L}\p{N}])_{1,3}|~~)(?!\s)(?<emphasis>[^ \n](?:[^\n]*?\S)?)\k<marker>(?![*_~])|<(?<autolink>https:\/\/[^\s<>]+)>|(?<url>https:\/\/[^\s<>"'`*]+)/gu;
 
 function attribute(tag, name) {
-  const pattern = new RegExp(`\\s${name}\\s*=\\s*(?:"([^"]*)"|'([^']*)')`, "i");
-  const match = pattern.exec(tag);
-  return match?.[1] ?? match?.[2];
+  // Read whole attributes so a word inside a quoted value cannot open a disclosure.
+  for (const [, key, double, single, bare] of tag.matchAll(/\s([^\s=/>]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+)))?/g)) {
+    if (key.toLowerCase() === name) return double ?? single ?? bare ?? "";
+  }
 }
 
-function inline(source, depth = 0, links = true) {
+function inline(source, { depth = 0, links = true, allowImages = false } = {}) {
   if (depth >= 10) return escape(source);
   // Lower only the tags below. Everything else is escaped beside the text.
   const normalized = source.split(/(`+[^\n]+?`+)/g).map((part, index) => index % 2 ? part : part
@@ -58,11 +59,13 @@ function inline(source, depth = 0, links = true) {
     else if (code !== undefined) {
       const text = /^ .* $/.test(code) && code.trim() ? code.slice(1, -1) : code;
       html += `<code>${escape(text)}</code>`;
+    } else if (image && allowImages) {
+      html += renderMedia(match[0], "image");
     } else if (href !== undefined) {
-      const name = inline(label, depth + 1, false);
+      const name = inline(label, { depth: depth + 1, links: false });
       html += links && !image ? markdownLink(name, href.replace(/^<|>$/g, "")) : name;
     } else if (marker) {
-      const content = inline(emphasis, depth + 1, links);
+      const content = inline(emphasis, { depth: depth + 1, links });
       if (marker === "~~") html += `<del>${content}</del>`;
       else if (marker.length === 3) html += `<strong><em>${content}</em></strong>`;
       else if (marker.length === 2) html += `<strong>${content}</strong>`;
@@ -81,7 +84,7 @@ function inline(source, depth = 0, links = true) {
 }
 
 export function inlineMarkdownWithoutLinks(text) {
-  return inline(text, 0, false);
+  return inline(text, { links: false });
 }
 
 export function quoteReply(text, draft = "") {
@@ -98,6 +101,7 @@ export function quoteReply(text, draft = "") {
 const listLine = /^([ \t]*)([-*+]|\d+[.)])[ \t]+(.*)$/;
 const headingLine = /^(#{1,6})[ \t]+(.+)$/;
 const ruleLine = /^(?:(?:-[ \t]*){3,}|(?:\*[ \t]*){3,}|(?:_[ \t]*){3,}|<hr\s*\/?>)$/i;
+const tablePipe = /(?<!\\)\|/;
 const attachmentURL = /^https:\/\/github\.com\/user-attachments\/assets\/[0-9a-z-]+$/i;
 // A video file linked on a line of its own, as Linear writes an uploaded screen recording.
 const videoLink = /^\[([^\]]*)\]\((https:\/\/[^)\s]+)\)$/;
@@ -110,13 +114,17 @@ const linkedVideo = (text) => {
   if (videoFile.test(label) || videoFile.test(path)) return { label, url };
 };
 
-function blockKind(line) {
+function blockKind(line, next) {
   const text = line.trim();
   if (!text) return "blank";
   if (headingLine.test(text)) return "heading";
   if (ruleLine.test(text)) return "rule";
   if (/^>\s*/.test(text)) return "quote";
   if (listLine.test(line)) return "list";
+  if (tablePipe.test(text) && next?.includes("|")) {
+    const separators = tableCells(next);
+    if (separators.every(cell => /^:?-+:?$/.test(cell)) && separators.length === tableCells(text).length) return "tableHeader";
+  }
   if (text.startsWith("|")) return "table";
   if (/^!\[.*\]\(.+\)$|^<img\s/i.test(text)) return "image";
   if (attachmentURL.test(text) || /^<video\s/i.test(text) || linkedVideo(text)) return "video";
@@ -162,13 +170,13 @@ function listMarkup(items, depth = 0) {
 }
 
 function tableCells(line) {
-  return line.trim().replace(/^\||(?<!\\)\|$/g, "").split(/(?<!\\)\|/).map(cell => cell.trim());
+  return line.trim().replace(/^\||(?<!\\)\|$/g, "").split(tablePipe).map(cell => cell.trim());
 }
 
-function renderTable(lines) {
+function renderTable(lines, hasHeader) {
   const rows = lines.map(tableCells);
-  const hasHeader = rows.length > 1 && rows[1].every(cell => /^:?-+:?$/.test(cell));
-  const row = (cells, tag) => `<tr>${cells.map(cell => `<${tag}${tag === "th" ? ' scope="col"' : ""}>${inline(cell)}</${tag}>`).join("")}</tr>`;
+  const content = cell => /^<img\s[^>]*>$/i.test(cell) ? renderMedia(cell, "image") : inline(cell, { allowImages: true });
+  const row = (cells, tag) => `<tr>${cells.map(cell => `<${tag}${tag === "th" ? ' scope="col"' : ""}>${content(cell)}</${tag}>`).join("")}</tr>`;
   return `<div class="md-table" role="region" aria-label="Table" tabindex="0"><table>${hasHeader ? `<thead>${row(rows[0], "th")}</thead>` : ""}<tbody>${rows.slice(hasHeader ? 2 : 0).map(cells => row(cells, "td")).join("")}</tbody></table></div>`;
 }
 
@@ -193,20 +201,24 @@ function renderLines(source) {
   const lines = source.split("\n");
   const blocks = [];
   for (let start = 0; start < lines.length;) {
-    const line = lines[start].trim();
-    const kind = blockKind(lines[start++]);
+    const first = start++;
+    const line = lines[first].trim();
+    const kind = blockKind(lines[first], lines[start]);
     if (kind === "blank") continue;
     if (kind === "heading") {
       const [, marker, text] = headingLine.exec(line);
       blocks.push(`<h${marker.length} class="md-heading">${inline(text.replace(/[ \t]+#+$/, ""))}</h${marker.length}>`);
     } else if (kind === "rule") blocks.push("<hr>");
     else if (kind === "image" || kind === "video") blocks.push(renderMedia(line, kind));
-    else {
-      const first = start - 1;
-      while (start < lines.length && blockKind(lines[start]) === kind) start++;
+    else if (kind === "tableHeader" || kind === "table") {
+      // Without a separator row, keep the leading pipe requirement for headerless tables.
+      const row = kind === "tableHeader" ? tablePipe : /^\s*\|/;
+      while (start < lines.length && row.test(lines[start])) start++;
+      blocks.push(renderTable(lines.slice(first, start), kind === "tableHeader"));
+    } else {
+      while (start < lines.length && blockKind(lines[start], lines[start + 1]) === kind) start++;
       const group = lines.slice(first, start);
       if (kind === "list") blocks.push(renderList(group));
-      else if (kind === "table") blocks.push(renderTable(group));
       else if (kind === "quote") blocks.push(`<blockquote>${inline(group.map(line => line.trim().replace(/^>\s?/, "")).join("\n"))}</blockquote>`);
       else {
         const text = inline(group.map(line => line.trim()).join("\n"));
@@ -220,7 +232,7 @@ function renderLines(source) {
 function markdownTokens(source) {
   const tokens = [];
   const disclosures = [];
-  const boundaries = /<!--[\s\S]*?-->|^ {0,3}(?<fence>`{3,}|~{3,})(?<hint>[^\n]*)(?:\n|$)|(?<details><\/?details(?=[\s>])[^>]*>)/gim;
+  const boundaries = /<!--[\s\S]*?-->|^ {0,3}(?<fence>`{3,}|~{3,})(?<hint>[^\n]*)(?:\n|$)|(?<details><\/?details(?=[\s>])(?:[^<>"']|"[^"]*"|'[^']*')*>)/gim;
   let cursor = 0;
   let match;
   while ((match = boundaries.exec(source))) {
@@ -238,7 +250,7 @@ function markdownTokens(source) {
       if (opened) opened.close = tokens.length;
       tokens.push({});
     } else if (details) {
-      const opened = { disclosure: true };
+      const opened = { disclosure: true, open: attribute(details, "open") !== undefined };
       tokens.push(opened);
       disclosures.push(opened);
     }
@@ -279,7 +291,7 @@ function renderTokens(tokens, start, end, depth = 0, firstText = undefined) {
       const beginning = tokens[index + 1]?.text;
       const summary = beginning && /^\s*<summary\b[^>]*>([\s\S]*?)<\/summary\s*>/i.exec(beginning);
       const body = renderTokens(tokens, index + 1, token.close, depth + 1, summary ? beginning.slice(summary[0].length) : undefined);
-      html += `<details class="md-disclosure"><summary>${inline(summary?.[1].trim() || "Details")}</summary><div>${body}</div></details>`;
+      html += `<details class="md-disclosure"${token.open ? " open" : ""}><summary>${inline(summary?.[1].trim() || "Details")}</summary><div>${body}</div></details>`;
       index = token.close;
     }
   }

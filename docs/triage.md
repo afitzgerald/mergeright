@@ -347,6 +347,8 @@ The widget adds "as of HH:MM" once its snapshot is 30 minutes old.
   since (a commit landed after it, or all its threads resolved) says "Answered since - stands
   until <reviewer> reviews again". Unresolved threads follow, then the timeline. On desktop,
   thread cards fit the pane. Comments wrap and long diff lines scroll within the diff snippet.
+  In descriptions and comments, sections marked `<details open>` start expanded. Images in
+  Markdown tables open in the same viewer as standalone images.
 - **Files** - a file the base branch also changed since the fork carries a "conflict is likely"
   mark (`baseChangedPaths`).
 - **Team progress** (`n/m team`) - drawn from `teamApproval`. Only the demo supplies it. The live
