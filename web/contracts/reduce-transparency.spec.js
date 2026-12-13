@@ -1,8 +1,6 @@
 import { expect, test } from "@playwright/test";
+import { openFixture } from "./open-fixture.js";
 
-const origin = "http://transparency.test";
-// The Vite dev server (see playwright.config.js) serves the unbundled sources.
-const dev = process.env.CONTRACT_ORIGIN;
 const iphone = "Mozilla/5.0 (iPhone; CPU iPhone OS 17_5 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.5 Mobile/15E148 Safari/604.1";
 
 // WebKit has no prefers-reduced-transparency, so on the Mac and iPhone src-tauri/src/reduce_transparency.m
@@ -24,19 +22,7 @@ const fixture = component => `
 </script>`;
 
 async function open(page, component) {
-  await page.route("**/*", async route => {
-    const url = new URL(route.request().url());
-    if (url.origin !== origin) return route.abort();
-    if (url.pathname === "/") return route.fulfill({ contentType: "text/html", body: fixture(component) });
-    if (url.pathname === "/favicon.ico") return route.fulfill({ status: 204 });
-    if (url.pathname === "/vue-shim.js") {
-      const source = await (await route.fetch({ maxRetries: 5, url: dev + "/detail-store.js" })).text();
-      const vue = source.match(/import \{ shallowReactive \} from "([^"]+)"/)[1];
-      return route.fulfill({ contentType: "text/javascript", body: `export * from ${JSON.stringify(vue)};` });
-    }
-    return route.fulfill({ response: await route.fetch({ maxRetries: 5, url: dev + url.pathname + url.search }) });
-  });
-  await page.goto(origin);
+  await openFixture(page, fixture(component));
   await page.waitForFunction(() => window.ready);
 }
 

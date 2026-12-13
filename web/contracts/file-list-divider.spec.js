@@ -1,8 +1,6 @@
 import { expect, test } from "@playwright/test";
+import { openFixture } from "./open-fixture.js";
 
-const origin = "http://files.test";
-// The Vite dev server (see playwright.config.js) serves the unbundled sources.
-const dev = process.env.CONTRACT_ORIGIN;
 const fixture = `
 <style>
   body { margin: 0; }
@@ -35,13 +33,7 @@ const fixture = `
 async function open(page, stored) {
   await page.setViewportSize({ width: 1200, height: 500 });
   await page.addInitScript(value => { window.stored = value; }, stored);
-  await page.route(`${origin}/**`, async route => {
-    const path = new URL(route.request().url()).pathname;
-    if (path === "/") return route.fulfill({ contentType: "text/html", body: fixture });
-    if (path === "/favicon.ico") return route.fulfill({ status: 204 });
-    return route.fulfill({ response: await route.fetch({ maxRetries: 5, url: dev + path + new URL(route.request().url()).search }) });
-  });
-  await page.goto(origin);
+  await openFixture(page, fixture);
   await page.waitForFunction(() => window.ready);
 }
 

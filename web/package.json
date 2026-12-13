@@ -4,7 +4,8 @@
   "type": "module",
   "scripts": {
     "build": "vite build",
-    "test": "playwright test"
+    "test": "npm run build && npm run test:contracts --",
+    "test:contracts": "playwright test"
   },
   "devDependencies": {
     "@mermaid-js/tiny": "12.4.1",

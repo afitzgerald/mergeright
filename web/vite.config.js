@@ -33,13 +33,6 @@ const plain = {
   },
 };
 
-// Playwright reuses keep-alive sockets for the contracts' route.fetch calls, and Node closes an idle one after
-// 5 s, so a burst of requests races the close (ECONNRESET, EPIPE) and fails a random few tests. Keep them open.
-const keepAlive = {
-  name: "keep-alive",
-  configureServer: server => { if (server.httpServer) server.httpServer.keepAliveTimeout = 120_000; },
-};
-
 export default defineConfig({
   root: ui,
   cacheDir: resolve(webDir, "node_modules/.vite"),
@@ -48,6 +41,7 @@ export default defineConfig({
   resolve: {
     dedupe: ["vue", "reka-ui"],
     alias: [
+      { find: "/vue-shim.js", replacement: resolve(webDir, "contracts/vue-shim.js") },
       ...["vue", "reka-ui"].map(name => ({ find: new RegExp(`^${name}$`), replacement: resolve(webDir, "node_modules", name) })),
       { find: /^glass-controls$/, replacement: controls },
       { find: /^glass-controls\//, replacement: `${dirname(controls)}/` },
@@ -58,7 +52,7 @@ export default defineConfig({
   optimizeDeps: { include: ["reka-ui"] },
   // The contracts serve the linked package from outside ui/.
   server: { fs: { allow: [resolve(webDir, "..")] } },
-  plugins: [vue(), plain, keepAlive],
+  plugins: [vue(), plain],
   build: {
     outDir: resolve(webDir, "dist"),
     emptyOutDir: true,

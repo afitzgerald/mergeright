@@ -1,6 +1,4 @@
-# Runs the Rust and UI tests on every pull request and every push to main.
-# The crate links macOS frameworks, so it builds only on a macOS runner. The web UI tests target
-# browser engines, not operating systems, so they run Chromium and WebKit on one Ubuntu runner.
+# Build the UI once for all three desktops and both browser engines.
 name: CI
 
 on:
@@ -17,41 +15,105 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  ui-build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - run: npm --prefix web ci
+      - run: npm --prefix web run build
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ui-dist
+          path: web/dist/
+          if-no-files-found: error
+          overwrite: true
+
+  # The integration test exercises the native Reduce Transparency bridge in WKWebView.
   test:
+    needs: ui-build
     runs-on: macos-latest
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: ui-dist
+          path: web/dist
 
-      # Tauri embeds web/dist/ at compile time, so cargo needs it first.
-      - name: Build the web UI
-        run: npm --prefix web ci && npm --prefix web run build
-
-      # The zero-warnings rule as an exit code. `cargo check` reports every warning without the
-      # cost of linking.
-      - name: Warnings are errors
+      # The default test run covers the library, binary, integration tests and doctests.
+      # A separate check or doctest run recompiles the app after Tauri writes its assets.
+      - name: Rust tests
         env:
           RUSTFLAGS: -D warnings
-        run: cargo check --manifest-path src-tauri/Cargo.toml --all-targets
+        run: cargo test --locked --manifest-path src-tauri/Cargo.toml
 
-      - name: Rust tests
-        run: cargo test --manifest-path src-tauri/Cargo.toml
-
-  web:
-    runs-on: ubuntu-latest
-    timeout-minutes: 30
+  # macOS never compiles the Windows and Linux platform code.
+  desktop:
+    needs: ui-build
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-24.04, windows-2025]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 40
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Install Ubuntu build dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential cmake file pkg-config libwebkit2gtk-4.1-dev \
+            libssl-dev libayatana-appindicator3-dev librsvg2-dev libsecret-1-dev
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: ui-dist
+          path: web/dist
+      - name: Check all Rust targets
+        env:
+          RUSTFLAGS: -D warnings
+        run: cargo check --locked --manifest-path src-tauri/Cargo.toml --all-targets
 
-      - name: Install the web dependencies and browsers
-        run: npm --prefix web ci && cd web && npx playwright install --with-deps chromium webkit
+  ui-logic:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - run: node --test 'tests/*.test.mjs'
 
-      - name: UI tests
-        run: node --test 'tests/*.test.mjs'
-
-      # Both Playwright projects: chromium (WebView2, Android) and webkit (WKWebView, WebKitGTK).
+  browser:
+    needs: ui-build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        engine: [chromium, webkit]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - run: npm --prefix web ci
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: ui-dist
+          path: web/dist
+      - name: Install the browser
+        working-directory: web
+        run: npx playwright install --with-deps --only-shell ${{ matrix.engine }}
       - name: Browser contracts
-        run: npm --prefix web test
+        working-directory: web
+        run: npm run test:contracts -- --project=${{ matrix.engine }}
+
+  # Preserve the web check even when the build fails and the browser jobs are skipped.
+  web:
+    if: always()
+    needs: [ui-logic, browser]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - env:
+          LOGIC_RESULT: ${{ needs.ui-logic.result }}
+          BROWSER_RESULT: ${{ needs.browser.result }}
+        run: test "$LOGIC_RESULT" = success && test "$BROWSER_RESULT" = success
 
   # Nothing under 72 hours old gets in: a crate that Cargo.lock adds or changes, or an action
   # in a workflow. Actions must also be pinned to a commit SHA. See Scripts/dependency_age.sh.
@@ -64,7 +126,7 @@ jobs:
           fetch-depth: 0
 
       - name: Install ripgrep
-        run: sudo apt-get install -y ripgrep
+        run: sudo apt-get update && sudo apt-get install -y ripgrep
 
       - name: Check dependency age
         env:

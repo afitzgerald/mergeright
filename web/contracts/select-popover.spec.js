@@ -1,8 +1,6 @@
 import { expect, test } from "@playwright/test";
+import { openFixture } from "./open-fixture.js";
 
-const origin = "http://select.test";
-// The Vite dev server (see playwright.config.js) serves the unbundled sources.
-const dev = process.env.CONTRACT_ORIGIN;
 // A settings picker (draws its own glyph), a ticket menu (an invisible select over its text) and the commit picker.
 const fixture = `
 <meta charset="utf-8">
@@ -35,19 +33,7 @@ test.use({ viewport: { width: 520, height: 420 } });
 
 async function open(page, colorScheme) {
   await page.emulateMedia({ colorScheme });
-  await page.route("**/*", async route => {
-    const url = new URL(route.request().url());
-    if (url.origin !== origin) return route.abort();
-    if (url.pathname === "/") return route.fulfill({ contentType: "text/html", body: fixture });
-    if (url.pathname === "/favicon.ico") return route.fulfill({ status: 204 });
-    if (url.pathname === "/vue-shim.js") {
-      const source = await (await route.fetch({ maxRetries: 5, url: dev + "/detail-store.js" })).text();
-      const vue = source.match(/import \{ shallowReactive \} from "([^"]+)"/)[1];
-      return route.fulfill({ contentType: "text/javascript", body: `export * from ${JSON.stringify(vue)};` });
-    }
-    return route.fulfill({ response: await route.fetch({ maxRetries: 5, url: dev + url.pathname + url.search }) });
-  });
-  await page.goto(origin);
+  await openFixture(page, fixture);
   await page.waitForFunction(() => window.ready);
 }
 

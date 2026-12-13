@@ -1,8 +1,5 @@
 import { expect, test } from "@playwright/test";
-
-const origin = "http://sidebar-shelf.test";
-// The Vite dev server (see playwright.config.js) serves the unbundled sources.
-const dev = process.env.CONTRACT_ORIGIN;
+import { openFixture } from "./open-fixture.js";
 
 // The desktop sidebar's rail and hover shelf, wired by ui/sidebar-shelf.js the way app.js does: the snapshot's
 // compactSidebar sets data-compact, a resting mouse opens data-shelf (and body.shelf-open), and the hover setting,
@@ -32,14 +29,7 @@ const shelfOpen = page => page.evaluate(() => document.body.classList.contains("
 const change = (page, edit) => page.evaluate(edit => { eval(edit); window.bound.sync(); }, edit);
 
 test.beforeEach(async ({ page }) => {
-  await page.route("**/*", async route => {
-    const url = new URL(route.request().url());
-    if (url.origin !== origin) return route.abort();
-    if (url.pathname === "/") return route.fulfill({ contentType: "text/html", body: fixture });
-    if (url.pathname === "/favicon.ico") return route.fulfill({ status: 204 });
-    return route.fulfill({ response: await route.fetch({ maxRetries: 5, url: dev + url.pathname + url.search }) });
-  });
-  await page.goto(origin);
+  await openFixture(page, fixture);
   await page.waitForFunction(() => window.ready);
   // Park the pointer outside the sidebar so the first move into it is a real pointerenter.
   await page.mouse.move(600, 200);

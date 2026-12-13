@@ -2,6 +2,26 @@
 
 This page has the build, run, test and release commands for each platform. [CONTRIBUTING.md](../CONTRIBUTING.md) has the conventions for changes and pull requests.
 
+## Local development
+
+Install Node.js and npm. Run the commands from the repository root so Tauri finds
+`web/package.json`. Run `npm --prefix web ci` once per worktree and again after
+dependency changes. The Tauri CLI builds the web UI automatically.
+
+For UI work, [run one focused case per engine](../CONTRIBUTING.md#while-iterating).
+Use `npm --prefix web test` for a fresh build and both full browser suites.
+After editing only tests, `npm --prefix web run test:contracts` reuses `web/dist/`.
+
+To build the desktop binary locally, install Rust and the platform prerequisites
+below. Reuse the UI from the browser run or run `npm --prefix web run build` first.
+Keep the same Rust flags as the tests so Cargo can reuse compiled dependencies.
+
+```sh
+RUSTFLAGS="-D warnings" cargo build --locked --manifest-path src-tauri/Cargo.toml
+```
+
+Follow the [final checks](../CONTRIBUTING.md#before-finalizing) before opening a pull request.
+
 ## Build and publish desktop releases
 
 On your Mac, run `./desktop` to build all five packages and the Android APK locally. Run
@@ -147,7 +167,6 @@ Use the [ChromeDriver](https://googlechromelabs.github.io/chrome-for-testing/) t
 ```sh
 export JAVA_HOME="/Applications/Android Studio.app/Contents/jbr/Contents/Home"
 export ANDROID_HOME="$HOME/Library/Android/sdk" NDK_HOME="$ANDROID_HOME/ndk/<version>"
-npm --prefix web ci   # once; run the build from the repository root so Tauri finds web/package.json
 MERGERIGHT_ANDROID_DEMO=1 cargo tauri android build --debug --apk --target aarch64
 # If Gradle reports "Unresolved reference 'TauriActivity'" in a new checkout with kache:
 #   cargo clean --manifest-path src-tauri/Cargo.toml --target aarch64-linux-android -p tauri
