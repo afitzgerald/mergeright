@@ -1,6 +1,7 @@
 use crate::{
     github,
     model::{now as epoch, Account},
+    platform::CredentialRenewal,
     storage,
 };
 use reqwest::{header, StatusCode};
@@ -188,9 +189,11 @@ impl Credentials {
         }
         let refresh_token = rotation.refresh_token.clone();
         let account_id = account.id.clone();
+        let renewal = CredentialRenewal::begin();
         // A cancelled UI request or an expired background sync must not interrupt rotation
         // between GitHub consuming the old refresh token and us saving the new pair.
         tokio::spawn(async move {
+            let _renewal = renewal;
             let refreshed = exchange(credential.client_id, refresh_token).await?;
             let access = refreshed.access_token.clone();
             slot.unsaved = Some(refreshed);

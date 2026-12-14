@@ -35,6 +35,28 @@ func configureBackgroundRefresh(_ configured: Bool) {
     Task { @MainActor in Platform.shared.configureRefresh(configured) }
 }
 
+private final class RenewalTask: @unchecked Sendable { var id = UIBackgroundTaskIdentifier.invalid }
+
+// Rust calls this before it spends a single-use GitHub refresh token, so iOS keeps the app
+// running until the new token pair is saved.
+@_cdecl("mergeright_ios_begin_credential_renewal")
+func beginCredentialRenewal() -> UInt {
+    DispatchQueue.main.sync {
+        let task = RenewalTask()
+        task.id = UIApplication.shared.beginBackgroundTask(withName: "Renew GitHub access") {
+            UIApplication.shared.endBackgroundTask(task.id)
+        }
+        return UInt(bitPattern: task.id.rawValue)
+    }
+}
+
+@_cdecl("mergeright_ios_end_credential_renewal")
+func endCredentialRenewal(_ task: UInt) {
+    DispatchQueue.main.async {
+        UIApplication.shared.endBackgroundTask(UIBackgroundTaskIdentifier(rawValue: Int(bitPattern: task)))
+    }
+}
+
 @_cdecl("mergeright_ios_open_url")
 func openPlatformURL(_ rawURL: UnsafePointer<CChar>) {
     guard let url = URL(string: String(cString: rawURL)) else { return }
