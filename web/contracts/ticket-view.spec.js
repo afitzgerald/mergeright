@@ -6,6 +6,7 @@ const fixture = `
 <link rel="stylesheet" href="/app.css">
 <link rel="stylesheet" href="/review.css">
 <link rel="stylesheet" href="/ticket.css">
+<link rel="stylesheet" href="/markup.css">
 <style>#app { display: flex; } #app > .detail { flex: 1; } .review-content { height: 320px; overflow: auto; }</style>
 <div id="app"></div>
 <script type="module">
@@ -21,6 +22,7 @@ const fixture = `
   createApp(DetailPane).mount("#app");
   const fixture = ${JSON.stringify(discussion)};
   let issue = structuredClone(fixture);
+  if (params.has("wide")) issue.comments.nodes[0].body = "A paragraph long enough that it must wrap inside the card on a phone.\\n\\n| Setting (key) | Applies to | Another wide column | One more column |\\n| --- | --- | --- | --- |\\n| Rate limit (ratelimit) | web, mobile | long cell text here | more long cell text |";
   const writes = window.writes = [];
   window.reads = 0;
   window.copies = [];
@@ -146,6 +148,19 @@ test("native fields edit only the selected property and support completion and d
     { stateId: "todo" }, { stateId: "completed" }, { stateId: "todo" }, { assigneeId: "c" }, { assigneeId: null },
     ["linear:subscribe", "c"], { dueDate: "2026-12-27" }, { dueDate: null },
   ]);
+});
+
+test("a wide table scrolls inside a phone comment instead of widening the card", async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  const ticket = await open(page, "?platform=mobile&wide");
+  const table = ticket.locator(".ticket-comment .md-table").first();
+  await expect(table).toBeVisible();
+  const fits = await ticket.locator(".ticket-thread").first().evaluate(thread => {
+    const limit = thread.getBoundingClientRect().right;
+    return Array.from(thread.querySelectorAll(".markdown, .markdown p, .md-table"), node => node.getBoundingClientRect().right <= limit + 0.5);
+  });
+  expect(fits.every(Boolean)).toBe(true);
+  expect(await table.evaluate(element => element.scrollWidth > element.clientWidth)).toBe(true);
 });
 
 for (const platform of ["mac", "mobile"]) {
