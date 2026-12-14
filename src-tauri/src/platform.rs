@@ -133,6 +133,16 @@ pub(crate) mod ios {
         );
         fn mergeright_ios_review_feedback();
         fn mergeright_ios_paste_token(request: u64, completion: extern "C" fn(u64, *const c_char));
+        fn mergeright_ios_begin_credential_renewal() -> usize;
+        fn mergeright_ios_end_credential_renewal(task: usize);
+    }
+
+    pub fn begin_credential_renewal() -> usize {
+        unsafe { mergeright_ios_begin_credential_renewal() }
+    }
+
+    pub fn end_credential_renewal(task: usize) {
+        unsafe { mergeright_ios_end_credential_renewal(task) };
     }
 
     pub fn register_main_view(window: &tauri::WebviewWindow) {
@@ -520,6 +530,27 @@ pub async fn paste_token() -> Option<String> {
 pub fn paste_token(app: &AppHandle) -> Option<String> {
     use tauri_plugin_clipboard_manager::ClipboardExt;
     app.clipboard().read_text().ok()
+}
+
+/// Keeps iOS from suspending the app while GitHub's single-use refresh token is exchanged
+/// and the new pair saved. A suspension in between loses the pair, and the account then
+/// needs a new sign-in. Other platforms do not suspend, so this does nothing there.
+pub struct CredentialRenewal(#[cfg(target_os = "ios")] usize);
+
+impl CredentialRenewal {
+    pub fn begin() -> Self {
+        #[cfg(target_os = "ios")]
+        return Self(ios::begin_credential_renewal());
+        #[cfg(not(target_os = "ios"))]
+        Self()
+    }
+}
+
+#[cfg(target_os = "ios")]
+impl Drop for CredentialRenewal {
+    fn drop(&mut self) {
+        ios::end_credential_renewal(self.0);
+    }
 }
 
 pub fn configure_background_refresh(configured: bool) {
