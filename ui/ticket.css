@@ -62,7 +62,7 @@
 .ticket-relation + .ticket-relation, .ticket-value > a + a { margin-top: 5px; }
 .ticket-value > a { display: block; }
 .ticket-state { display: inline-flex; align-items: center; }
-.ticket-section { display: grid; gap: 7px; min-width: 0; }
+.ticket-section { display: grid; grid-template-columns: minmax(0, 1fr); gap: 7px; min-width: 0; }
 .detail .ticket-section h3 { margin: 0; font-weight: 650; }
 .ticket-section > .markdown > :first-child, .ticket-comment .markdown > :first-child { margin-top: 0; }
 .ticket-section > .markdown > :last-child, .ticket-comment .markdown > :last-child { margin-bottom: 0; }
@@ -73,7 +73,7 @@
 .ticket-attachments a { text-decoration: none; }
 .ticket-attachment > span { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .ticket-attachments .md-media { margin: 0 0 8px; }
-.ticket-feed { display: grid; gap: 14px; min-width: 0; }
+.ticket-feed { display: grid; grid-template-columns: minmax(0, 1fr); gap: 14px; min-width: 0; }
 .ticket-events { position: relative; display: grid; gap: 10px; padding-inline-start: 4px; }
 .ticket-events:has(.ticket-event + .ticket-event)::before {
   content: ""; width: 1px; position: absolute; inset: 9px auto 9px 13px; background: var(--ticket-rule);
@@ -86,7 +86,7 @@
 .ticket-event-group { border: 0; background: none; padding: 0 0 0 4px; text-align: start; font: inherit; }
 .ticket-event-group > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .detail .ticket-event-group .ui-icon { flex: 0 0 18px; width: 18px; }
-.ticket-thread { display: grid; min-width: 0; border: 1px solid var(--ticket-rule); border-radius: 8px; background: var(--ticket-panel); }
+.ticket-thread { display: grid; grid-template-columns: minmax(0, 1fr); min-width: 0; border: 1px solid var(--ticket-rule); border-radius: 8px; background: var(--ticket-panel); }
 .ticket-comment { padding: 12px; border-bottom: 1px solid var(--ticket-rule); }
 .ticket-comment header { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; margin-bottom: 6px; }
 .ticket-comment header strong { font-weight: 500; }
