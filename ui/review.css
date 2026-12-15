@@ -877,14 +877,28 @@ button.reviewer-chip:hover { color: var(--accent); }
 .detail .timeline-event .review-avatar { width: 15px; height: 15px; flex-basis: 15px; color: var(--muted); font-size: 7px; font-weight: 600; }
 .detail .desktop-comment { flex: none; padding: 12px 16px 9px 50px; border-top: 1px solid var(--review-rule); }
 .desktop-comment textarea { display: block; width: 100%; min-height: 69px; padding: 8px; border: 1px solid var(--review-rule); border-radius: 6px; color: var(--text); background: color-mix(in srgb, var(--detail), #000 9%); font: inherit; resize: vertical; }
-.desktop-comment textarea::placeholder, .desktop-comment small { color: var(--muted); opacity: .7; }
-.desktop-comment > div { display: flex; align-items: center; justify-content: space-between; margin-top: 5px; }
+.desktop-comment textarea::placeholder, .desktop-comment small { color: var(--muted); opacity: .7; overflow-wrap: anywhere; }
+.desktop-comment > div { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 4px; margin-top: 5px; }
 .desktop-comment button { padding: 4px 11px; color: var(--text); background: var(--review-panel); border: 0; border-radius: 6px; }
 .desktop-comment button:disabled { opacity: .32; }
-.detail .mention-suggestions { display: grid; gap: 2px; margin: 3px 0; }
-.detail .mention-suggestions[hidden] { display: none; }
-.mention-suggestions button { text-align: start; color: var(--accent); background: var(--review-panel); }
-.mention-suggestions small { margin-inline-start: 5px; color: var(--muted); }
+.mention-suggestions {
+  --mention-width: 100vw;
+  position: fixed; inset: auto; margin: 0; padding: 4px; width: max-content;
+  min-width: min(210px, var(--mention-width)); max-width: min(300px, var(--mention-width));
+  max-height: min(186px, var(--mention-height, 50dvh)); overflow: auto; overscroll-behavior: contain;
+  border: 1px solid var(--popover-border); border-radius: var(--popover-radius); box-shadow: var(--popover-shadow);
+  color: var(--popover-fg); background: var(--popover-fill); font: var(--chrome-font-label) var(--ui-font);
+  -webkit-backdrop-filter: var(--popover-blur); backdrop-filter: var(--popover-blur);
+}
+.mention-suggestions button {
+  display: flex; align-items: baseline; gap: 8px; width: 100%; padding: 6px 9px;
+  border: 0; border-radius: 6px; text-align: start; color: inherit; background: transparent;
+}
+.mention-suggestions button:is(:hover, :focus-visible) { background: var(--popover-selected); outline-offset: calc(-1 * var(--chrome-focus-width)); }
+.mention-suggestions :is(span, small) { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.mention-suggestions span { flex-shrink: 0; max-width: 100%; font-weight: 550; }
+.mention-suggestions small { color: var(--muted); font-size: var(--chrome-font-caption); }
+.mobile .mention-suggestions button { align-items: center; min-height: var(--chrome-hit-target); font-size: 16px; }
 .mobile.detail-open .bottom-tabs { visibility: visible; }
 .mobile .detail.has-selection { bottom: var(--tab-footprint, 84px); }
 .mobile .detail .review-content.phone-destination { padding-bottom: 12px; }
@@ -1138,7 +1152,9 @@ body:not(.mobile) .detail .file-list { border-inline-end: 1px solid var(--review
   --mac-review-control-font: 13px;
 }
 .desktop .detail .desktop-header { gap: 8px; }
-.desktop .detail .desktop-header h2 { font-size: 15px; font-weight: 600; line-height: 1.2; }
+.desktop .desktop-header .header-title { flex-wrap: wrap; }
+.desktop .desktop-header .review-labels { max-width: calc(100% - 32px); flex-wrap: wrap; }
+.desktop .detail .desktop-header h2 { flex-basis: 12em; font-size: 15px; font-weight: 600; line-height: 1.2; }
 .desktop .detail .desktop-header h2 small { font-size: 11px; font-weight: 600; }
 .desktop .desktop-header :is(.header-repo, .pr-number) { font-size: 12px; }
 .desktop .desktop-header .branch-pill {
@@ -1816,28 +1832,37 @@ body:not(.mobile) .detail .diff-row:has(.diff-comment) .diff-number { cursor: po
 /* Gap space on the phone too: blank patch surface the height of a gap row. */
 .mobile .detail .diff-gap-space { display: block; height: 20px; }
 
-/* Review composer: 340pt panel, header / editor / footer split by dividers. */
-.detail .mac-review-composer { display: flex; flex-direction: column; height: 340px; padding: 0; gap: 0; }
-.mac-review-composer .composer-header { margin: 0; padding: 14px; justify-content: flex-start; gap: 6px; border-bottom: 1px solid var(--review-rule); }
-.mac-review-composer .composer-header h3 { font-size: 13px; font-weight: 600; }
-.mac-review-composer .composer-ref { color: var(--muted); font-size: 12px; flex: 1; }
-.mac-review-composer .composer-preview { display: flex; align-items: center; flex-direction: row; gap: 6px; font-size: 12px; }
-.mac-review-composer .composer-preview input:not([switch]) { appearance: none; width: 26px; height: 15px; border-radius: 8px; background: color-mix(in srgb, var(--muted) 35%, transparent); position: relative; margin: 0; }
-.mac-review-composer .composer-preview input:not([switch])::after { content: ""; position: absolute; inset: 1px auto 1px 1px; width: 13px; border-radius: 50%; background: #fff; transition: transform var(--chrome-duration-fast); }
-.mac-review-composer .composer-preview input:not([switch]):checked { background: var(--accent); }
-.mac-review-composer .composer-preview input:not([switch]):checked::after { transform: translateX(11px); }
-.mac-review-composer form { flex: 1; display: flex; flex-direction: column; min-height: 0; }
-.mac-review-composer .composer-editor { flex: 1; min-height: 0; background: color-mix(in srgb, var(--muted) 6%, transparent); display: flex; }
-.mac-review-composer .composer-editor textarea { flex: 1; min-height: 0; resize: none; border: 0; background: transparent; border-radius: 0; padding: 14px 13px; font-size: 13px; }
-.mac-review-composer .composer-editor textarea::placeholder { color: color-mix(in srgb, var(--muted) 60%, transparent); }
-.mac-review-composer .composer-preview-body { flex: 1; padding: 12px; overflow: auto; }
-.mac-review-composer .composer-preview-body[hidden], .mac-review-composer textarea[hidden] { display: none; }
-.mac-review-composer .composer-empty { color: color-mix(in srgb, var(--muted) 60%, transparent); }
-.mac-review-composer .queue, .mac-review-composer .composer-message { margin: 0; padding: 8px 14px; border-top: 1px solid var(--review-rule); }
-.mac-review-composer .composer-message[hidden] { display: none; }
-.mac-review-composer .composer-footer { display: flex; align-items: center; gap: 10px; padding: 14px; border-top: 1px solid var(--review-rule); }
-.mac-review-composer .composer-footer small { color: color-mix(in srgb, var(--muted) 60%, transparent); font-size: 11px; }
-.mac-review-composer .composer-footer span { flex: 1; }
+/* Shrink the review before pushing the conversation's comment box out of the pane. */
+.desktop .detail:has(> .review-composer, > .desktop-comment) { overflow-y: auto; }
+.detail .desktop-review-composer { display: grid; grid-template: auto 1fr / minmax(0, 1fr); flex: 0 1 340px; padding: 0; }
+.desktop-review-composer ~ .review-content { flex-basis: 120px; min-height: 72px; }
+.desktop-review-composer .composer-header { margin: 0; padding: 12px 14px; justify-content: flex-start; flex-wrap: wrap; gap: 6px; }
+.desktop-review-composer .composer-header h3 { font-size: 13px; font-weight: 600; }
+.desktop-review-composer .composer-ref { color: var(--muted); font-size: 12px; flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.desktop-review-composer .composer-preview { display: flex; align-items: center; flex-direction: row; gap: 6px; font-size: 12px; }
+.desktop-review-composer .composer-preview input:not([switch]) { appearance: none; width: 26px; height: 15px; border-radius: 8px; background: color-mix(in srgb, var(--muted) 35%, transparent); position: relative; margin: 0; }
+.desktop-review-composer .composer-preview input:not([switch])::after { content: ""; position: absolute; inset: 1px auto 1px 1px; width: 13px; border-radius: 50%; background: #fff; transition: transform var(--chrome-duration-fast); }
+.desktop-review-composer .composer-preview input:not([switch]):checked { background: var(--accent); }
+.desktop-review-composer .composer-preview input:not([switch]):checked::after { transform: translateX(11px); }
+.desktop-review-composer form { display: flex; flex-direction: column; }
+.desktop-review-composer .composer-editor {
+  display: flex; flex: 1; min-height: 68px; margin: 0 14px; border-radius: 6px;
+  background: color-mix(in srgb, var(--detail), #000 9%);
+}
+.desktop-review-composer .composer-editor textarea { flex: 1; min-width: 0; resize: none; padding: 9px; font-size: 13px; background: transparent; }
+.desktop-review-composer .composer-editor textarea:focus-visible { outline: var(--chrome-focus-width) solid var(--accent); outline-offset: 0; }
+.desktop-review-composer .composer-editor textarea::placeholder { color: color-mix(in srgb, var(--muted) 60%, transparent); }
+.desktop-review-composer .composer-preview-body { flex: 1; contain: size; padding: 12px; overflow: auto; }
+.desktop-review-composer .composer-preview-body[hidden], .desktop-review-composer textarea[hidden] { display: none; }
+.desktop-review-composer .composer-empty { color: color-mix(in srgb, var(--muted) 60%, transparent); }
+.desktop-review-composer .queue, .desktop-review-composer .composer-message { margin: 0; padding: 8px 14px; max-height: 90px; overflow: auto; overflow-wrap: anywhere; }
+.desktop-review-composer .composer-message[hidden] { display: none; }
+.desktop-review-composer .composer-footer { display: flex; align-items: center; justify-content: flex-end; flex-wrap: wrap; gap: 8px; padding: 12px 14px; container-type: inline-size; }
+.desktop-review-composer .composer-footer small { margin-inline-end: auto; color: color-mix(in srgb, var(--muted) 60%, transparent); font-size: 11px; }
+.desktop-review-composer .composer-footer button { max-width: 100%; white-space: normal; }
+@container (width < 470px) {
+  .desktop-review-composer .composer-footer small { display: none; }
+}
 
 /* Stack */
 .detail .review-stack { padding: 14px; border-bottom: 0; }
@@ -1869,9 +1894,9 @@ body:not(.mobile) .detail .diff-row:has(.diff-comment) .diff-number { cursor: po
 .stack-trunk { display: flex; align-items: center; gap: 6px; padding-left: 4px; font-size: 12px; color: var(--muted); }
 .stack-trunk code { font: inherit; font-family: ui-monospace, "SF Mono", Menlo, monospace; }
 .stack-trunk .ui-icon { width: 12px; height: 12px; }
-.desktop .detail .mac-review-composer .composer-footer button { min-height: 22px; padding: 2px 10px; border: 0; border-radius: 5px; font-size: 13px; font-weight: 400; color: var(--text); background: var(--mac-control-background, color-mix(in srgb, var(--muted) 25%, transparent)); }
-.desktop .detail .mac-review-composer .composer-footer button.primary { color: #fff; background: var(--accent); }
-.desktop .detail .mac-review-composer .composer-footer button:disabled { opacity: .5; }
+.desktop .detail .desktop-review-composer .composer-footer button { min-height: 22px; padding: 2px 10px; border: 0; border-radius: 5px; font-size: 13px; font-weight: 400; color: var(--text); background: var(--mac-control-background, color-mix(in srgb, var(--muted) 25%, transparent)); }
+.desktop .detail .desktop-review-composer .composer-footer button.primary { color: #fff; background: var(--accent); }
+.desktop .detail .desktop-review-composer .composer-footer button:disabled { opacity: .5; }
 .iphone-inline-scroll .diff-thread .activity { background: transparent; }
 .iphone-inline-sheet textarea { padding: 4px 7px; min-height: calc(2lh + 10px); }
 .iphone-inline-sheet textarea::placeholder { color: light-dark(rgb(60 60 67 / 30%), rgb(235 235 245 / 30%)); }

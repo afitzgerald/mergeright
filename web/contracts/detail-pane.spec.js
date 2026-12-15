@@ -1,18 +1,22 @@
 import { expect, test } from "@playwright/test";
 import { openFixture } from "./open-fixture.js";
+import { platforms } from "./platforms.js";
 
 const fixture = `
+<!doctype html>
+<meta name="viewport" content="width=device-width, initial-scale=1">
 <link rel="stylesheet" href="/app.css">
 <link rel="stylesheet" href="/review.css">
 <link rel="stylesheet" href="/markup.css">
-<style>#app { height: 640px; display: flex; } #app > .detail { flex: 1; }</style>
+<style>#app { height: 100dvh; display: flex; } #app > .detail { flex: 1; }</style>
 <div id="app"></div>
 <script type="module">
   import { createApp, nextTick } from "/vue-shim.js";
   import DetailPane from "/components/DetailPane.vue";
   import { detailStore } from "/detail-store.js";
   import { createDetail } from "/detail.js";
-  document.body.className = new URLSearchParams(location.search).get("platform") ?? "desktop";
+  import { desktop, mac } from "/platform.js";
+  document.body.className = new URLSearchParams(location.search).get("platform") || (mac ? "desktop mac" : desktop ? "desktop" : "mobile");
   createApp(DetailPane).mount("#app");
   const stamp = "2026-01-01T00:00:00Z";
   const now = Math.floor(Date.now() / 1000);
@@ -38,6 +42,10 @@ const fixture = `
         threads: [{ id: "t1", resolved: false, path: "queue.rs", line: 3, comments: [{ author: "dana", body: "Why cache here?" }] }] };
       if (action === "fileFailures") return [{ checkId: "unit", checkName: "unit tests", headline: "queue_test failed", category: "testFailure",
         excerpt: ["assertion failed: left == right"], stepName: "cargo test", logUrl: "https://ci.example.test/runs/7" }];
+      if (action === "searchUsers") return window.searchUsers?.() ?? [
+        { login: "morgan" }, { login: "molly", name: "Molly Chen" }, { login: "moira", name: "Moira Williams" },
+        { login: "mona", name: "Mona Patel" }, { login: "morris", name: "Morris Alexander Harrison Rodriguez-Fernandez" }, "monroe",
+      ];
       return null;
     },
   });
@@ -45,7 +53,7 @@ const fixture = `
   window.opened = view.open("pr", pr);
 </script>`;
 
-async function open(page, platform = "desktop") {
+async function open(page, platform = "") {
   await openFixture(page, fixture, `?platform=${platform}`);
   await page.evaluate(() => window.opened);
 }
@@ -85,10 +93,117 @@ test("the Vue header, tab strip and checks list render the open pull request", a
   if (process.env.DETAIL_SHOT) await page.locator("#app").screenshot({ path: process.env.DETAIL_SHOT });
 });
 
+for (const [platform, profile] of Object.entries(platforms)) test.describe(platform, () => {
+  test.use(profile);
+
+  test("mention suggestions leave the review editor and comment box in place", async ({ page, browserName }) => {
+    await open(page);
+    await page.locator(`.review-actions-row > [data-detail="compose"][data-value="${profile.isMobile ? "comment" : "review"}"]`).click();
+    const composer = page.locator(".review-composer");
+    const field = composer.locator("textarea");
+    const suggestions = page.getByRole("group", { name: "Mention suggestions" });
+    const draft = "The queue stays in order between syncs. Can you check the retry case?\n\n@mor";
+    const original = await field.boundingBox();
+    await field.fill(draft);
+    await expect(suggestions.getByRole("button")).toHaveCount(2);
+    expect(await field.boundingBox()).toEqual(original);
+    await expect(suggestions).toBeInViewport({ ratio: 1 });
+    expect(await suggestions.evaluate(list => list.scrollWidth <= list.clientWidth)).toBe(true);
+    const popup = await suggestions.boundingBox();
+    expect(popup.x).toBeGreaterThanOrEqual(original.x);
+    expect(popup.y).toBeGreaterThan(original.y);
+    expect(popup.y + popup.height).toBeLessThan(original.y + original.height);
+
+    if (process.env.MENTION_SHOTS && platform === (browserName === "webkit" ? "Mac" : "Windows")) {
+      for (const colorScheme of ["light", "dark"]) {
+        await page.emulateMedia({ colorScheme });
+        await composer.screenshot({ path: `${process.env.MENTION_SHOTS}/${browserName}-${colorScheme}.png` });
+      }
+    }
+    await field.press("Backspace");
+    await expect(suggestions.getByRole("button")).toHaveCount(6);
+    expect(await field.boundingBox()).toEqual(original);
+    const option = suggestions.getByRole("button", { name: "@monroe" });
+    if (profile.isMobile) await option.tap();
+    else await option.click();
+    await expect(field).toHaveValue(draft.replace("@mor", "@monroe "));
+    await expect(field).toBeFocused();
+    await expect(suggestions).toHaveCount(0);
+
+    if (profile.isMobile) return;
+    await page.setViewportSize({ width: 520, height: 580 });
+    await expect(composer.locator(".composer-footer")).toBeInViewport({ ratio: 1 });
+    const editor = await field.boundingBox();
+    expect(editor.x).toBeGreaterThan(0);
+    expect(editor.x + editor.width).toBeLessThan(520);
+    const comment = page.locator(".desktop-comment textarea");
+    await expect(comment).toBeInViewport({ ratio: 1 });
+    const bottomBox = await comment.boundingBox();
+    await comment.fill("@mo");
+    await expect(suggestions).toBeInViewport({ ratio: 1 });
+    expect(await comment.boundingBox()).toEqual(bottomBox);
+    expect((await suggestions.boundingBox()).y).toBeLessThan(bottomBox.y);
+    await comment.press("Tab");
+    await expect(suggestions.getByRole("button").first()).toBeFocused();
+    await page.keyboard.press("Escape");
+    await expect(suggestions).toHaveCount(0);
+    await expect(comment).toBeFocused();
+    await expect(comment).toHaveValue("@mo");
+  });
+});
+
+test("user search and check updates keep the keyboard choice in a scrolled review", async ({ page }) => {
+  await open(page);
+  await page.evaluate(() => {
+    window.searchUsers = () => new Promise(resolve => { window.finishSearch = resolve; });
+  });
+  await page.getByRole("button", { name: "Submit review" }).click();
+  const field = page.getByRole("textbox", { name: "Review summary" });
+  const draft = "Please cover this case in the tests.\n".repeat(20);
+  await field.fill(draft);
+  await field.pressSequentially("@ad");
+  await page.waitForFunction(() => Boolean(window.finishSearch));
+  const match = page.getByRole("button", { name: "@ada Ada Lovelace" });
+  await expect(match).toBeInViewport({ ratio: 1 });
+  await field.press("Tab");
+  await expect(match).toBeFocused();
+  await page.evaluate(() => window.finishSearch([{ login: "adam" }]));
+  await expect(match).toBeFocused();
+  await page.evaluate(() => {
+    const { id, updatedSha, baseRef } = window.view.state.data.pr;
+    window.view.applyChecks({ id, headSha: updatedSha, baseRef, revision: 1, checks: [], count: 0, state: "open" });
+  });
+  await page.keyboard.press("Enter");
+  await expect(field).toBeFocused();
+  await expect(field).toHaveValue(draft + "@ada ");
+});
+
+test("a long review preview keeps the actions reachable in a narrow pane", async ({ page }) => {
+  await page.setViewportSize({ width: 360, height: 560 });
+  await open(page);
+  await page.getByRole("button", { name: "Submit review" }).click();
+  await page.evaluate(() => {
+    window.view.state.queued = Array.from({ length: 8 }, (_, line) => ({ path: "queue.rs", line: line + 1, body: "Check this case." }));
+  });
+  const composer = page.locator(".desktop-review-composer");
+  await composer.getByRole("textbox", { name: "Review summary" }).fill("Please cover the retry case.\n\n".repeat(40));
+  const footer = composer.locator(".composer-footer");
+  await expect(footer).toBeInViewport({ ratio: 1 });
+  const before = await footer.boundingBox();
+  await composer.getByRole("switch", { name: "Preview" }).check();
+  const preview = composer.locator(".composer-preview-body");
+  expect(await preview.evaluate(el => el.scrollHeight > el.clientHeight)).toBe(true);
+  expect(await footer.boundingBox()).toEqual(before);
+  expect(await composer.evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true);
+  const comment = page.locator(".desktop-comment");
+  await comment.scrollIntoViewIfNeeded();
+  await expect(comment).toBeInViewport({ ratio: 1 });
+});
+
 test("the Vue review composer keeps a typed review across repaints and pull request switches", async ({ page }) => {
   await open(page);
   await page.getByRole("button", { name: "Submit review" }).click();
-  const composer = page.locator(".mac-review-composer");
+  const composer = page.locator(".desktop-review-composer");
   await expect(composer.getByRole("heading", { name: "Review" })).toBeVisible();
   await expect(composer.locator(".composer-ref")).toHaveText("acme/widgets#482");
   await expect(composer.locator(".composer-footer button")).toHaveText(["Cancel", "Comment", "Request changes", "Approve"]);
@@ -111,18 +226,18 @@ test("the Vue review composer keeps a typed review across repaints and pull requ
 
   // A repaint (another tab) remounts the island; the draft is read back from the state.
   await page.getByRole("tab", { name: "Checks" }).click();
-  await expect(page.locator(".mac-review-composer textarea[name=body]")).toHaveValue("Looks good, one nit");
+  await expect(summary).toHaveValue("Looks good, one nit");
 
   // Another pull request opens with an empty composer; coming back finds the draft.
   await page.evaluate(() => window.view.open("other", { ...window.view.state.summary, id: "other" }));
-  await expect(page.locator(".mac-review-composer")).toHaveCount(0);
+  await expect(composer).toHaveCount(0);
   await page.getByRole("button", { name: "Submit review" }).click();
-  await expect(page.locator(".mac-review-composer textarea[name=body]")).toHaveValue("");
+  await expect(summary).toHaveValue("");
   await page.evaluate(() => window.view.open("pr", window.view.state.summary));
   await page.getByRole("button", { name: "Submit review" }).click();
-  await expect(page.locator(".mac-review-composer textarea[name=body]")).toHaveValue("Looks good, one nit");
-  await page.locator(".mac-review-composer").getByRole("button", { name: "Cancel" }).click();
-  await expect(page.locator(".mac-review-composer")).toHaveCount(0);
+  await expect(summary).toHaveValue("Looks good, one nit");
+  await composer.getByRole("button", { name: "Cancel" }).click();
+  await expect(composer).toHaveCount(0);
 
   if (process.env.COMPOSER_SHOT) {
     await page.getByRole("button", { name: "Submit review" }).click();

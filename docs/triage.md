@@ -342,6 +342,10 @@ The widget adds "as of HH:MM" once its snapshot is 30 minutes old.
   `merge-reason` line beside Merge showing the first blocker (`mergeStatus.reasons[0]`). A re-review
   arrow shows when your re-review was requested. Merge is disabled only by a final blocker.
   Approve and Request changes need `viewerCanReview`: open, not a draft, not yours per account.
+- **Review and comments** - typing `@` opens a list of people next to the mention. The list
+  floats above or below the text and scrolls when space is tight. On desktop, the review
+  editor shrinks in short windows. In narrow panes the labels wrap below the title and
+  review actions wrap as needed. Long previews and queued comments scroll inside the form.
 - **Conversation** - standing change requests are pinned first: the latest non-bot review per
   person, where it is `changes_requested`. Their own threads sit in the card. A request answered
   since (a commit landed after it, or all its threads resolved) says "Answered since - stands

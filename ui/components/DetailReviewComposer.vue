@@ -7,8 +7,8 @@ import { bindSheetHandle, vModalDialog } from "glass-controls";
 import { composerView } from "../detail-model-drafts.js";
 import { nativeSwitch } from "../platform.js";
 
-// The review composer: the Mac inline form (summary editor, queued line comments, Comment /
-// Request changes / Approve) or, on iPhone, the review sheet with its detent handle. Rendered
+// The review composer: the desktop form (summary editor, queued line comments, Comment /
+// Request changes / Approve) or, on phones, the review sheet with its detent handle. Rendered
 // from the draft state; typing is saved to the draft by the delegated input handler in
 // detail.js. The pane keys this component by composer kind, so each kind starts from its own draft
 // (collapsed sheet, no preview); a quoted reply written into the draft shows through the watch.
@@ -73,15 +73,15 @@ onBeforeUnmount(() => events.abort());
     </form>
     <p class="composer-message" role="status" :hidden="!state.message">{{ state.message }}</p>
   </section>
-  <section v-else class="review-composer mac-review-composer" aria-label="Submit review">
+  <section v-else class="review-composer desktop-review-composer" aria-label="Submit review">
     <div class="composer-header"><h3>Review</h3><span class="composer-ref">{{ v.repo }}#{{ v.number }}</span>
       <label class="composer-preview">Preview<input v-model="previewing" type="checkbox" :switch="nativeSwitch" data-detail-input="preview" role="switch"></label></div>
     <form data-write="review">
-      <div class="composer-editor"><textarea name="body" placeholder="Add a review summary…" :hidden="previewing" :value="text" @input="text = $event.target.value"></textarea>
+      <div class="composer-editor"><textarea name="body" aria-label="Review summary" placeholder="Add a review summary…" :hidden="previewing" :value="text" @input="text = $event.target.value"></textarea>
         <div class="markdown composer-preview-body" :hidden="!previewing" v-html="previewing ? preview() : ''"></div></div>
       <ul v-if="v.lines.length" class="queue"><li v-for="(item, i) in v.lines" :key="i"><span>{{ item.path }}:{{ item.label }} · {{ item.body }}</span><button class="secondary" type="button" data-detail="removeLine" :data-value="String(i)">Remove</button></li></ul>
       <p class="composer-message" role="status" :hidden="!state.message">{{ state.message }}</p>
-      <div class="composer-footer"><small>{{ v.shortcut }} to submit</small><span></span>
+      <div class="composer-footer"><small>{{ v.shortcut }} to submit</small>
         <button class="secondary" type="button" data-detail="cancelCompose" data-value="">Cancel</button>
         <button type="submit" :class="v.decision === 'COMMENT' ? 'primary' : 'secondary'" name="event" value="COMMENT">Comment</button>
         <template v-if="v.canReact">

@@ -101,7 +101,8 @@ export function createDetail({ element, state: shared = createDetailState(), flu
   let plainSlots = [];
   let splitScroll;
   let splitScope;
-  const contextInteraction = "form :focus, dialog[open], .pull-diff-options[open]";
+  const formInteraction = "form :focus, .mention-suggestions :focus, dialog[open]";
+  const contextInteraction = `${formInteraction}, .pull-diff-options[open]`;
   const mentions = createMentionSuggestions({
     context: () => ({id: shared.selected, viewers: shared.viewerLogins, people: [
       {login: source().author, name: source().authorDisplayName},
@@ -342,7 +343,7 @@ export function createDetail({ element, state: shared = createDetailState(), flu
           syncInboxConflict();
         }
         if ((changedTicket || changedBucket) && shared.data && !shared.busy && !shared.loading &&
-            !element.querySelector("form :focus, dialog[open]")) {
+            !element.querySelector(formInteraction)) {
           shared.summary = row;
           await load();
         } else if (changedConflict) renderStatusUpdate();

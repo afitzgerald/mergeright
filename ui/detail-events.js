@@ -205,7 +205,7 @@ export function installEvents(ctx) {
       event.target.form.requestSubmit();
     }
     if (!mobile && !mac && !event.isComposing && event.key === "Enter" && event.ctrlKey &&
-        !event.altKey && event.target.matches('.mac-review-composer textarea')) {
+        !event.altKey && event.target.matches('.desktop-review-composer textarea')) {
       const form = event.target.form;
       const submit = form.querySelector('button[type="submit"].primary:not(:disabled)');
       if (submit) {
