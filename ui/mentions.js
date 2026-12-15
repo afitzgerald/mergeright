@@ -26,16 +26,78 @@ export function matchingPeople(query, people, excluded = []) {
   return [...prefix, ...other].slice(0, 6);
 }
 
+// A textarea doesn't expose line boxes in WebKit. Mirror its wrapping just long
+// enough to locate the @, including when the draft scrolls inside the field.
+function mentionRect(field, at, box) {
+  const doc = field.ownerDocument;
+  const style = getComputedStyle(field);
+  const mirror = doc.createElement("div");
+  mirror.style.cssText = "position:fixed; inset:0 auto auto 0; visibility:hidden; white-space:pre-wrap; overflow-wrap:break-word";
+  mirror.style.width = `${field.clientWidth}px`;
+  for (const key of ["fontFamily", "fontSize", "fontWeight", "lineHeight", "letterSpacing", "tabSize", "padding"]) {
+    mirror.style[key] = style[key];
+  }
+  const token = doc.createElement("span");
+  token.textContent = field.value.slice(at);
+  mirror.append(field.value.slice(0, at), token);
+  doc.body.append(mirror);
+  const line = token.getClientRects()[0];
+  mirror.remove();
+  const scale = field.currentCSSZoom ?? 1;
+  return {
+    left: box.left + (field.clientLeft + line.left - field.scrollLeft) * scale,
+    top: box.top + (field.clientTop + line.top - field.scrollTop) * scale,
+    bottom: box.top + (field.clientTop + line.bottom - field.scrollTop) * scale,
+  };
+}
+
+function positionSuggestions(list, field, at, clear) {
+  const view = field.ownerDocument.defaultView;
+  const viewport = view.visualViewport;
+  const events = new AbortController();
+  function place() {
+    if (!field.isConnected || !field.offsetWidth) return clear();
+    const box = field.getBoundingClientRect();
+    const anchor = mentionRect(field, at, box);
+    if (anchor.top >= Math.min(box.bottom, viewport.offsetTop + viewport.height) ||
+        anchor.bottom <= Math.max(box.top, viewport.offsetTop)) return clear();
+    const gap = 5;
+    const above = anchor.top - viewport.offsetTop - gap * 2;
+    const below = viewport.offsetTop + viewport.height - anchor.bottom - gap * 2;
+    list.style.setProperty("--mention-width", `${viewport.width - gap * 2}px`);
+    const upwards = below <= list.scrollHeight && above > below;
+    const right = Math.min(box.right, viewport.offsetLeft + viewport.width - gap);
+    list.style.left = `${Math.max(viewport.offsetLeft + gap, Math.min(anchor.left, right - list.offsetWidth))}px`;
+    list.style.top = `${upwards ? anchor.top - gap : anchor.bottom + gap}px`;
+    list.style.translate = upwards ? "0 -100%" : "";
+    list.style.setProperty("--mention-height", `${upwards ? above : below}px`);
+  }
+  const resize = new ResizeObserver(place);
+  resize.observe(field);
+  view.addEventListener("scroll", event => {
+    if (event.target.contains?.(field)) place();
+  }, { capture: true, signal: events.signal });
+  for (const name of ["resize", "scroll"]) viewport.addEventListener(name, place, { signal: events.signal });
+  return () => {
+    events.abort();
+    resize.disconnect();
+  };
+}
+
 export function createMentionSuggestions({context, search}) {
   let list;
   let field;
+  let stopPositioning;
   let timer;
   let generation = 0;
   function clear() {
     generation++;
     clearTimeout(timer);
-    list?.remove();
-    list = field = undefined;
+    stopPositioning?.();
+    // Removing a focused option fires focusout synchronously in Chromium.
+    const previous = list;
+    list = field = stopPositioning = undefined;
+    previous?.remove();
   }
 
   function update(target) {
@@ -49,14 +111,17 @@ export function createMentionSuggestions({context, search}) {
     const request = generation;
     function render(matches) {
       if (!target.isConnected || request !== generation || context().id !== id) return;
+      // Keep the keyboard choice in place if the provider responds after Tab.
+      if (list?.matches(":focus-within")) return;
       if (!list && matches.length) {
         list = target.ownerDocument.createElement("div");
         list.className = "mention-suggestions";
         list.setAttribute("role", "group");
         list.setAttribute("aria-label", "Mention suggestions");
-        const fieldContainer = target.closest("label") ?? target;
-        if (target.form.classList.contains("desktop-comment")) fieldContainer.before(list);
-        else fieldContainer.after(list);
+        list.popover = "manual";
+        // Keep the choices outside the form and its reading zoom, but inside any modal sheet.
+        target.closest("dialog, .detail").append(list);
+        list.showPopover({source: target});
         list.addEventListener("pointerdown", event => event.preventDefault());
         list.addEventListener("click", event => {
           const option = event.target.closest("button[data-mention]");
@@ -71,8 +136,12 @@ export function createMentionSuggestions({context, search}) {
       }
       if (!list) return;
       list.hidden = !matches.length;
-      list.innerHTML = matches.map(({handle, name}) =>
-        `<button type="button" data-mention="${escape(handle)}">@${escape(handle)}${name === handle ? "" : ` <small>${escape(name)}</small>`}</button>`).join("");
+      list.innerHTML = matches.map(({handle, name}) => {
+        const label = name === handle ? "" : ` <small title="${escape(name)}">${escape(name)}</small>`;
+        return `<button type="button" data-mention="${escape(handle)}"><span>@${escape(handle)}</span>${label}</button>`;
+      }).join("");
+      stopPositioning?.();
+      stopPositioning = positionSuggestions(list, target, token.at, clear);
     }
     const excluded = [...viewers, "ghost"];
     render(matchingPeople(token.query, people, excluded));

@@ -1340,7 +1340,7 @@ for (const platform of ["desktop", "mobile"]) {
     await open(pr.id, pr);
     await open.click("mergeForm");
     assert.ok(open.state.mergeVisible);
-    open.query(selector => selector === "form :focus, dialog[open]" ? {} : null);
+    open.query(selector => selector.includes("dialog[open]") ? {} : null);
     open.applyChecks({id:pr.id, revision:1, headSha:"head", baseRef:"main", state:"closed", rollup:"success", checks:[]});
     assert.ok(!open.state.mergeVisible);
     assert.match(open.state.message, /Already closed/);
