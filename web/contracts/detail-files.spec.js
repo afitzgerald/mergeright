@@ -1,18 +1,21 @@
 import { expect, test } from "@playwright/test";
 import { openFixture } from "./open-fixture.js";
+import { platforms } from "./platforms.js";
 
 const fixture = `
+<meta name="viewport" content="width=device-width, initial-scale=1">
 <link rel="stylesheet" href="/app.css">
 <link rel="stylesheet" href="/review.css">
 <link rel="stylesheet" href="/markup.css">
-<style>#app { height: 640px; display: flex; } #app > .detail { flex: 1; }</style>
+<style>#app { height: 640px; display: flex; } .mobile #app { height: 100dvh; } #app > .detail { flex: 1; }</style>
 <div id="app"></div>
 <script type="module">
   import { createApp, nextTick } from "/vue-shim.js";
   import DetailPane from "/components/DetailPane.vue";
   import { detailStore } from "/detail-store.js";
   import { createDetail } from "/detail.js";
-  document.body.className = new URLSearchParams(location.search).get("platform") ?? "desktop";
+  const params = new URLSearchParams(location.search);
+  document.body.className = params.get("platform") ?? "desktop";
   createApp(DetailPane).mount("#app");
   const now = Math.floor(Date.now() / 1000);
   const pr = { id: "pr", repo: "acme/widgets", number: 482, title: "Cache the review queue between syncs",
@@ -25,24 +28,33 @@ const fixture = `
     { path: "docs/notes.md", status: "renamed", previousPath: "docs/old.md", additions: 5, deletions: 5, patch },
     { path: "README.md", status: "modified", additions: 5, deletions: 24, patch },
   ];
+  if (params.has("tests")) {
+    files.push({ path: "src/cache/lru_test.go", status: "added", additions: 1, deletions: 0,
+      patch: "@@ -0,0 +1 @@\\n+testOnlyLine" });
+    pr.changedFiles = files.length;
+  }
   const commits = [{ oid: "1111111aaaa", messageHeadline: "Add the cache" }, { oid: "2222222bbbb", messageHeadline: "Wire it in" }];
   const view = createDetail({
     element: document.querySelector("#detail"),
     state: detailStore, flush: nextTick, onUpdate: async () => {},
     async engine(action, payload) {
-      if (action === "detail") return { pr, files, commits, bookmarks: ["README.md"], body: "Body",
+      if (action === "detail") return { pr: { ...pr, id: payload.id }, files, commits, bookmarks: ["README.md"], body: "Body",
         preferences: { firstDetailTab: "files" },
         threads: [{ id: "t1", resolved: false, path: "src/queue.rs", line: 1, comments: [{ author: "dana", body: "Why cache here?" }] }] };
-      if (action === "write" && payload.kind === "commitFiles") return [files[1]];
+      if (action === "write" && payload.kind === "commitFiles") {
+        return [params.has("tests") && payload.sha === commits[1].oid ? files[4] : files[1]];
+      }
+      if (action === "saveSettings") throw new Error("A temporary override should not write settings.");
       return null;
     },
   });
   window.view = view;
+  window.reopen = async () => view.open("other", { ...pr, id: "other" });
   window.opened = view.open("pr", pr);
 </script>`;
 
-async function open(page, platform = "desktop") {
-  await openFixture(page, fixture, `?platform=${platform}`);
+async function open(page, platform = "desktop", query = "") {
+  await openFixture(page, fixture, `?platform=${platform}${query}`);
   await page.evaluate(() => window.opened);
   // The pane repaints once more after the first file opens (a stream timer); wait it out so a
   // menu opened below is not closed by that repaint.
@@ -130,4 +142,70 @@ test("the Vue phone list shows the bookmarked files, the commit picker and the s
   await expect(page.locator("nav.file-list")).toHaveCount(0);
   await expect(page.locator(".file-stepper small")).toHaveText("3 of 4");
   await expect(page.locator('.file-stepper [data-detail="file"]')).toHaveText(["Previous file", "Next file"]);
+});
+
+for (const [platform, profile] of Object.entries(platforms)) test.describe(platform, () => {
+  test.use(profile);
+
+  test("test files can be hidden temporarily from the list and the diff", async ({ page, browserName }) => {
+    const phone = profile.isMobile;
+    await open(page, phone ? "mobile" : `desktop${platform === "Mac" ? "%20mac" : ""}`, "&tests");
+    if (phone) await page.locator(".phone-files-link").click();
+    const list = page.getByRole("navigation", { name: "Changed files" });
+    const testFile = list.locator('[data-detail="file"][data-value="src/cache/lru_test.go"]');
+    const sourceFile = list.locator('[data-detail="file"][data-value="src/cache/lru.rs"]');
+    const testDiff = page.locator(".diff-stream-scroll").getByText("testOnlyLine", { exact: true });
+    const hide = page.getByRole("button", { name: "Hide test files", exact: true });
+    const show = page.getByRole("button", { name: "Show test files", exact: true });
+    await expect(testFile).toBeVisible();
+    await testFile.click();
+    await expect(testDiff).toBeVisible();
+    await hide.click();
+    await expect(page.getByText("1 test file hidden")).toBeVisible();
+    await expect(testFile).toHaveCount(0);
+    await expect(testDiff).toHaveCount(0);
+    const mobileShot = (platform === "iPhone" && browserName === "webkit") ||
+      (platform === "Android" && browserName === "chromium");
+    if (mobileShot && process.env.TEST_FILE_SHOTS) {
+      for (const color of ["light", "dark"]) {
+        await page.emulateMedia({ colorScheme: color });
+        await page.locator("#app").screenshot({ path: `${process.env.TEST_FILE_SHOTS}/${platform.toLowerCase()}-list-${color}.png` });
+      }
+    }
+    if (phone) await sourceFile.click();
+    await expect(page.locator(".diff-stream-scroll")).toBeVisible();
+    await expect(testDiff).toHaveCount(0);
+    if (phone) await expect(page.locator(".file-stepper small")).toHaveText("2 of 4");
+    else await expect(list.locator(".file-tools small")).toContainText("4 files");
+
+    if ((platform === "Mac" || mobileShot) && process.env.TEST_FILE_SHOTS) {
+      const name = mobileShot ? `${platform.toLowerCase()}-diff` : browserName;
+      for (const color of ["light", "dark"]) {
+        await page.emulateMedia({ colorScheme: color });
+        await page.locator("#app").screenshot({ path: `${process.env.TEST_FILE_SHOTS}/${name}-${color}.png` });
+      }
+    }
+
+    await show.click();
+    if (phone) await page.locator('[data-detail="backFiles"]').click();
+    await expect(testFile).toBeVisible();
+
+    await page.evaluate(() => window.view.setDiffPreferences({ hideTestFiles: true }));
+    await expect(testFile).toHaveCount(0);
+    const commit = page.getByLabel("Commit", { exact: true });
+    await commit.selectOption("2222222bbbb");
+    await expect(page.getByText("All changed files in this scope are tests.")).toBeVisible();
+    await expect(page.locator(".diff-stream-scroll")).toHaveCount(0);
+    await show.click();
+    await expect(testFile).toBeVisible();
+
+    await page.evaluate(() => window.reopen());
+    if (phone) await page.locator(".phone-files-link").click();
+    await expect(show).toBeVisible();
+    await expect(testFile).toHaveCount(0);
+    if (!phone) {
+      await expect(page.locator(".diff-stream-scroll")).toBeVisible();
+      await expect(testDiff).toHaveCount(0);
+    }
+  });
 });

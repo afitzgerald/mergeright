@@ -365,7 +365,10 @@ export function createDetail({ element, state: shared = createDetailState(), flu
     rebuilt.clear();
     filePreview.clear();
     shared.renderedMarkdown.clear();
-    if (shared.selected !== id) session.resynced = undefined;
+    if (shared.selected !== id) {
+      session.resynced = undefined;
+      shared.hideTestFilesOverride = undefined;
+    }
     shared.selected = id;
     shared.summary = row;
     shared.data = undefined;
@@ -439,7 +442,7 @@ export function createDetail({ element, state: shared = createDetailState(), flu
         shared.tab = initial === "stack" && !stackItems().length ? "conversation" : initial;
       }
     }
-    if (!mobile && shared.tab === "files" && !shared.path) shared.path = initialStreamPath();
+    syncTestFileSelection();
     const pr = source();
     if (firstLoad && mobile && route?.id === shared.selected && !route.overview) {
       const sameRevision = route.head === pr.updatedSha && route.base === pr.baseRef &&
@@ -454,6 +457,7 @@ export function createDetail({ element, state: shared = createDetailState(), flu
         shared.commit = route.commit;
         shared.commitFiles = route.commitFiles;
         shared.path = route.path;
+        syncTestFileSelection();
         for (const [key, position] of route.pages) scrollPages.set(key, position);
         for (const [file, folded] of route.folds) shared.fileFolds.set(file, folded);
       } else if (!followsComparison(route)) {
@@ -892,12 +896,18 @@ export function createDetail({ element, state: shared = createDetailState(), flu
     const resize = next.fileListWidth !== undefined && next.fileListWidth !== shared.settings.fileListWidth;
     diffPreferences = { ...next };
     if (!changed && !resize) return;
+    const testDefaultChanged = "hideTestFiles" in next &&
+      (next.hideTestFiles === true) !== (shared.settings.hideTestFiles === true);
+    if (testDefaultChanged) shared.hideTestFilesOverride = undefined;
     // A zoom pinched this session wins over the stored one until its save comes back.
     shared.settings = {...shared.settings, ...next, ...readingPreferences};
     if (resize) syncFileDivider?.();
     if (!changed) return;
     applyReadingPreferences();
-    if (shared.selected && shared.data && shared.tab === "files") void repaint(scrollPosition());
+    if (shared.selected && shared.data) {
+      const moved = testDefaultChanged && syncTestFileSelection();
+      if (shared.tab === "files") void repaint(moved ? 0 : scrollPosition());
+    }
   }
 
   async function saveReadingPreference(key, value) {
@@ -945,6 +955,16 @@ export function createDetail({ element, state: shared = createDetailState(), flu
     const files = streamFiles();
     const remembered = stream.pathFor(streamScope());
     return files.some(item => item.path === remembered) ? remembered : files[0]?.path;
+  }
+
+  function syncTestFileSelection() {
+    const hidden = shared.path && fileModel.hidesTestFiles(shared) && fileModel.isTestFile(shared.path);
+    if (!hidden && (shared.path || mobile || shared.tab !== "files")) return false;
+    const next = !mobile && shared.tab === "files" ? initialStreamPath() : undefined;
+    if (next === shared.path) return false;
+    switchFile(next);
+    diffSearch.clearPosition();
+    return true;
   }
 
   function revealFileRow() {
@@ -1170,7 +1190,7 @@ export function createDetail({ element, state: shared = createDetailState(), flu
     annotationTarget, finalMergeBlock, stackMergeBlock, hasRunningChecks, mergeBlock, mergeMethods, rebuilt,
     diffContext, streamScope, fileRef, toggledFailures, fileIndicators, authoredByViewer, scrollPages, scrollKey,
     reviewRange, scopePaths, changeGroupCache, initialStreamPath, mergeConfirmationBlock, canJumpToThread,
-    revealFileRow, labelPicker, reviewerPicker, currentRoster, mentions, inlineKey, applyDiffFind, readingZoom,
+    revealFileRow, labelPicker, reviewerPicker, currentRoster, mentions, inlineKey, applyDiffFind, readingZoom, syncTestFileSelection,
     applyPendingContext,
   };
   const commands = createCommands(ctx);

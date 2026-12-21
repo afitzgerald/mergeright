@@ -6,6 +6,7 @@ const shapes = {
   selector: '<path d="m7 9 5-5 5 5m-10 6 5 5 5-5"/>',
   eyeCircle: '<path fill="currentColor" stroke="none" fill-rule="evenodd" d="M12 2a10 10 0 1 0 0 20 10 10 0 0 0 0-20Zm0 5.5c3.6 0 5.8 3.2 6.3 4.1.1.3.1.5 0 .8-.5.9-2.7 4.1-6.3 4.1s-5.8-3.2-6.3-4.1c-.1-.3-.1-.5 0-.8C6.2 10.7 8.4 7.5 12 7.5Zm0 2.2a2.8 2.8 0 1 0 0 5.6 2.8 2.8 0 0 0 0-5.6Z"/>',
   eye: '<path d="M2.5 12s3.2-6 9.5-6 9.5 6 9.5 6-3.2 6-9.5 6-9.5-6-9.5-6Z"/><circle cx="12" cy="12" r="2.6"/>',
+  eyeOff: '<path d="M9.5 6.3c.8-.2 1.6-.3 2.5-.3 6.3 0 9.5 6 9.5 6a16 16 0 0 1-3 3.4M14.5 17.7c-.8.2-1.6.3-2.5.3-6.3 0-9.5-6-9.5-6a16 16 0 0 1 3-3.4M3.5 3.5l17 17"/><path d="M9.4 12a2.6 2.6 0 0 0 2.6 2.6M12 9.4a2.6 2.6 0 0 1 2.6 2.6"/>',
   person: '<circle cx="12" cy="12" r="9"/><circle cx="12" cy="9.6" r="2.6"/><path d="M5.7 18.2c.7-2.5 3.1-4 6.3-4s5.6 1.5 6.3 4"/>',
   binoculars: '<path d="M3 15.5 5 6.6A2 2 0 0 1 7 5h1a2 2 0 0 1 2 2v4m11 4.5-2-8.9A2 2 0 0 0 17 5h-1a2 2 0 0 0-2 2v4m-4 2h4"/><circle cx="6.8" cy="16" r="3.8"/><circle cx="17.2" cy="16" r="3.8"/>',
   buildings: '<path d="M3.5 21V7.5H11V21m1 0V3h8.5v18M6 10h2.5M6 13h2.5M6 16h2.5M15 6h2.5M15 9h2.5M15 12h2.5M15 15h2.5M14.5 21v-2.5H18V21M2 21h20"/>',
@@ -79,7 +80,7 @@ const shapes = {
 
 const appleSymbols = {
   people: "person.2", numberList: "list.number", plusMinus: "plusminus",
-  selector: "chevron.up.chevron.down", eyeCircle: "eye.circle.fill", eye: "eye", person: "person.crop.circle",
+  selector: "chevron.up.chevron.down", eyeCircle: "eye.circle.fill", eye: "eye", eyeOff: "eye.slash", person: "person.crop.circle",
   binoculars: "binoculars", buildings: "building.2", pencil: "pencil.circle",
   gear: "gearshape", search: "magnifyingglass", scope: "line.3.horizontal.decrease.circle",
   refresh: "arrow.clockwise", clock: "clock", history: "clock.arrow.circlepath",

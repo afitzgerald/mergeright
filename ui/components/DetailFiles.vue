@@ -4,19 +4,24 @@ import { Raw } from "./Raw.js";
 import FileCommitSelect from "./FileCommitSelect.vue";
 import ReviewButton from "./ReviewButton.vue";
 import { icon } from "../icons.js";
-import { commitPicker, filesNotice, reviewScopeTitle, scopeBanner, scopedFiles } from "../detail-model-files.js";
+import { commitPicker, filesNotice, hidesTestFiles, isTestFile, loadedScopeFiles, reviewScopeTitle, scopeBanner } from "../detail-model-files.js";
 
 // The Files tab header: the review-comparison banner, the Mac commit picker and the file-cap
 // notice. The list below is DetailFileList; the diff stays in detail.js.
-const props = defineProps({ state: { type: Object, required: true }, phone: Boolean });
+const props = defineProps({ state: { type: Object, required: true } });
 const banner = computed(() => scopeBanner(props.state));
 const picker = computed(() => commitPicker(props.state));
 const notice = computed(() => {
   const { state } = props;
   void state.paints;
-  const files = scopedFiles(state);
+  const files = loadedScopeFiles(state);
   return filesNotice(state, files.length, files.some(file => file.path === state.path));
 });
+const tests = computed(() => {
+  void props.state.paints;
+  return loadedScopeFiles(props.state).filter(file => isTestFile(file.path)).length;
+});
+const hidden = computed(() => hidesTestFiles(props.state));
 </script>
 
 <template>
@@ -26,4 +31,8 @@ const notice = computed(() => {
   <p v-if="notice" class="diff-file-cap"><Raw :html="icon('warning')" /> <span>{{ notice.error ? `Couldn’t refresh the file list. ${notice.text} ${notice.error}` : notice.text }}</span>
     <button v-if="notice.error" class="secondary" type="button" data-detail="reload" data-value="">Retry</button>
     <ReviewButton v-else title="Open in browser" action="browse" /></p>
+  <div v-if="tests" class="file-test-filter">
+    <span role="status">{{ tests }} test {{ tests === 1 ? "file" : "files" }}{{ hidden ? " hidden" : "" }}</span>
+    <ReviewButton :title="hidden ? 'Show test files' : 'Hide test files'" :glyph="hidden ? 'eye' : 'eyeOff'" action="toggleTestFiles" hidden-title />
+  </div>
 </template>

@@ -22,7 +22,7 @@ export function createCommands(ctx) {
     annotationTarget, finalMergeBlock, stackMergeBlock, hasRunningChecks, mergeBlock, mergeMethods, rebuilt,
     diffContext, streamScope, fileRef, toggledFailures, fileIndicators, authoredByViewer, scrollPages,
     scrollKey, reviewRange, scopePaths, changeGroupCache, initialStreamPath, mergeConfirmationBlock,
-    canJumpToThread, revealFileRow,
+    canJumpToThread, revealFileRow, syncTestFileSelection,
   } = ctx;
   async function write(kind, fields, { reload = true } = {}) {
     const id = shared.selected;
@@ -290,6 +290,14 @@ export function createCommands(ctx) {
         shared.fileListState.scope = value;
         shared.fileListState.scroll = 0;
         break;
+      case "toggleTestFiles": {
+        const hide = !fileModel.hidesTestFiles(shared);
+        shared.hideTestFilesOverride = hide === (shared.settings.hideTestFiles === true) ? undefined : hide;
+        shared.fileListState.scroll = 0;
+        moved = syncTestFileSelection();
+        if (moved && shared.path) jumpFile = shared.path;
+        break;
+      }
       case "flatFiles":
         shared.fileListState.flat = !shared.fileListState.flat;
         shared.fileListState.scroll = 0;
@@ -374,6 +382,7 @@ export function createCommands(ctx) {
         shared.fileListState.scope = "all";
         shared.fileListState.filter = "";
         shared.bookmarkFilter = false;
+        if (fileModel.isTestFile(item.path) && fileModel.hidesTestFiles(shared)) shared.hideTestFilesOverride = false;
         switchFile(item.path);
         shared.fileFolds.set(shared.path, false);
         shared.renderedMarkdown.delete(shared.path);

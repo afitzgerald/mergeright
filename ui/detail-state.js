@@ -44,6 +44,7 @@ export function createDetailState() {
     fileListState: newFileListMemory(),
     fileFolds: new Map(),
     bookmarkFilter: false,
+    hideTestFilesOverride: undefined,
     scopeNotice: "",
     // fileIndicators.state(): { failures, basePaths }, republished whenever it changes.
     indicators: { failures: [], basePaths: [] },
