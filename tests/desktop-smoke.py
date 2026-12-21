@@ -276,9 +276,9 @@ def phone_smoke(app):
     print("PASS inbox tabs, search, and opening a pull request", flush=True)
 
     app.click('[data-detail="tab"][data-value="files"]')
-    app.click('[data-detail="file"]')
     app.see('[data-detail="inlineForm"]')
     app.click('[data-detail="backFiles"]')
+    app.see('.file-list [data-detail="file"]')
     app.click('[data-detail="backDetail"]')
     app.see('[data-detail="manageLabels"]')
     print("PASS changed files and the file diff", flush=True)
