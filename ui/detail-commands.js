@@ -194,8 +194,7 @@ export function createCommands(ctx) {
       case "quiet": shared.quiet = !shared.quiet; break;
       case "focusFold": shared.focusFolded = !shared.focusFolded; break;
       case "tab":
-        changeTab(value);
-        if (mobile && value === "files") shared.bookmarkFilter = false;
+        changeTab(value, {openDiff: mobile && value === "files"});
         moved = true;
         break;
       case "backDetail":
@@ -618,6 +617,7 @@ export function createCommands(ctx) {
   }
 
   async function selectDiffScope(ref, preferredPath) {
+    session.openPendingDiff = false;
     const generation = ++session.scopeRequest;
     const range = reviewRange();
     let output;

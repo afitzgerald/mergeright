@@ -106,6 +106,7 @@ test("the phone draws the diff options sheet, search bar and outdated comments f
   await page.setViewportSize({ width: 390, height: 780 });
   await open(page, "mobile");
   await page.locator(".phone-files-link").click();
+  await page.getByRole("button", { name: "Files", exact: true }).click();
   await page.locator('[data-detail="file"][data-value="src/queue.rs"]').first().click();
   await expect(page.locator(".diff-stream-scroll")).toBeVisible();
   await page.locator('.phone-diff-navigation [data-detail="diffMenu"]').click();

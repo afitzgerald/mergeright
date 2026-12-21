@@ -29,18 +29,21 @@ const fixture = `
     { path: "README.md", status: "modified", additions: 5, deletions: 24, patch },
   ];
   if (params.has("tests")) {
-    files.push({ path: "src/cache/lru_test.go", status: "added", additions: 1, deletions: 0,
+    files.push({ path: "client/lru_test.go", status: "added", additions: 1, deletions: 0,
       patch: "@@ -0,0 +1 @@\\n+testOnlyLine" });
     pr.changedFiles = files.length;
   }
   const commits = [{ oid: "1111111aaaa", messageHeadline: "Add the cache" }, { oid: "2222222bbbb", messageHeadline: "Wire it in" }];
+  const filesPending = params.has("pending");
+  const pendingFiles = new Promise(resolve => { window.finishFiles = () => resolve(files); });
   const view = createDetail({
     element: document.querySelector("#detail"),
     state: detailStore, flush: nextTick, onUpdate: async () => {},
     async engine(action, payload) {
-      if (action === "detail") return { pr: { ...pr, id: payload.id }, files, commits, bookmarks: ["README.md"], body: "Body",
+      if (action === "detail") return { pr: { ...pr, id: payload.id }, ...(filesPending ? { filesPending } : { files }), commits, bookmarks: ["README.md"], body: "Body",
         preferences: { firstDetailTab: "files" },
         threads: [{ id: "t1", resolved: false, path: "src/queue.rs", line: 1, comments: [{ author: "dana", body: "Why cache here?" }] }] };
+      if (action === "detailFiles") return filesPending ? pendingFiles : null;
       if (action === "write" && payload.kind === "commitFiles") {
         return [params.has("tests") && payload.sha === commits[1].oid ? files[4] : files[1]];
       }
@@ -128,20 +131,54 @@ test("the files summary stays above the filter at a large reading zoom in a narr
   expect(text.y + text.height).toBeLessThanOrEqual(filter.y + 0.5);
 });
 
-test("the Vue phone list shows the bookmarked files, the commit picker and the stepper", async ({ page }) => {
-  await open(page, "mobile");
-  await page.locator(".phone-files-link").click();
-  const list = page.locator("nav.file-list");
-  await expect(list.locator(".phone-file-row")).toHaveCount(4);
-  await expect(list.locator(".phone-file-row .file-name")).toHaveText(["docs/notes.md", "src/cache/lru.rs", "src/queue.rs", "README.md"]);
-  await expect(list.locator(".phone-file-row button.marked")).toHaveCount(1);
-  await expect(list.locator(".phone-commit-picker span")).toHaveText("All 2 commits");
-  await expect(page.locator(".file-stepper")).toHaveText("Done");
+for (const platform of ["iPhone", "Android"]) test.describe(platform, () => {
+  test.use(platforms[platform]);
+  test("Files opens the first diff and Back opens the list", async ({ page, browserName }) => {
+    await open(page, "mobile");
+    await page.locator(".phone-files-link").click();
+    const navigation = page.getByRole("navigation", { name: "Pull request navigation" });
+    const back = navigation.getByRole("button", { name: "Files", exact: true });
+    const list = page.locator("nav.file-list");
+    await expect(navigation).toContainText("notes.md");
+    await expect(page.locator('[data-stream-file="docs/notes.md"] .diff-row.added', { hasText: "new" })).toBeVisible();
+    await expect(page.locator(".file-stepper small")).toHaveText("1 of 4");
+    await expect(list).toHaveCount(0);
 
-  await list.locator('[data-detail="file"][data-value="src/queue.rs"]').click();
-  await expect(page.locator("nav.file-list")).toHaveCount(0);
-  await expect(page.locator(".file-stepper small")).toHaveText("3 of 4");
-  await expect(page.locator('.file-stepper [data-detail="file"]')).toHaveText(["Previous file", "Next file"]);
+    if (process.env.PHONE_FILES_SHOTS && platform === "iPhone") {
+      for (const colorScheme of ["light", "dark"]) {
+        await page.emulateMedia({ colorScheme });
+        await page.screenshot({ path: `${process.env.PHONE_FILES_SHOTS}/files-${browserName}-${colorScheme}.png` });
+      }
+    }
+
+    await back.click();
+    await expect(list.locator(".phone-file-row .file-name")).toHaveText(["docs/notes.md", "src/cache/lru.rs", "src/queue.rs", "README.md"]);
+    await expect(list.locator(".phone-file-row button.marked")).toHaveCount(1);
+    await expect(list.locator(".phone-commit-picker span")).toHaveText("All 2 commits");
+    await expect(page.locator(".file-stepper")).toHaveText("Done");
+
+    await list.locator('[data-detail="file"][data-value="src/queue.rs"]').click();
+    await expect(list).toHaveCount(0);
+    await expect(page.locator(".file-stepper small")).toHaveText("3 of 4");
+    await expect(page.locator('.file-stepper [data-detail="file"]')).toHaveText(["Previous file", "Next file"]);
+
+    await back.click();
+    await navigation.getByRole("button", { name: "Pull request", exact: true }).click();
+    await expect(page.locator(".phone-files-link")).toBeVisible();
+  });
+});
+
+test.describe("iPhone", () => {
+  test.use(platforms.iPhone);
+  test("Files opens the first diff when a pending file list arrives", async ({ page }) => {
+    await open(page, "mobile", "&pending");
+    await page.locator(".phone-files-link").click();
+    await expect(page.getByText("Loading files…")).toBeVisible();
+    await page.evaluate(() => window.finishFiles());
+    await expect(page.locator(".phone-diff-navigation")).toContainText("notes.md");
+    await page.getByRole("button", { name: "Files", exact: true }).click();
+    await expect(page.locator(".phone-file-row")).toHaveCount(4);
+  });
 });
 
 for (const [platform, profile] of Object.entries(platforms)) test.describe(platform, () => {
@@ -150,9 +187,13 @@ for (const [platform, profile] of Object.entries(platforms)) test.describe(platf
   test("test files can be hidden temporarily from the list and the diff", async ({ page, browserName }) => {
     const phone = profile.isMobile;
     await open(page, phone ? "mobile" : `desktop${platform === "Mac" ? "%20mac" : ""}`, "&tests");
-    if (phone) await page.locator(".phone-files-link").click();
+    if (phone) {
+      await page.locator(".phone-files-link").click();
+      await expect(page.locator(".phone-diff-navigation")).toContainText("lru_test.go");
+      await page.locator('[data-detail="backFiles"]').click();
+    }
     const list = page.getByRole("navigation", { name: "Changed files" });
-    const testFile = list.locator('[data-detail="file"][data-value="src/cache/lru_test.go"]');
+    const testFile = list.locator('[data-detail="file"][data-value="client/lru_test.go"]');
     const sourceFile = list.locator('[data-detail="file"][data-value="src/cache/lru.rs"]');
     const testDiff = page.locator(".diff-stream-scroll").getByText("testOnlyLine", { exact: true });
     const hide = page.getByRole("button", { name: "Hide test files", exact: true });
@@ -200,7 +241,11 @@ for (const [platform, profile] of Object.entries(platforms)) test.describe(platf
     await expect(testFile).toBeVisible();
 
     await page.evaluate(() => window.reopen());
-    if (phone) await page.locator(".phone-files-link").click();
+    if (phone) {
+      await page.locator(".phone-files-link").click();
+      await expect(page.locator(".phone-diff-navigation")).toContainText("notes.md");
+      await page.locator('[data-detail="backFiles"]').click();
+    }
     await expect(show).toBeVisible();
     await expect(testFile).toHaveCount(0);
     if (!phone) {

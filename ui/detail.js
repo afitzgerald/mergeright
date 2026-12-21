@@ -58,7 +58,7 @@ export function createDetail({ element, state: shared = createDetailState(), flu
   // What the load layer, the commands and the listeners share besides the state.
   const session = { request: 0, resynced: undefined, retryRoute: undefined, lastCommentAnchor: undefined,
     changeLanding: undefined, scopeRequest: 0, previousPage: "conversation", contextRenderPending: false,
-    suppressedFileSwipe: undefined, copiedTimer: undefined };
+    openPendingDiff: false, suppressedFileSwipe: undefined, copiedTimer: undefined };
   const { expandedThreads } = shared;
   let mergeInfoRequest = 0;
   const { diagnostics, expandedCheckDetails, toggledFailures, drafts, inlineDrafts } = shared;
@@ -377,6 +377,7 @@ export function createDetail({ element, state: shared = createDetailState(), flu
     shared.message = "";
     shared.tab = "ticket";
     shared.path = undefined;
+    session.openPendingDiff = false;
     shared.fileListState = (mobile ? undefined : fileListMemories.get(id)) ?? newFileListMemory();
     if (id && !mobile) {
       fileListMemories.delete(id);
@@ -443,6 +444,7 @@ export function createDetail({ element, state: shared = createDetailState(), flu
       }
     }
     syncTestFileSelection();
+    if (session.openPendingDiff) openFirstPhoneDiff();
     const pr = source();
     if (firstLoad && mobile && route?.id === shared.selected && !route.overview) {
       const sameRevision = route.head === pr.updatedSha && route.base === pr.baseRef &&
@@ -666,8 +668,9 @@ export function createDetail({ element, state: shared = createDetailState(), flu
     const sameDetail = () => shared.selected === id && generation === session.request && shared.data === loaded;
     const fill = (apply) => {
       if (!sameDetail()) return;
+      const key = scrollKey();
       apply();
-      void repaint(scrollPosition());
+      void repaint(key === scrollKey() ? scrollPosition() : scrollPages.get(scrollKey()) ?? 0);
     };
     // The early file request ran against the old row when the conversation moved it.
     // The early request is reused only for exactly the revision the conversation came back
@@ -678,9 +681,18 @@ export function createDetail({ element, state: shared = createDetailState(), flu
       // A null early answer means the files were cached then; they are not in this reply.
       const request = sameRevision ? early.files.then(result => result.value === null ? ask() : result) : ask();
       request.then(async ({value: files, error: cause}) => {
-        if (cause === undefined) return fill(() => { shared.data.files = files; delete shared.data.filesPending; if (!mobile && shared.tab === "files" && !shared.path) shared.path = initialStreamPath(); });
+        if (cause === undefined) return fill(() => {
+          shared.data.files = files;
+          delete shared.data.filesPending;
+          if (session.openPendingDiff) openFirstPhoneDiff();
+          if (!mobile && shared.tab === "files" && !shared.path) shared.path = initialStreamPath();
+        });
         if (String(cause) === revisionChanged && sameDetail() && await resync(id)) return;
-        fill(() => { delete shared.data.filesPending; shared.data.errors = {...shared.data.errors, files: String(cause)}; });
+        fill(() => {
+          session.openPendingDiff = false;
+          delete shared.data.filesPending;
+          shared.data.errors = {...shared.data.errors, files: String(cause)};
+        });
       });
     }
     if (loaded.ticketPending) return (early?.ticket ?? settle(engine("detailTicket", { id }))).then(({value: ticket, error: cause}) =>
@@ -1142,6 +1154,7 @@ export function createDetail({ element, state: shared = createDetailState(), flu
   function inlineKey(filePath) { return JSON.stringify([shared.commit, filePath]); }
 
   function switchFile(next) {
+    session.openPendingDiff = false;
     if (next !== shared.path) {
       clearTimeout(streamTimer);
       diffContext.select();
@@ -1163,11 +1176,22 @@ export function createDetail({ element, state: shared = createDetailState(), flu
     shared.diffMenuVisible = false;
   }
 
-  function changeTab(next) {
+  function openFirstPhoneDiff() {
+    const first = scopedFiles()[0]?.path;
+    if (first) switchFile(first);
+    session.openPendingDiff = !first && !shared.commit && Boolean(shared.data?.filesPending);
+  }
+
+  function changeTab(next, {openDiff = false} = {}) {
     if (next !== shared.tab) reviewerPicker.close();
     if (shared.loading) session.scopeRequest++;
     scrollPages.set(scrollKey(), scrollPosition());
     if (shared.tab === "conversation" || shared.tab === "ticket") session.previousPage = shared.tab;
+    session.openPendingDiff = false;
+    if (openDiff) {
+      shared.bookmarkFilter = false;
+      openFirstPhoneDiff();
+    }
     shared.tab = next;
     if (!mobile) {
       rememberedTabs.set(shared.selected, shared.tab);
