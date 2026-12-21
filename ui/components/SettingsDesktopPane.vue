@@ -108,6 +108,7 @@ const display = computed(() => ({ chromeLevel: ctx.chromeLevel }));
     </SettingsGroup>
     <SettingsGroup title="Contents">
       <SettingsToggle title="Show whitespace-only changes" name="showWhitespaceChanges" :prefs="prefs" />
+      <SettingsToggle title="Hide test files by default" name="hideTestFiles" :prefs="prefs" />
     </SettingsGroup>
   </template>
 

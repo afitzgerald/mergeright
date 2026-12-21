@@ -30,7 +30,22 @@ export function isFolded(state, path) {
   return state.fileFolds.get(path) ?? startsFolded((state.commitFiles ?? state.data?.files ?? []).find(file => file.path === path));
 }
 
-export const scopedFiles = state => fileOrder(state.commitFiles ?? state.data?.files ?? []);
+export function isTestFile(path) {
+  const parts = path.split("/");
+  const name = parts.pop();
+  return parts.some(part => /^(?:tests?|specs?|__tests__|__snapshots__|testdata|androidTest|e2e|cypress)$/i.test(part) ||
+    /(?:Tests|UITests)$/.test(part)) ||
+    /^(?:test[_.-]|conftest\.py$)|[_.-](?:tests?|specs?)\./i.test(name) ||
+    /(?:Test|Tests|Spec|Specs)\.[^.]+$/.test(name);
+}
+
+export const hidesTestFiles = state => state.hideTestFilesOverride ?? (state.settings.hideTestFiles === true);
+export const loadedScopeFiles = state => state.commitFiles ?? state.data?.files ?? [];
+
+export function scopedFiles(state) {
+  const files = loadedScopeFiles(state);
+  return fileOrder(hidesTestFiles(state) ? files.filter(file => !isTestFile(file.path)) : files);
+}
 
 export function fileListInfo(state, files) {
   const unresolved = countFileThreads(state.data?.threads);
@@ -92,7 +107,10 @@ export function filesNotice(state, shown, chosen) {
 }
 
 // What the list says when it has no rows: { tone, text, strong?, retry?, loading? }.
-export function emptyFileList(state) {
+export function emptyFileList(state, files = scopedFiles(state)) {
+  if (!files.length && hidesTestFiles(state) && loadedScopeFiles(state).length) {
+    return { text: "All changed files in this scope are tests." };
+  }
   if (state.bookmarkFilter) return { text: "No bookmarks. Bookmark a file from its header in the diff." };
   if (reviewingChanges(state) && !state.commitFiles?.length) return { text: "No file changes since your last review." };
   const error = state.commit ? null : state.data.errors?.files;
@@ -125,14 +143,14 @@ export function fileListView(state) {
   return {
     files, info, listed, memory, stats, rows,
     marked: files.filter(file => info.bookmarks.has(file.path)).length,
-    empty: (state.mobile ? listed.length : rows.length) ? undefined : emptyFileList(state),
+    empty: (state.mobile ? listed.length : rows.length) ? undefined : emptyFileList(state, files),
   };
 }
 
 export const hasBookmarksToReview = state => {
   const bookmarks = state.data.bookmarks ?? [];
   return !state.bookmarkFilter && bookmarks.length > 0 &&
-    (state.commitFiles ?? state.data.files ?? []).some(file => bookmarks.includes(file.path));
+    scopedFiles(state).some(file => bookmarks.includes(file.path));
 };
 
 // The phone's Done / previous / next controls; undefined while the open file is not in scope.

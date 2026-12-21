@@ -1073,6 +1073,9 @@ body:not(.mobile) .detail .files-layout.file-selected.continuous-files { min-hei
 .detail .diff-file-cap { display: flex; flex: none; align-items: center; gap: 8px; margin: 0; padding: 4px 12px; color: var(--warning); background: color-mix(in srgb, var(--warning) 12%, transparent); }
 .diff-file-cap > span { flex: 1; }
 .diff-file-cap .review-control { color: var(--accent); border: 0; background: transparent; }
+.file-test-filter { display: flex; flex: none; align-items: center; justify-content: space-between; gap: 8px; padding: 4px 12px; color: var(--muted); }
+.mobile .file-test-filter button { min-width: 44px; min-height: 44px; }
+.file-test-filter .ui-icon { width: 17px; height: 17px; }
 body:not(.mobile) .detail.files-view .review-content { padding: 0; }
 body:not(.mobile) .detail .files-layout.file-selected {
   /* Files tab: the list has its own width and its divider sits after it. */

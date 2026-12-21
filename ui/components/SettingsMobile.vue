@@ -74,6 +74,7 @@ const triageLists = ["urgentLabels", "deprioritizedLabels"];
     <SettingsToggle title="Wrap long lines" name="wrapLongLines" :prefs="prefs" />
     <SettingsToggle title="Syntax highlighting" name="syntaxHighlightingEnabled" :prefs="prefs" />
     <SettingsToggle title="Show whitespace-only changes" name="showWhitespaceChanges" :prefs="prefs" />
+    <SettingsToggle title="Hide test files by default" name="hideTestFiles" :prefs="prefs" />
   </SettingsGroup>
   <SettingsGroup footer="Background refresh on iOS is scheduled by the system and can be tens of minutes apart. Pull to refresh when you need it now.">
     <div class="settings-row"><div class="settings-control"><span>Last synced</span><span class="settings-value">{{ formatSync(state.syncedAt, false) }}</span></div></div>

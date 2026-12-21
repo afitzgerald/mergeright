@@ -1585,6 +1585,7 @@ impl Engine {
                 "wrapLongLines":state.stored.preferences.wrap_long_lines,
                 "syntaxHighlightingEnabled":state.stored.preferences.syntax_highlighting_enabled,
                 "showWhitespaceChanges":state.stored.preferences.show_whitespace_changes,
+                "hideTestFiles":state.stored.preferences.hide_test_files,
                 // The phone draws a PR's header at this zoom while its detail loads.
                 "conversationZoom":state.stored.preferences.conversation_zoom,
                 "ticketZoom":state.stored.preferences.ticket_zoom
@@ -5687,9 +5688,12 @@ mod tests {
     #[tokio::test]
     async fn diff_display_preferences_survive_relaunch() {
         let fixture = OfflineFixture::new();
+        let settings = invoke(&fixture.engine, "settings", json!({})).await;
+        assert_eq!(settings["preferences"]["hideTestFiles"], false);
         for patch in [
             json!({"wrapLongLines":true}),
             json!({"showWhitespaceChanges":false}),
+            json!({"hideTestFiles":true}),
             json!({"diffFontSize":17}),
         ] {
             invoke(
@@ -5703,7 +5707,10 @@ mod tests {
         let settings = invoke(&reopened, "settings", json!({})).await;
         assert_eq!(settings["preferences"]["wrapLongLines"], true);
         assert_eq!(settings["preferences"]["showWhitespaceChanges"], false);
+        assert_eq!(settings["preferences"]["hideTestFiles"], true);
         assert_eq!(settings["preferences"]["diffFontSize"].as_f64(), Some(17.0));
+        let snapshot = invoke(&reopened, "snapshot", json!({})).await;
+        assert_eq!(snapshot["diffPreferences"]["hideTestFiles"], true);
     }
 
     #[tokio::test]

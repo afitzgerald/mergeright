@@ -5,7 +5,7 @@ import { createDetail } from "../ui/detail.js";
 import { authorMonogram, commentAuthor, conversationView, inlineCommentTime } from "../ui/detail-model-conversation.js";
 import { composerHeading } from "../ui/diff-comment.js";
 import { checksView, rankBadge, rankLines, relativeAge, source, tabEntries, ticketSnapshot } from "../ui/detail-model.js";
-import { emptyFileList, fileListView, fileStepperView, filesNotice, reviewingChanges, scopeBanner, scopedFiles } from "../ui/detail-model-files.js";
+import { emptyFileList, fileListView, fileStepperView, filesNotice, isTestFile, reviewingChanges, scopeBanner, scopedFiles } from "../ui/detail-model-files.js";
 import { changeWalkView, diffTools, outdatedSummary, outdatedThreads } from "../ui/detail-model-diff.js";
 import { composerView } from "../ui/detail-model-drafts.js";
 import { actionBarView, mergeConfirmationView, securityBannerView } from "../ui/detail-model-merge.js";
@@ -42,6 +42,18 @@ const filesNoticeFor = ({ state }) => {
 // The diff's search bar, change walk, options and outdated bar and sheet are Vue sections too. So are the notes
 // under its rows (threads, queued comments, the composer): open.slots(kind) reads what the diff would mount.
 const fileCount = open => changeWalkView(open.state).count;
+
+test("test file detection matches conventional paths and leaves production names alone", () => {
+  for (const path of [
+    "tests/helpers/input.json", "src/__tests__/queue.ts", "web/contracts/detail-files.spec.js",
+    "src/queue.test.ts", "queue_test.go", "test_queue.py", "queue_test.dart", "QueueTests.swift",
+    "app/src/androidTest/kotlin/Queue.kt", "AppUITests/Helper.swift", "tests/conftest.py",
+  ]) assert.equal(isTestFile(path), true, path);
+  for (const path of [
+    "src/contest.go", "src/testament.py", "src/QueueTester.java", "docs/testimonials.md",
+    "src/specification.js", "src/latest.ts",
+  ]) assert.equal(isTestFile(path), false, path);
+});
 const outdatedSheet = open => open.state.outdatedSheetPath
   ? outdatedThreads(open.state, open.state.outdatedSheetPath) : [];
 const noteThreads = open => open.slots("notes").flatMap(slot => slot.props.existing.map(entry => entry.thread.id));
