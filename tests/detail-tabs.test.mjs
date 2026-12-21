@@ -1679,6 +1679,7 @@ for (const platform of ["desktop", "mobile"]) {
     const showFiles = async (id) => {
       await open(id);
       await open.click("tab", "files");
+      if (platform === "mobile" && cases[id].files?.length) await open.click("backFiles");
       return open;
     };
     assert.equal(filesNoticeFor(await showFiles("capped")).text, "Showing 300 of 352 changed files.");
@@ -2185,6 +2186,7 @@ test("iPhone file-list Done opens bookmarks and then returns to the pull request
   } : null);
   await open("p");
   await open.click("tab", "files");
+  await open.click("backFiles");
   assert.deepEqual(fileStepperView(open.state), {done: {title: "Opens bookmarked files"}});
   const bookmarked = await open.click("finishFiles");
   assert.equal(navigation(open).name, "1 bookmarked");

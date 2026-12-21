@@ -1,11 +1,13 @@
 import { expect, test } from "@playwright/test";
 import { openFixture } from "./open-fixture.js";
+import { platforms } from "./platforms.js";
 
 const fixture = `
+<meta name="viewport" content="width=device-width, initial-scale=1">
 <link rel="stylesheet" href="/app.css">
 <link rel="stylesheet" href="/review.css">
 <link rel="stylesheet" href="/markup.css">
-<style>#app { height: 640px; display: flex; } #app > .detail { flex: 1; }</style>
+<style>#app { height: 640px; display: flex; } .mobile #app { height: 100dvh; } #app > .detail { flex: 1; }</style>
 <div id="app"></div>
 <script type="module">
   import { createApp, nextTick } from "/vue-shim.js";
@@ -26,13 +28,16 @@ const fixture = `
     { path: "README.md", status: "modified", additions: 5, deletions: 24, patch },
   ];
   const commits = [{ oid: "1111111aaaa", messageHeadline: "Add the cache" }, { oid: "2222222bbbb", messageHeadline: "Wire it in" }];
+  const filesPending = new URLSearchParams(location.search).has("pending");
+  const pendingFiles = new Promise(resolve => { window.finishFiles = () => resolve(files); });
   const view = createDetail({
     element: document.querySelector("#detail"),
     state: detailStore, flush: nextTick, onUpdate: async () => {},
     async engine(action, payload) {
-      if (action === "detail") return { pr, files, commits, bookmarks: ["README.md"], body: "Body",
+      if (action === "detail") return { pr, ...(filesPending ? { filesPending } : { files }), commits, bookmarks: ["README.md"], body: "Body",
         preferences: { firstDetailTab: "files" },
         threads: [{ id: "t1", resolved: false, path: "src/queue.rs", line: 1, comments: [{ author: "dana", body: "Why cache here?" }] }] };
+      if (action === "detailFiles") return filesPending ? pendingFiles : null;
       if (action === "write" && payload.kind === "commitFiles") return [files[1]];
       return null;
     },
@@ -41,8 +46,8 @@ const fixture = `
   window.opened = view.open("pr", pr);
 </script>`;
 
-async function open(page, platform = "desktop") {
-  await openFixture(page, fixture, `?platform=${platform}`);
+async function open(page, platform = "desktop", query = "") {
+  await openFixture(page, fixture, `?platform=${platform}${query}`);
   await page.evaluate(() => window.opened);
   // The pane repaints once more after the first file opens (a stream timer); wait it out so a
   // menu opened below is not closed by that repaint.
@@ -116,18 +121,52 @@ test("the files summary stays above the filter at a large reading zoom in a narr
   expect(text.y + text.height).toBeLessThanOrEqual(filter.y + 0.5);
 });
 
-test("the Vue phone list shows the bookmarked files, the commit picker and the stepper", async ({ page }) => {
-  await open(page, "mobile");
-  await page.locator(".phone-files-link").click();
-  const list = page.locator("nav.file-list");
-  await expect(list.locator(".phone-file-row")).toHaveCount(4);
-  await expect(list.locator(".phone-file-row .file-name")).toHaveText(["docs/notes.md", "src/cache/lru.rs", "src/queue.rs", "README.md"]);
-  await expect(list.locator(".phone-file-row button.marked")).toHaveCount(1);
-  await expect(list.locator(".phone-commit-picker span")).toHaveText("All 2 commits");
-  await expect(page.locator(".file-stepper")).toHaveText("Done");
+for (const platform of ["iPhone", "Android"]) test.describe(platform, () => {
+  test.use(platforms[platform]);
+  test("Files opens the first diff and Back opens the list", async ({ page, browserName }) => {
+    await open(page, "mobile");
+    await page.locator(".phone-files-link").click();
+    const navigation = page.getByRole("navigation", { name: "Pull request navigation" });
+    const back = navigation.getByRole("button", { name: "Files", exact: true });
+    const list = page.locator("nav.file-list");
+    await expect(navigation).toContainText("notes.md");
+    await expect(page.locator('[data-stream-file="docs/notes.md"] .diff-row.added', { hasText: "new" })).toBeVisible();
+    await expect(page.locator(".file-stepper small")).toHaveText("1 of 4");
+    await expect(list).toHaveCount(0);
 
-  await list.locator('[data-detail="file"][data-value="src/queue.rs"]').click();
-  await expect(page.locator("nav.file-list")).toHaveCount(0);
-  await expect(page.locator(".file-stepper small")).toHaveText("3 of 4");
-  await expect(page.locator('.file-stepper [data-detail="file"]')).toHaveText(["Previous file", "Next file"]);
+    if (process.env.PHONE_FILES_SHOTS && platform === "iPhone") {
+      for (const colorScheme of ["light", "dark"]) {
+        await page.emulateMedia({ colorScheme });
+        await page.screenshot({ path: `${process.env.PHONE_FILES_SHOTS}/files-${browserName}-${colorScheme}.png` });
+      }
+    }
+
+    await back.click();
+    await expect(list.locator(".phone-file-row .file-name")).toHaveText(["docs/notes.md", "src/cache/lru.rs", "src/queue.rs", "README.md"]);
+    await expect(list.locator(".phone-file-row button.marked")).toHaveCount(1);
+    await expect(list.locator(".phone-commit-picker span")).toHaveText("All 2 commits");
+    await expect(page.locator(".file-stepper")).toHaveText("Done");
+
+    await list.locator('[data-detail="file"][data-value="src/queue.rs"]').click();
+    await expect(list).toHaveCount(0);
+    await expect(page.locator(".file-stepper small")).toHaveText("3 of 4");
+    await expect(page.locator('.file-stepper [data-detail="file"]')).toHaveText(["Previous file", "Next file"]);
+
+    await back.click();
+    await navigation.getByRole("button", { name: "Pull request", exact: true }).click();
+    await expect(page.locator(".phone-files-link")).toBeVisible();
+  });
+});
+
+test.describe("iPhone", () => {
+  test.use(platforms.iPhone);
+  test("Files opens the first diff when a pending file list arrives", async ({ page }) => {
+    await open(page, "mobile", "&pending");
+    await page.locator(".phone-files-link").click();
+    await expect(page.getByText("Loading files…")).toBeVisible();
+    await page.evaluate(() => window.finishFiles());
+    await expect(page.locator(".phone-diff-navigation")).toContainText("notes.md");
+    await page.getByRole("button", { name: "Files", exact: true }).click();
+    await expect(page.locator(".phone-file-row")).toHaveCount(4);
+  });
 });
