@@ -180,8 +180,8 @@ and whether the viewer can override the wait.
 - **More actions → Merge with unfinished checks…** always requires confirmation. If GitHub says
   the merge can proceed, the action only overrides MergeRight’s wait. If GitHub rules must be
   bypassed, the action and confirmation say so and an explicit permission denial removes the option.
-- A pull request stacked on another open one is not "ready" (`looks_ready` needs stack
-  position 0). Its reason reads "Merge its base first" when no blocker is listed.
+- A pull request stacked on another open one is not "ready" (`looks_ready` uses
+  `stacked_on_open`). Merged members below it do not count. Its reason reads "Merge its base first" when no blocker is listed.
 
 ## 5. Tier - which section, which icon
 
@@ -274,7 +274,7 @@ A branch chain needs at least two pull requests.
 
 The Mac Stack tab lists the base first and links to the next PR to review. On your own branch
 stacks, the merge controls point to the lowest open PR and disable merging dependents. GitHub
-native stacks also link to the visible base while keeping GitHub's grouped merge confirmation.
+native stacks also link to the lowest open PR, when it is in the inbox, while keeping GitHub's grouped merge confirmation.
 
 ## 7. Where it shows
 

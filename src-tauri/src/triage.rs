@@ -152,12 +152,7 @@ impl Rank<'_> {
         summary["unresolvedCountIsPartial"] = json!(pr.unresolved_count_is_partial);
         summary["nativeStack"] = json!(pr.native_stack);
         let stack_base = self.stack.first().filter(|base| {
-            self.mine
-                && self.stack_position > 0
-                && base
-                    .native_stack
-                    .as_ref()
-                    .is_none_or(|stack| stack.position == 1)
+            self.mine && base.id != self.pr.id && !stacked_on_open(base, &self.stack)
         });
         summary["stackBase"] = json!(stack_base.map(|base| json!({
             "id":base.id,"number":base.number
@@ -589,6 +584,18 @@ pub(crate) fn stacks<'a>(prs: &[&'a PullRequest]) -> HashMap<&'a str, Vec<&'a Pu
     result
 }
 
+/// Whether an open pull request sits below `pr` in its stack. A native position still counts
+/// merged members, so it cannot answer this. GitHub retargets the lowest open member to the
+/// stack's base, which also covers a lower member that is missing from the inbox.
+pub(crate) fn stacked_on_open(pr: &PullRequest, stack: &[&PullRequest]) -> bool {
+    let above_visible = stack.first().is_some_and(|base| base.id != pr.id);
+    above_visible
+        || pr
+            .native_stack
+            .as_ref()
+            .is_some_and(|native| native.position > 1 && pr.base_ref != native.base_ref)
+}
+
 fn explain_bucket(bucket: &str, pr: &PullRequest, bot_settling: bool) -> String {
     let title = BUCKETS.iter().find(|(id, _)| *id == bucket).unwrap().1;
     let rationale = match bucket {
@@ -669,10 +676,11 @@ pub fn rank<'a>(
             .or_else(|| stack.iter().position(|item| item.id == pr.id))
             .unwrap_or_default();
         let blockers = merge_blockers(pr);
-        let looks_ready = stack_position == 0 && blockers.is_empty();
+        let stacked = stacked_on_open(pr, &stack);
+        let looks_ready = !stacked && blockers.is_empty();
         let ready = mine && looks_ready;
         let awaiting_checks = mine
-            && stack_position == 0
+            && !stacked
             && !red
             && matches!(blockers.as_slice(), [blocker] if blocker.is_running_check())
             && pr.mergeability != Some(Mergeability::Blocked);
@@ -943,7 +951,7 @@ pub fn rank<'a>(
                 " · #{} of {} in a GitHub stack",
                 native.position, native.size
             ));
-            if native.position > 1 {
+            if stacked {
                 explanation.push(
                     "Merging this pull request also includes its open downstack pull requests."
                         .into(),
@@ -1703,6 +1711,49 @@ mod tests {
         assert!(!row("lower").looks_ready);
         assert_eq!(row("child").stack.len(), 2);
         assert_eq!(row("branch").stack_position, 0);
+    }
+
+    #[test]
+    fn lowest_open_native_member_is_ready_once_the_members_below_it_merge() {
+        let make = |id: &str, base: &str, position| PullRequest {
+            id: id.into(),
+            number: position as u32,
+            head_ref: id.into(),
+            base_ref: base.into(),
+            native_stack: Some(crate::model::NativeStack {
+                id: "stack".into(),
+                position,
+                size: 7,
+                base_ref: "main".into(),
+            }),
+            mine: true,
+            mergeable: true,
+            state: "open".into(),
+            review_decision: "approved".into(),
+            ..Default::default()
+        };
+        // GitHub retargets the lowest open member to the stack's base and keeps its position.
+        let mut prs = [make("sixth", "main", 6), make("seventh", "sixth", 7)];
+        let rows = rank(&prs, &Preferences::default(), &[], now());
+        let row = |id| rows.iter().find(|row| row.pr.id == id).unwrap();
+        assert_eq!((row("sixth").tier, row("sixth").ready), (0, true));
+        let sixth = row("sixth").to_json();
+        assert_eq!((&sixth["stackPosition"], &sixth["stackBase"]), (&json!(6), &Value::Null));
+        assert!(!sixth["rankExplanation"].to_string().contains("downstack"));
+        let seventh = row("seventh").to_json();
+        assert_eq!(seventh["looksReadyToMerge"], false);
+        assert_eq!(seventh["stackBase"], json!({"id":"sixth","number":6}));
+        assert!(seventh["rankExplanation"].to_string().contains("downstack"));
+
+        prs[0].checks = "pending".into();
+        let rows = rank(&prs, &Preferences::default(), &[], now());
+        assert!(rows.iter().find(|row| row.pr.id == "sixth").unwrap().awaiting_checks);
+
+        // An open base that is not in the inbox still holds the pull request back.
+        let hidden = [make("seventh", "sixth", 7)];
+        let rows = rank(&hidden, &Preferences::default(), &[], now());
+        assert!(!rows[0].ready);
+        assert_eq!(rows[0].to_json()["stackBase"], Value::Null);
     }
 
     #[test]
