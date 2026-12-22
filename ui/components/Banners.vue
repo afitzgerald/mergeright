@@ -23,7 +23,8 @@ const notices = computed(() => inboxNotices(store.snapshot, store.bucket));
       <p v-if="notices.offline" class="banner"><span class="icon-host" v-html="icon('warning')"></span> <span>{{ notices.offline }}</span>
         <button class="secondary" data-action="refresh" :disabled="syncing">Try Again</button></p>
       <p v-if="notices.limit" class="banner banner-info"><span class="icon-host" v-html="icon('scope')"></span> {{ notices.limit }}</p>
-      <p v-for="notice in notices.pending" :key="notice" class="banner"><span class="icon-host" v-html="icon('warning')"></span> {{ notice }}</p>
+      <p v-for="notice in notices.pending" :key="notice" class="banner"><span class="icon-host" v-html="icon('warning')"></span> <span>{{ notice }}</span>
+        <button class="secondary" data-action="retryRateLimit" :disabled="syncing">Retry now</button></p>
     </template>
   </div>
 </template>

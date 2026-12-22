@@ -34,6 +34,20 @@ pub(crate) fn github_traffic(
     ));
 }
 
+/// A request the app refused locally because a rate-limit pause is still active.
+/// These never reach GitHub, so the traffic log would otherwise show nothing.
+pub(crate) fn github_blocked(operation: &'static str, retry_at: Option<i64>) {
+    if !*LOG_TRAFFIC.get_or_init(|| std::env::var("MERGERIGHT_GITHUB_TRAFFIC").as_deref() == Ok("1")) {
+        return;
+    }
+    let retry_at = retry_at.map_or_else(|| "-".into(), |retry_at| retry_at.to_string());
+    write(format!(
+        "{} operation={operation} blocked_locally=true retry_at={retry_at} now={}\n",
+        chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true),
+        chrono::Utc::now().timestamp(),
+    ));
+}
+
 pub(crate) fn init(directory: PathBuf) {
     let _ = LOG_DIRECTORY.set(directory);
 }

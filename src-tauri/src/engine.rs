@@ -257,6 +257,11 @@ impl FetchStatus {
         }
     }
 
+    fn clear_pause(&mut self) {
+        self.retry_at = None;
+        self.rate_limit = None;
+    }
+
     fn paused(&self, epoch: i64) -> bool {
         self.retry_at.is_some_and(|retry| retry > epoch)
             || self
@@ -654,6 +659,13 @@ impl Engine {
         if let Some(app) = self.0.app.as_ref() {
             use tauri::Emitter;
             let _ = app.emit("ios://active", ());
+        }
+    }
+
+    async fn clear_rate_limit_pauses(&self) {
+        github::clear_rate_limit_pauses();
+        for status in self.0.state.lock().await.fetches.values_mut() {
+            status.clear_pause();
         }
     }
 
@@ -1179,6 +1191,11 @@ impl Engine {
                 Ok(snapshot)
             }
             "refresh" => self.refresh().await.map(|_| json!(true)),
+            // The banner's "Retry now": drop the local pause, then let GitHub answer.
+            "retryRateLimit" => {
+                self.clear_rate_limit_pauses().await;
+                self.refresh().await.map(|_| json!(true))
+            }
             "select" => {
                 let mut state = self.0.state.lock().await;
                 if state.open_pr.is_some()
@@ -4554,6 +4571,20 @@ mod tests {
         assert_eq!(state.fetches[&first.id].rate_limit, Some(budget));
         assert!(state.fetches[&first.id].paused(retry_at - 1));
         assert!(!state.fetches[&first.id].paused(retry_at));
+    }
+
+    #[test]
+    fn clearing_a_pause_ends_a_retry_at_and_an_exhausted_budget() {
+        let mut status = FetchStatus::with_budget(github::RateLimit {
+            limit: 5000,
+            remaining: 0,
+            cost: 0,
+            reset_at: now() + 300,
+        });
+        status.update_limits(Some(now() + 300), None, now());
+        assert!(status.paused(now()));
+        status.clear_pause();
+        assert!(!status.paused(now()));
     }
 
     #[tokio::test]

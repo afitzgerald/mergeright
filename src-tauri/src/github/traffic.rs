@@ -41,6 +41,16 @@ pub(super) fn retain_scopes(keep: &impl Fn(&str) -> bool) {
     }
 }
 
+/// Forgets every local rate-limit pause, so the next request goes out and GitHub decides.
+pub(super) fn clear_pauses() {
+    let accounts = ACCOUNTS.lock().unwrap_or_else(|error| error.into_inner());
+    for traffic in accounts.values() {
+        if let Ok(mut limits) = traffic.limits.lock() {
+            *limits = Limits::default();
+        }
+    }
+}
+
 pub(super) struct RequestSlot {
     traffic: Arc<Traffic>,
     resource: Resource,
@@ -211,5 +221,8 @@ mod tests {
         assert!(reserve("traffic-test-other", Resource::Graphql, false)
             .await
             .is_ok());
+        clear_pauses();
+        assert!(reserve(scope, Resource::Graphql, false).await.is_ok());
+        assert!(reserve(scope, Resource::Search, false).await.is_ok());
     }
 }
