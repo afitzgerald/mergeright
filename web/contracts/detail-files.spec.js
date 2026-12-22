@@ -135,7 +135,7 @@ for (const platform of ["iPhone", "Android"]) test.describe(platform, () => {
   test.use(platforms[platform]);
   test("Files opens the first diff and Back opens the list", async ({ page, browserName }) => {
     await open(page, "mobile");
-    await page.locator(".phone-files-link").click();
+    await page.locator('.phone-page-link[data-value="files"]').click();
     const navigation = page.getByRole("navigation", { name: "Pull request navigation" });
     const back = navigation.getByRole("button", { name: "Files", exact: true });
     const list = page.locator("nav.file-list");
@@ -164,7 +164,7 @@ for (const platform of ["iPhone", "Android"]) test.describe(platform, () => {
 
     await back.click();
     await navigation.getByRole("button", { name: "Pull request", exact: true }).click();
-    await expect(page.locator(".phone-files-link")).toBeVisible();
+    await expect(page.locator('.phone-page-link[data-value="files"]')).toBeVisible();
   });
 });
 
@@ -172,7 +172,7 @@ test.describe("iPhone", () => {
   test.use(platforms.iPhone);
   test("Files opens the first diff when a pending file list arrives", async ({ page }) => {
     await open(page, "mobile", "&pending");
-    await page.locator(".phone-files-link").click();
+    await page.locator('.phone-page-link[data-value="files"]').click();
     await expect(page.getByText("Loading files…")).toBeVisible();
     await page.evaluate(() => window.finishFiles());
     await expect(page.locator(".phone-diff-navigation")).toContainText("notes.md");
@@ -188,7 +188,7 @@ for (const [platform, profile] of Object.entries(platforms)) test.describe(platf
     const phone = profile.isMobile;
     await open(page, phone ? "mobile" : `desktop${platform === "Mac" ? "%20mac" : ""}`, "&tests");
     if (phone) {
-      await page.locator(".phone-files-link").click();
+      await page.locator('.phone-page-link[data-value="files"]').click();
       await expect(page.locator(".phone-diff-navigation")).toContainText("lru_test.go");
       await page.locator('[data-detail="backFiles"]').click();
     }
@@ -242,7 +242,7 @@ for (const [platform, profile] of Object.entries(platforms)) test.describe(platf
 
     await page.evaluate(() => window.reopen());
     if (phone) {
-      await page.locator(".phone-files-link").click();
+      await page.locator('.phone-page-link[data-value="files"]').click();
       await expect(page.locator(".phone-diff-navigation")).toContainText("notes.md");
       await page.locator('[data-detail="backFiles"]').click();
     }

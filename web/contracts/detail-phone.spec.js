@@ -1,5 +1,6 @@
 import { expect, test } from "@playwright/test";
 import { openFixture } from "./open-fixture.js";
+import { platforms } from "./platforms.js";
 
 const iphone = {
   viewport: { width: 390, height: 844 }, deviceScaleFactor: 3, isMobile: true, hasTouch: true,
@@ -37,6 +38,7 @@ const fixture = platform => `
   const view = createDetail({
     element: document.querySelector("#detail"),
     state: detailStore, flush: nextTick, onUpdate: async () => {},
+    onSelect: id => { (window.selected ??= []).push(id); },
     async engine(action) {
       if (action === "detail") return { pr, checks, body: "Caches the queue so a sync does not reorder it.",
         preferences: { firstDetailTab: "conversation" }, teamApproval: { required: 2, approvals: 1, team: "backend" },
@@ -88,7 +90,7 @@ test.describe("on an iPhone", () => {
     await expect(navigation.locator("> span")).toHaveText("Cache the review queue between syncs");
     await expect(navigation.getByRole("button", { name: "Open in browser" })).toBeVisible();
 
-    await expect(page.locator(".phone-files-link")).toContainText("3 changed");
+    await expect(page.locator('.phone-page-link[data-value="files"]')).toContainText("3 changed");
     const verdict = page.locator(".phone-verdict");
     await expect(verdict.locator(".phone-rerequested")).toHaveText("Re-review requested");
     await expect(verdict.locator('[data-detail="openPR"]')).toContainText("Merge #6 first");
@@ -127,14 +129,48 @@ test.describe("on an iPhone", () => {
   });
 });
 
-test("the stack tab lists the chain and walks it", async ({ page }) => {
-  await page.setViewportSize({ width: 900, height: 700 });
-  await open(page, "desktop");
-  await page.evaluate(() => window.view.shortcut("stack"));
-  const stack = page.locator(".review-stack");
-  await expect(stack.locator("h3")).toHaveText("This PR is #2 of 2 in a stack based on main");
-  await expect(stack.locator(".stack-card")).toHaveCount(2);
-  await expect(stack.locator(".stack-card.current .stack-title")).toContainText("#7");
-  await expect(stack.locator(".stack-trunk code")).toHaveText("main");
-  await expect(stack.getByRole("button", { name: "Start at #6" })).toBeVisible();
+test.describe("the stack on a phone", () => {
+  for (const [platform, profile] of [["iPhone", iphone], ["Android", platforms.Android]]) test.describe(platform, () => {
+    test.use(profile);
+
+    test("the overview opens the stack page and comes back", async ({ page }) => {
+      await open(page, "mobile");
+      const link = page.locator('.phone-page-link[data-value="stack"]');
+      await expect(link).toContainText("2 of 2");
+      if (process.env.STACK_SHOT) await page.screenshot({ path: `${process.env.STACK_SHOT}-${platform}-link.png` });
+      await link.tap();
+      await expect(page.locator(".phone-navigation > span")).toHaveText("Stack");
+      const stack = page.locator(".review-stack");
+      await expect(stack.locator(".stack-card")).toHaveCount(2);
+      const fits = await stack.evaluate(element => element.scrollWidth <= element.clientWidth);
+      expect(fits).toBe(true);
+      if (process.env.STACK_SHOT) await page.screenshot({ path: `${process.env.STACK_SHOT}-${platform}-page.png` });
+
+      await stack.getByRole("button", { name: "Start at #6" }).tap();
+      expect(await page.evaluate(() => window.selected)).toEqual(["base"]);
+      await stack.locator(".stack-card").first().tap();
+      expect(await page.evaluate(() => window.selected)).toEqual(["base", "base"]);
+
+      await page.locator('[data-detail="backDetail"]').tap();
+      await expect(link).toBeVisible();
+    });
+  });
+});
+
+for (const platform of ["Mac", "Windows", "Ubuntu"]) test.describe(platform, () => {
+  test.use(platforms[platform]);
+
+  test("the stack tab lists the chain and walks it", async ({ page }) => {
+    await open(page, "desktop");
+    await page.evaluate(() => window.view.shortcut("stack"));
+    const stack = page.locator(".review-stack");
+    await expect(stack.locator("h3")).toHaveText("This PR is #2 of 2 in a stack based on main");
+    await expect(stack.locator(".stack-card")).toHaveCount(2);
+    await expect(stack.locator(".stack-card.current .stack-title")).toContainText("#7");
+    await expect(stack.locator(".stack-trunk code")).toHaveText("main");
+    await expect(stack.getByRole("button", { name: "Start at #6" })).toBeVisible();
+    if (process.env.STACK_SHOT) await page.screenshot({ path: `${process.env.STACK_SHOT}-mac.png` });
+    await stack.locator(".stack-card").first().click();
+    expect(await page.evaluate(() => window.selected)).toEqual(["base"]);
+  });
 });
