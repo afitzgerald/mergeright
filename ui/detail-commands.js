@@ -225,7 +225,7 @@ export function createCommands(ctx) {
       }
       case "openPR": return onSelect(value);
       case "walkStack": {
-        if (mobile || shared.tab !== "stack") return;
+        if (shared.tab !== "stack") return;
         const chain = stackItems().map(item => item.id ?? item);
         if (chain.length < 2) return;
         const next = (chain.indexOf(id) + 1) % chain.length;

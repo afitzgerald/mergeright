@@ -19,13 +19,13 @@ const view = computed(() => stackView(props.state));
     <div class="stack-chain"><div class="stack-trunk"><Raw :html="icon('branch', '', 'arrow.triangle.branch')" /><code>{{ view.base }}</code></div>
       <template v-for="card in view.cards" :key="card.item.id">
         <div class="stack-connector"><i></i></div>
-        <div :class="['stack-card', { current: card.mine }]" data-detail="openPR" :data-value="card.item.id" role="button" tabindex="0">
+        <button :class="['stack-card', { current: card.mine }]" type="button" data-detail="openPR" :data-value="card.item.id">
           <span class="stack-index">{{ card.index }}</span>
-          <div class="stack-body">
-            <div class="stack-title"><b>{{ card.item.title }}</b><span class="stack-number">#{{ card.item.number }}</span><span v-if="card.mine" class="stack-current">current</span></div>
-            <div class="stack-meta"><Raw :html="card.face" /><span>{{ card.item.author ?? "" }}</span><span v-for="(glyph, at) in card.glyphs" :key="at" :class="['stack-glyph', `tone-${glyph.tone}`]"><Raw :html="glyph.html" /></span></div>
-            <div class="stack-branch">{{ card.item.baseRef ?? "" }} ← {{ card.item.headRef ?? "" }}</div>
-          </div></div>
+          <span class="stack-body">
+            <span class="stack-title"><b>{{ card.item.title }}</b><span class="stack-number">#{{ card.item.number }}</span><span v-if="card.mine" class="stack-current">current</span></span>
+            <span class="stack-meta"><Raw :html="card.face" /><span>{{ card.item.author ?? "" }}</span><span v-for="(glyph, at) in card.glyphs" :key="at" :class="['stack-glyph', `tone-${glyph.tone}`]"><Raw :html="glyph.html" /></span></span>
+            <span class="stack-branch">{{ card.item.baseRef ?? "" }} ← {{ card.item.headRef ?? "" }}</span>
+          </span></button>
       </template></div>
   </section>
 </template>

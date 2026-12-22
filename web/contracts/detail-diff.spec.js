@@ -105,7 +105,7 @@ test("a repaint keeps the diff scroller and closes the options menu its command 
 test("the phone draws the diff options sheet, search bar and outdated comments from Vue", async ({ page }) => {
   await page.setViewportSize({ width: 390, height: 780 });
   await open(page, "mobile");
-  await page.locator(".phone-files-link").click();
+  await page.locator('.phone-page-link[data-value="files"]').click();
   await page.getByRole("button", { name: "Files", exact: true }).click();
   await page.locator('[data-detail="file"][data-value="src/queue.rs"]').first().click();
   await expect(page.locator(".diff-stream-scroll")).toBeVisible();

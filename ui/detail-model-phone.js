@@ -1,7 +1,7 @@
 // What the phone chrome, stack, reviewers and failure sections show, as plain data. The Vue
 // sections in ui/components read these; Node tests read them too, since Node cannot load .vue.
 // detail.js publishes the few closure-owned inputs in `state.phone` before each paint.
-import { avatar, checkState, failingCheck, failureTitles, hasFailingChecks, hasRunningChecks, hasTicket, outstandingChangeRequests, runningCheck, source, visibleTab } from "./detail-model.js";
+import { avatar, checkState, failingCheck, failureTitles, hasFailingChecks, hasRunningChecks, hasTicket, outstandingChangeRequests, runningCheck, source, stackItems, visibleTab } from "./detail-model.js";
 import { conversationControl } from "./detail-model-conversation.js";
 import { finishedMergeState, needsRereview } from "./detail-model-merge.js";
 import { icon } from "./icons.js";
@@ -21,7 +21,7 @@ export function navigationView(state, pr) {
   const { path, bookmarkFilter: bookmarked } = state;
   const diff = Boolean(path) && state.tab === "files";
   const name = state.tab === "files" ? path ? path.split("/").at(-1) : `${files} ${bookmarked ? "bookmarked" : files === 1 ? "file" : "files"}`
-    : state.tab === "reviewers" ? "Reviewers" : state.tab === "checks" ? "Checks" : pr.title || "Pull request";
+    : state.tab === "reviewers" ? "Reviewers" : state.tab === "checks" ? "Checks" : state.tab === "stack" ? "Stack" : pr.title || "Pull request";
   const controls = diff ? [
     { title: "Find in diff", action: "find", glyph: "search" },
     ...canJump ? [{ title: "Next comment", action: "nextComment", glyph: "bubble" }] : [],
@@ -34,11 +34,14 @@ export function navigationView(state, pr) {
   };
 }
 
-// The phone overview under the header: Files link, verdict rows, and the Linear/Conversation tabs.
+// The phone overview under the header: Files and Stack links, verdict rows, and the Linear/Conversation tabs.
 export function overviewView(state, pr) {
   const marked = (state.data?.bookmarks ?? []).length;
+  // The inbox row knows the stack before the detail loads.
+  const depth = pr.stack ?? stackItems(state).length;
   return {
     changed: Math.max(pr.changedFiles ?? 0, state.data?.files?.length ?? 0), marked,
+    stack: depth > 1 ? pr.stackPosition ? `${pr.stackPosition} of ${depth}` : `${depth} pull requests` : "",
     verdict: verdictView(state, pr),
     tabs: hasTicket(state) ? [["ticket", "Linear"], ["conversation", "Conversation"]]
       .map(([id, title]) => ({ id, title, selected: visibleTab(state) === id })) : [],

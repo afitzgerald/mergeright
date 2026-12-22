@@ -604,15 +604,17 @@ button.reviewer-chip:hover { color: var(--accent); }
 }
 .mobile .detail .phone-header .phone-label-trigger { min-height: 20px; gap: 9px; padding-block: 0; }
 .mobile .detail .phone-header .phone-label-trigger .ui-icon { width: 19px; height: 19px; }
-.mobile .phone-header + .phone-files-link { margin-bottom: 17px; }
-.mobile .phone-files-link { display: flex; align-items: center; width: 100%; gap: 8px; margin: 15px 0 15px; border: 0; border-radius: 10px; background: color-mix(in srgb, light-dark(#008cff, #0091ff) 12%, var(--surface)); color: var(--text); text-align: start; padding: 14px; }
-.mobile:has(:is(.pr-label-picker.label-sheet, .phone-review-composer, .merge-confirmation)[open], .phone-pr-prompt .pilot-confirm) .phone-files-link { background: var(--phone-files-label-sheet-fill); }
+.mobile .phone-header + .phone-page-link { margin-bottom: 17px; }
+.mobile .phone-page-link { display: flex; align-items: center; width: 100%; gap: 8px; margin: 15px 0 15px; border: 0; border-radius: 10px; background: color-mix(in srgb, light-dark(#008cff, #0091ff) 12%, var(--surface)); color: var(--text); text-align: start; padding: 14px; }
+.mobile:has(:is(.pr-label-picker.label-sheet, .phone-review-composer, .merge-confirmation)[open], .phone-pr-prompt .pilot-confirm) .phone-page-link { background: var(--phone-files-label-sheet-fill); }
 /* A confirmation dialog dims UIKit tint behind it: the selected tab goes gray. */
 .mobile:has(.merge-confirmation[open], .phone-pr-prompt .pilot-confirm) .bottom-tabs button[aria-current="page"] { color: var(--muted); }
-.mobile .phone-files-link strong { flex: 1; font-size: calc(17px * var(--reading-type-scale, 1)); }
-.mobile .phone-files-link small { color: var(--muted); font-size: calc(15px * var(--reading-type-scale, 1)); }
-.mobile .phone-files-link .ui-icon:first-child { color: var(--accent); width: 20px; height: 20px; }
-.mobile .phone-files-link .ui-icon:last-child, .phone-verdict .verdict-row > .ui-icon:last-child { color: var(--quiet); width: 11px; flex: none; }
+.mobile .phone-page-link:has(+ .phone-page-link) { margin-bottom: 8px; }
+.mobile .phone-page-link + .phone-page-link { margin-top: 0; }
+.mobile .phone-page-link strong { flex: 1; font-size: calc(17px * var(--reading-type-scale, 1)); }
+.mobile .phone-page-link small { color: var(--muted); font-size: calc(15px * var(--reading-type-scale, 1)); }
+.mobile .phone-page-link .ui-icon:first-child { color: var(--accent); width: 20px; height: 20px; }
+.mobile .phone-page-link .ui-icon:last-child, .phone-verdict .verdict-row > .ui-icon:last-child { color: var(--quiet); width: 11px; flex: none; }
 .phone-verdict .verdict-row .ui-icon:first-child { width: 20px; height: 20px; flex: none; }
 .phone-verdict .quiet-verdict .ui-icon:first-child { width: 17px; height: 17px; margin-inline: 1.5px; }
 .phone-verdict .verdict-row [data-ios-symbol="eye.circle.fill"] { color: var(--accent); }
@@ -907,7 +909,7 @@ button.reviewer-chip:hover { color: var(--accent); }
 .phone-navigation.phone-diff-navigation { grid-template-columns: 44px minmax(0, 1fr) 104px; }
 .phone-root-navigation > span { text-align: start; }
 .phone-navigation .nav-circle { min-height: 44px; width: 44px; }
-.mobile .detail .phone-files-link { min-height: 48px; }
+.mobile .detail .phone-page-link { min-height: 48px; }
 .mobile .detail .conversation-card { padding: 10px; border: 1px solid var(--review-rule); border-radius: 7px; }
 .mobile .detail .conversation-card { background: light-dark(var(--surface), #1c1c1e); border-color: color-mix(in srgb, var(--phone-review-secondary) 18%, transparent); }
 .mobile .detail .conversation-card h3 { color: var(--muted); text-transform: uppercase; font-size: calc(12px * var(--reading-type-scale, 1)); font-weight: 650; margin-bottom: 5px; }
@@ -1008,7 +1010,7 @@ button.reviewer-chip:hover { color: var(--accent); }
   .mobile .detail .phone-actions { background: #111; }
   .mobile .detail .phone-actions :is(.review-actions-row > .review-control, .queue-action):not(.approve-prominent):not(.merge-prominent):not(.failure-prominent),
   .mobile .detail .phone-actions .review-more summary { background: #090909; }
-  .mobile .detail .phone-files-link { background: color-mix(in srgb, #0091ff 12%, var(--surface)); }
+  .mobile .detail .phone-page-link { background: color-mix(in srgb, #0091ff 12%, var(--surface)); }
 }
 .detail .team-approval { color: var(--accent); font-weight: 400; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .detail .team-approval .ui-icon { width: 16px; height: 16px; margin-block: -3px; }
@@ -1875,8 +1877,8 @@ body:not(.mobile) .detail .diff-row:has(.diff-comment) .diff-number { cursor: po
 .stack-headline p { margin: 0; color: var(--muted); font-size: 10.4px; }
 .stack-headline button { display: inline-flex; align-items: center; gap: 4px; margin: 0; white-space: nowrap; }
 .stack-chain { display: flex; flex-direction: column; }
-.stack-card { display: flex; align-items: flex-start; gap: 10px; padding: 10px; border-radius: 8px; background: color-mix(in srgb, var(--muted) 14%, transparent); border: 1px solid transparent; cursor: pointer; }
-.stack-card.current { background: color-mix(in srgb, var(--accent) 10%, transparent); border-color: color-mix(in srgb, var(--accent) 55%, transparent); }
+.detail .stack-card { display: flex; align-items: flex-start; gap: 10px; width: 100%; margin: 0; padding: 10px; color: inherit; font: inherit; text-align: start; border-radius: 8px; background: color-mix(in srgb, var(--muted) 14%, transparent); border: 1px solid transparent; cursor: pointer; }
+.detail .stack-card.current { background: color-mix(in srgb, var(--accent) 10%, transparent); border-color: color-mix(in srgb, var(--accent) 55%, transparent); }
 .stack-index { width: 16px; text-align: center; color: var(--muted); font-size: 11px; font-variant-numeric: tabular-nums; }
 .stack-body { display: flex; flex-direction: column; gap: 5px; min-width: 0; }
 .stack-title { display: flex; align-items: center; gap: 6px; font-size: 12px; }
@@ -1897,6 +1899,13 @@ body:not(.mobile) .detail .diff-row:has(.diff-comment) .diff-number { cursor: po
 .stack-trunk { display: flex; align-items: center; gap: 6px; padding-left: 4px; font-size: 12px; color: var(--muted); }
 .stack-trunk code { font: inherit; font-family: ui-monospace, "SF Mono", Menlo, monospace; }
 .stack-trunk .ui-icon { width: 12px; height: 12px; }
+.mobile .detail .review-stack { padding: 14px 0; }
+.mobile .stack-headline { flex-direction: column; }
+.mobile .stack-headline h3 { font-size: calc(17px * var(--reading-type-scale, 1)); }
+.mobile .stack-headline p, .mobile .stack-meta { font-size: calc(13px * var(--reading-type-scale, 1)); }
+.mobile .stack-headline button { min-height: 44px; }
+.mobile .stack-title { font-size: calc(15px * var(--reading-type-scale, 1)); }
+.mobile .stack-branch { overflow-wrap: anywhere; }
 .desktop .detail .desktop-review-composer .composer-footer button { min-height: 22px; padding: 2px 10px; border: 0; border-radius: 5px; font-size: 13px; font-weight: 400; color: var(--text); background: var(--mac-control-background, color-mix(in srgb, var(--muted) 25%, transparent)); }
 .desktop .detail .desktop-review-composer .composer-footer button.primary { color: #fff; background: var(--accent); }
 .desktop .detail .desktop-review-composer .composer-footer button:disabled { opacity: .5; }

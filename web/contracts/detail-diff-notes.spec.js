@@ -122,7 +122,7 @@ test("context expansion reveals the hidden lines through the Vue gap", async ({ 
 test("the phone's line sheet and threads draw from Vue", async ({ page }) => {
   await page.setViewportSize({ width: 390, height: 780 });
   await open(page, "mobile");
-  await page.locator(".phone-files-link").click();
+  await page.locator('.phone-page-link[data-value="files"]').click();
   await expect(page.locator(".diff-slot article.diff-thread, .diff-slot details.diff-thread").first()).toBeVisible();
   await page.locator(".diff-row", { hasText: "line 102" }).locator(".diff-code").click();
   const sheet = page.locator("dialog.iphone-inline-sheet[open]");
@@ -136,7 +136,7 @@ test("the phone's line sheet and threads draw from Vue", async ({ page }) => {
 async function openLineSheet(page) {
   await page.setViewportSize({ width: 390, height: 340 });
   await open(page, "mobile");
-  await page.locator(".phone-files-link").click();
+  await page.locator('.phone-page-link[data-value="files"]').click();
   await page.locator(".diff-row", { hasText: "line 102" }).locator(".diff-code").click();
   const sheet = page.locator("dialog.iphone-inline-sheet[open]");
   const field = sheet.locator("textarea");

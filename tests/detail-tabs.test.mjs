@@ -461,6 +461,23 @@ test("Mac opens Stack and walks it bottom-up without replacing the target's usua
   assert.ok(!shows(phone, "stack"));
 });
 
+test("the phone overview links to the stack page, which walks the stack", async () => {
+  const chain = [{id:"bottom", number:1}, {id:"top", number:2}];
+  const selected = [];
+  const phone = detailScreen("mobile", "conversation", false, async (action, {id}) => action === "detail" ? {
+    pr: {id, title: id, ...id === "top" ? {stack: 2, stackPosition: 2} : {}}, stack: id === "top" ? chain : [],
+  } : null, id => { selected.push(id); });
+  await phone("alone");
+  assert.equal(overview(phone).stack, "");
+  await phone("top");
+  assert.equal(overview(phone).stack, "2 of 2");
+  await phone.click("tab", "stack");
+  assert.ok(shows(phone, "stack"));
+  assert.equal(navigationView(phone.state, source(phone.state)).name, "Stack");
+  await phone.click("walkStack");
+  assert.deepEqual(selected, ["bottom"]);
+});
+
 for (const platform of ["desktop", "mobile"]) {
   test(platform + " directs you to the base of your inferred stack before merging", async () => {
     const selected = [];
