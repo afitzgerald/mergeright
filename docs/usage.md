@@ -54,6 +54,33 @@ empty search result. Select an example to add it to your query. As you type, the
 saved-filter fields suggest qualifiers, states, and values from the loaded inbox. Use the
 arrow keys and Enter to choose a suggestion, or select it directly.
 
+Two terms look at the files a pull request changes:
+
+- `touches:"Migrations"` finds pull requests that match a path rule, by its name.
+- `path:db/**/*.sql` finds pull requests that change a file on that path.
+
+The app reads changed paths in the background, the first time a rule or a `path:` search needs them.
+Until then such a pull request matches neither the term nor its negation.
+
+### Path rules
+
+A path rule marks pull requests that change certain files, such as database migrations. Add one in
+**Settings > Path rules** (on a phone, the **Path rules** section in Settings). Give it a name, a color
+and one pattern per line:
+
+| Pattern | Matches |
+|---|---|
+| `*.sql` | A file name, in any folder |
+| `db/*.sql` | Files directly in `db` |
+| `db/**/*.sql` | Files in `db` and every folder below it |
+| `db/` | Everything below `db` |
+| `!*_rollback.sql` | Excludes files that another pattern matched, wherever this line is |
+
+Patterns ignore case. A renamed file matches on its old or new path. Set a repository (`owner/name` or
+`owner/*`) to limit the rule. Matching pull requests show the rule and a file count in the inbox and in the
+review header, where a click opens the next matching file. The Files list and the diff header mark the
+files. Rules are kept on this device.
+
 To save a search for reuse, open **Manage filters** in the desktop sidebar or tap the
 bookmark button beside search on mobile. Choose **New filter**, name it, and check the
 query (it starts with your current search). Custom filters are saved on the device. Use
@@ -180,6 +207,8 @@ The web review screen renders Markdown, bundled Mermaid diagrams and authenticat
   refresh. Each extra page must leave at least 15% of the reported GraphQL budget available
   at the previous page’s cost. If a later request fails, the inbox shows the error and saves
   the successful pages with their omitted counts.
+- **Path rules on very large pull requests.** GitHub lists at most the first 300 files here. If none of
+  those match a rule, the app shows nothing, because it cannot tell.
 - **Per-file patches.** The diff comes from the provider's per-file patches. Binary and very
   large files show as unavailable, with a way to open them in the browser.
 - **Local file bookmarks**, kept per pull request. They do not sync to GitHub or across your

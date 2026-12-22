@@ -7,6 +7,7 @@
 import { escape } from "./markup.js";
 import { icon } from "./icons.js";
 import { filePreviewKind, renderFilePreview } from "./file-preview.js";
+import { pathRuleChip, pathRules, rulesForFile } from "./path-rules.js";
 import { diffStats, source as sourceOf } from "./detail-model.js";
 import { isFolded, reviewingChanges, startsFolded } from "./detail-model-files.js";
 import { markdownPreviewTool, outdatedSummary, outdatedThreads, previewShown } from "./detail-model-diff.js";
@@ -207,7 +208,7 @@ export function createDiffStreamMarkup(ctx) {
     const wantsHeader = part === "header" || part === "all";
     const previewTool = wantsHeader && !mobile && !isFoldedFile && kind === "markdown" ? markdownPreviewTool(state, showingPreview) : undefined;
     const header = !wantsHeader ? "" : `<header class="file-heading"${file.status === "removed" ? ' data-removed' : ""}>${reviewButton(isFoldedFile ? "Expand file" : "Collapse file","foldFile",isFoldedFile ? "chevron" : "down",{hiddenTitle:true})}
-        <h3 title="${escape(file.path)}">${mobile ? `<bdi>${escape(file.path)}</bdi>` : escape(file.path)}</h3>${mobile ? "" : fileStatusBadge(file.status)}${diffStats(file, true)}
+        <h3 title="${escape(file.path)}">${mobile ? `<bdi>${escape(file.path)}</bdi>` : escape(file.path)}</h3>${mobile ? "" : fileStatusBadge(file.status)}${rulesForFile(pathRules(state), file).map(rule => pathRuleChip(rule)).join("")}${diffStats(file, true)}
         ${!state.commit ? reviewButton("Comment on file", "fileComment", "bubble", {value:file.path, hiddenTitle:true}) : ""}
         ${previewTool ? reviewButton(previewTool.title, previewTool.action, previewTool.glyph, previewTool) : ""}
         ${reviewButton(marked ? "Remove bookmark" : "Bookmark", "bookmark", "bookmark", {kind:"file-bookmark",value:file.path,hiddenTitle:true,pressed:marked,symbol:marked ? "bookmark.fill" : "bookmark"})}</header>`;

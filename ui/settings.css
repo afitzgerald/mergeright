@@ -286,6 +286,18 @@
   background: color-mix(in srgb, var(--settings-card) 85%, var(--settings-bg));
   color: var(--settings-text);
 }
+.settings-path-rule { gap: 8px; padding-block: 6px; }
+.settings-path-swatch { flex: none; width: 10px; height: 10px; border-radius: 50%; }
+.settings-path-text { display: grid; flex: 1; min-width: 0; }
+.settings-path-text small { color: var(--settings-secondary); font-size: 11px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.settings-path-form { display: grid; gap: 8px; width: 100%; padding-block: 11px 13px; }
+.settings-path-form label { display: grid; grid-template-columns: 90px minmax(0, 1fr); align-items: center; gap: 8px; }
+.settings-path-form label:has(textarea) { align-items: start; }
+.settings-path-form textarea { resize: vertical; font: 12px/1.4 ui-monospace, Menlo, monospace; }
+.settings-path-form p { margin: 0; }
+.settings-path-form #settings-path-help { margin-inline-start: 98px; }
+.settings-path-form .settings-actions { justify-content: flex-end; }
+.settings-path-color { width: 44px; height: 24px; padding: 0; border: 0; background: none; }
 .settings-token-editor { display: grid; width: 100%; gap: 2px; padding-block: 11px 13px; }
 .settings-token-editor strong { font-size: 11px; color: var(--settings-secondary); }
 .settings-token-form, .settings-chips { display: flex; align-items: center; gap: 6px; width: 100%; margin-top: 6px; }

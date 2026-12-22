@@ -194,6 +194,11 @@
 .review-labels { display: flex; align-items: center; gap: 5px; min-width: 0; }
 .review-labels:empty { display: none; }
 .review-labels > .pr-label-chip { flex: none; }
+.review-path-rules { display: flex; flex-wrap: wrap; gap: 6px; min-width: 0; }
+.detail .review-path-rules button { max-width: 100%; min-height: 0; padding: 0; border: 0; border-radius: 999px; background: none; cursor: pointer; }
+.mobile .detail .review-path-rules button { padding-block: 6px; }
+.file-rule-mark { flex: none; width: 8px; height: 8px; margin-inline: 2px; border-radius: 50%; background: var(--pr-label-color); }
+.file-heading .path-rule-chip { flex: 0 1 auto; }
 .review-rank { display: inline-flex; flex: none; align-items: center; padding: 3px 7px; border-radius: 5px; white-space: nowrap; font-size: 11px; font-weight: 620; }
 .review-rank { color: var(--accent); background: color-mix(in srgb, var(--accent) 15%, transparent); }
 .review-rank[data-tier="0"] { color: var(--good); background: color-mix(in srgb, var(--good) 15%, transparent); }

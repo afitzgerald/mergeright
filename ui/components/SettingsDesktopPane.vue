@@ -8,6 +8,7 @@ import SettingsAction from "./SettingsAction.vue";
 import SettingsLink from "./SettingsLink.vue";
 import SettingsGroup from "./SettingsGroup.vue";
 import SettingsLinear from "./SettingsLinear.vue";
+import SettingsPathRules from "./SettingsPathRules.vue";
 import SettingsPicker from "./SettingsPicker.vue";
 import SettingsStepper from "./SettingsStepper.vue";
 import SettingsToggle from "./SettingsToggle.vue";
@@ -78,6 +79,8 @@ const display = computed(() => ({ chromeLevel: ctx.chromeLevel }));
       <div class="settings-row"><span class="settings-small">Every open pull request here that you are not involved in appears in the Following bucket. Use owner/* for a whole organization.</span></div>
     </SettingsGroup>
   </template>
+
+  <SettingsPathRules v-else-if="ctx.pane === 'paths'" :ctx="ctx" />
 
   <template v-else-if="ctx.pane === 'notifications'">
     <SettingsGroup v-if="state.notificationStatus === 'denied'">

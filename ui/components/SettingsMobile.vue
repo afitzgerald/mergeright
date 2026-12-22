@@ -9,6 +9,7 @@ import SettingsAction from "./SettingsAction.vue";
 import SettingsLink from "./SettingsLink.vue";
 import SettingsGroup from "./SettingsGroup.vue";
 import SettingsLinear from "./SettingsLinear.vue";
+import SettingsPathRules from "./SettingsPathRules.vue";
 import SettingsPicker from "./SettingsPicker.vue";
 import SettingsStepper from "./SettingsStepper.vue";
 import SettingsToggle from "./SettingsToggle.vue";
@@ -45,6 +46,7 @@ const triageLists = ["urgentLabels", "deprioritizedLabels"];
       <button type="button" class="settings-button settings-navigation" data-settings="openList" :data-value="key"><span>{{ tokenLists[key][0] }}</span><span class="settings-glyph" v-html="icon('chevron')"></span></button>
     </div>
   </SettingsGroup>
+  <SettingsPathRules :ctx="ctx" />
   <SettingsGroup title="Triage" :footer="`These settings are kept on this ${phoneName}. The Mac has its own, so set them on both if you tuned them there.`">
     <SettingsStepper title="Review overdue after" name="firstReviewOverdueHours" :prefs="prefs" :min="1" :max="72" :step="1" suffix=" h" />
     <SettingsStepper title="Overdue after" name="overdueHours" :prefs="prefs" :min="2" :max="240" :step="2" suffix=" h" />

@@ -4,6 +4,7 @@ import { Raw } from "./Raw.js";
 import { store } from "../store.js";
 import { desktop } from "../platform.js";
 import { icon, stackBadge } from "../icons.js";
+import { pathRuleChip } from "../path-rules.js";
 import { prLabelChip } from "../pr-labels.js";
 import { avatar, reasonSummary, relativeTime, tierTone } from "../inbox-format.js";
 
@@ -62,6 +63,8 @@ const person = computed(() => props.row.mine && store.snapshot.accounts === 1 ? 
 const stack = computed(() => stackBadge(props.row.stackPosition, props.row.stack));
 const unread = computed(() => (store.readMarks[props.row.id] ?? Infinity) < props.row.updated);
 const repo = computed(() => props.row.repo.split("/").pop());
+// A rule whose paths are not loaded yet has no count, and says nothing.
+const rules = computed(() => (props.row.pathRules ?? []).filter(rule => rule.files));
 const subtitle = computed(() => reasonSummary(props.row));
 </script>
 
@@ -71,12 +74,13 @@ const subtitle = computed(() => reasonSummary(props.row));
     <template v-if="desktop">
       <span class="row-top"><Raw :html="person" /><span class="row-title">{{ title }}</span><span class="row-number">#{{ row.number }}</span></span>
       <span class="row-meta"><span :class="['unread-dot', { unread }]" :aria-label="unread ? 'Updated since read' : undefined" :aria-hidden="unread ? undefined : 'true'"></span><Raw :html="stack" /><span class="grow"></span>{{ cornerText }}<span v-for="c in cornerItems" :key="c.label" :class="`row-corner-item tone-${c.tone}`" :title="c.label"><Raw :html="icon(c.name, '', c.symbol)" />{{ c.count }}</span><time v-if="showAge" :datetime="new Date(activity * 1000).toISOString()">{{ age }}</time></span>
-      <span v-if="row.labels.length" class="row-labels"><Raw v-for="label in row.labels.slice(0, 3)" :key="label.name ?? label" :html="prLabelChip(label)" /><template v-if="row.labels.length > 3">+{{ row.labels.length - 3 }}</template></span>
+      <span v-if="row.labels.length || rules.length" class="row-labels"><Raw v-for="rule in rules" :key="`rule:${rule.name}`" :html="pathRuleChip(rule, rule.files)" /><Raw v-for="label in row.labels.slice(0, 3)" :key="label.name ?? label" :html="prLabelChip(label)" /><template v-if="row.labels.length > 3">+{{ row.labels.length - 3 }}</template></span>
     </template>
     <template v-else>
       <span class="row-top"><Raw v-if="row.draft" :html="icon('pencil')" /><span class="row-repo">{{ repo }} #{{ row.number }}</span><Raw :html="stack" /><span class="grow"></span><time v-if="showAge" :datetime="new Date(activity * 1000).toISOString()">{{ age }}</time></span>
       <span class="row-title">{{ title }}</span>
       <span v-if="person || subtitle || hasCorner" class="row-meta"><Raw :html="person" /><span v-if="person">{{ row.author }}</span><template v-if="person && subtitle">·</template><span v-if="subtitle" class="row-subtitle">{{ subtitle }}</span><span class="grow"></span>{{ cornerText }}<span v-for="c in cornerItems" :key="c.label" :class="`row-corner-item tone-${c.tone}`" :title="c.label"><Raw :html="icon(c.name, '', c.symbol)" />{{ c.count }}</span></span>
+      <span v-if="rules.length" class="row-labels"><Raw v-for="rule in rules" :key="rule.name" :html="pathRuleChip(rule, rule.files)" /></span>
     </template></span>
     <Raw v-if="!desktop" :html="icon('chevron', 'row-chevron')" />
   </button>
