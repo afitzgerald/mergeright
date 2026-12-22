@@ -352,7 +352,9 @@ async fn send_scoped(
 ) -> Result<(Response, traffic::RequestSlot, std::time::Instant), ProviderFailure> {
     let (client, request) = request.build_split();
     let request = request.map_err(|_| "Could not build the GitHub request".to_owned())?;
-    let slot = traffic::reserve(scope, traffic::Resource::for_url(request.url()), background).await?;
+    let slot = traffic::reserve(scope, traffic::Resource::for_url(request.url()), background)
+        .await
+        .inspect_err(|error| provider_diagnostics::github_blocked(operation, error.retry_at))?;
     let started = std::time::Instant::now();
     let response = match client.execute(request).await {
         Ok(response) => response,
@@ -579,7 +581,8 @@ impl<'a> GitHub<'a> {
         if let Some(payload) = payload {
             request = request.json(&payload);
         }
-        json_request(&self.scope, "github.rest", request, read)
+        let operation = if read { "github.rest.read" } else { "github.rest.write" };
+        json_request(&self.scope, operation, request, read)
             .await
             .and_then(|reply| reply.checked(self.token))
             .map_err(|error| error.message)
@@ -1272,6 +1275,11 @@ pub(crate) fn restore_conditional(saved: ConditionalPages, account_ids: &[String
             cache.entry(key).or_insert(page);
         }
     }
+}
+
+/// The user asked to retry: forget the local rate-limit pause for every account.
+pub(crate) fn clear_rate_limit_pauses() {
+    traffic::clear_pauses();
 }
 
 /// Drops everything cached for this account, whichever token wrote it, so a removed account

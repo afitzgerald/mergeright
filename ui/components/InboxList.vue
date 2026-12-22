@@ -110,7 +110,8 @@ onUpdated(() => {
       <div v-if="hasNotices" class="inbox-notices" aria-live="polite">
         <p v-if="notices.offline" class="banner"><Raw :html="icon('warning')" /> <span>{{ notices.offline }}</span></p>
         <p v-if="notices.limit" class="banner banner-info"><Raw :html="icon('scope')" /> {{ notices.limit }}</p>
-        <p v-for="notice in notices.pending" :key="notice" class="banner"><Raw :html="icon('warning')" /> {{ notice }}</p>
+        <p v-for="notice in notices.pending" :key="notice" class="banner"><Raw :html="icon('warning')" /> <span>{{ notice }}</span>
+          <button class="secondary" data-action="retryRateLimit" :disabled="Boolean(snapshot.syncing)">Retry now</button></p>
       </div>
       <template v-if="sections.length">
         <section v-for="section in sections" :key="section.id" class="inbox-group" :aria-label="section.title">
