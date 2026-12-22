@@ -65,7 +65,7 @@ A pull request in a merge queue is not ready either. MergeRight reads branch rul
 
 ## Stacks
 
-MergeRight reads GitHub's own stack data. Without it, MergeRight matches each base branch to another open pull request's head branch. A chain needs at least two pull requests. A stacked pull request sits directly under its base. Only the bottom of a stack can be ready to merge.
+MergeRight reads GitHub's own stack data. Without it, MergeRight matches each base branch to another open pull request's head branch. A chain needs at least two pull requests. A stacked pull request sits directly under its base. Only the lowest open pull request in a stack can be ready to merge.
 
 ## What you can change
 

@@ -4178,10 +4178,7 @@ fn notifications(previous: &Stored, candidate: &mut Stored, epoch: i64) -> Vec<V
     let was_stacked = triage::stacks(&previous.pull_requests.iter().collect::<Vec<_>>());
     let is_stacked = triage::stacks(&candidate.pull_requests.iter().collect::<Vec<_>>());
     let stacked = |pr: &PullRequest, stacks: &HashMap<&str, Vec<&PullRequest>>| {
-        pr.native_stack.as_ref().is_some_and(|s| s.position > 1)
-            || stacks
-                .get(pr.id.as_str())
-                .is_some_and(|stack| stack[0].id != pr.id)
+        triage::stacked_on_open(pr, stacks.get(pr.id.as_str()).map_or(&[], Vec::as_slice))
     };
     let mut seen: HashSet<_> = candidate.notified.iter().cloned().collect();
     let mut notices = Vec::new();
@@ -4914,6 +4911,29 @@ mod tests {
         assert_eq!(notices.len(), 2);
         assert_eq!(notices[0]["title"], "Ready to merge");
         assert_eq!(notices[1]["title"], "Re-review requested");
+
+        let native = |id: &str, base: &str, position| PullRequest {
+            id: id.into(),
+            head_ref: id.into(),
+            base_ref: base.into(),
+            native_stack: Some(crate::model::NativeStack {
+                id: "stack".into(),
+                position,
+                size: 3,
+                base_ref: "main".into(),
+            }),
+            ..top.clone()
+        };
+        let old = Stored {
+            pull_requests: vec![native("first", "main", 1), native("second", "first", 2), native("third", "second", 3)],
+            ..Stored::default()
+        };
+        let mut merged = old.clone();
+        merged.pull_requests = vec![native("second", "main", 2), native("third", "second", 3)];
+        let notices = notifications(&old, &mut merged, 100);
+        assert_eq!(notices.len(), 1);
+        assert_eq!((&notices[0]["id"], &notices[0]["title"]), (&json!("second"), &json!("Ready to merge")));
+
         let mut newly_read = Stored {
             pull_requests: vec![PullRequest {
                 review_decision: String::new(),
