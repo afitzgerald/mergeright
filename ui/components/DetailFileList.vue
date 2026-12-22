@@ -7,6 +7,7 @@ import { icon } from "../icons.js";
 import { label } from "../markup.js";
 import { diffStats, source } from "../detail-model.js";
 import { commitPicker, fileListView, fileMark } from "../detail-model-files.js";
+import { pathRuleChip, pathRuleMark, rulesForFile } from "../path-rules.js";
 import { fileScopes } from "../file-tree.js";
 
 // The Files tab's list: the Mac tree with its scope menu and path filter, or the phone's
@@ -47,6 +48,7 @@ const baseChanged = computed(() => `${source(props.state).baseRef} also changed 
             <span class="file-file-name"><span class="file-name">{{ view.memory.flat ? row.file.path : row.file.path.split("/").at(-1) }}</span>
               <small v-if="row.file.previousPath && row.file.status === 'renamed'" class="old-file-name" :title="row.file.previousPath">was {{ row.file.previousPath }}</small></span>
           </button>
+          <Raw v-for="rule in rulesForFile(view.rules, row.file)" :key="rule.name" :html="pathRuleMark(rule)" />
           <button v-if="view.info.unresolved.get(row.file.path)" type="button" class="file-comment-count" data-detail="fileComments" :data-value="row.file.path"
             :aria-label="`Show ${plural(view.info.unresolved.get(row.file.path), 'unresolved review thread')} in ${row.file.path}`"
             title="Jump to the first unresolved review thread"><Raw :html="icon('bubble', '', 'bubble.left.fill')" />{{ view.info.unresolved.get(row.file.path) }}</button>
@@ -69,7 +71,7 @@ const baseChanged = computed(() => `${source(props.state).baseRef} also changed 
         data-detail="bookmark" :data-value="file.path"><Raw :html="icon('bookmark')" /><span>{{ view.info.bookmarks.has(file.path) ? "Remove bookmark" : "Bookmark" }}</span></button>
       <button type="button" data-detail="file" :data-value="file.path" :title="file.path" :aria-current="String(file.path === state.path)" :class="view.info.bookmarks.has(file.path) ? 'marked' : undefined">
         <Raw v-if="view.info.bookmarks.has(file.path)" :html="icon('bookmark', 'file-row-mark', 'bookmark.fill')" /><span class="file-file-name"><span class="file-name">{{ file.path }}</span>
-          <small>{{ label(file.status) }} <Raw :html="diffStats(file, true)" /><template v-if="file.binary"> <span>binary</span></template><template v-if="view.info.unresolved.get(file.path)"> <span class="thread-unresolved"><Raw :html="icon('bubble', '', 'bubble.left.fill')" /> {{ view.info.unresolved.get(file.path) }}</span></template></small></span>
+          <small>{{ label(file.status) }} <Raw :html="diffStats(file, true)" /><template v-if="file.binary"> <span>binary</span></template><template v-if="view.info.unresolved.get(file.path)"> <span class="thread-unresolved"><Raw :html="icon('bubble', '', 'bubble.left.fill')" /> {{ view.info.unresolved.get(file.path) }}</span></template><template v-for="rule in rulesForFile(view.rules, file)" :key="rule.name"> <Raw :html="pathRuleChip(rule)" /></template></small></span>
         <Raw :html="icon('chevron')" />
       </button>
     </div>

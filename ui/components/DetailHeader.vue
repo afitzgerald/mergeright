@@ -1,6 +1,7 @@
 <script setup>
 import { computed } from "./detail-computed.js";
 import { Raw } from "./Raw.js";
+import DetailPathRules from "./DetailPathRules.vue";
 import ReviewButton from "./ReviewButton.vue";
 import { icon, stackBadge, tierIcon } from "../icons.js";
 import { login } from "../markup.js";
@@ -69,6 +70,7 @@ const approval = computed(() => data.value?.teamApproval?.required ? data.value.
     <div class="header-line phone-repo"><ReviewButton v-if="number" :title="`#${number}`" action="copyLink" kind="pr-number" /><Raw :html="stack" /><span>{{ repo }}</span><span class="header-spacer"></span><Raw :html="stats" /></div>
     <button v-if="head && base" type="button" class="branch-pill" data-detail="copyBranch" :title="`Copy ${head}`" :aria-label="`Copy branch name ${head}`">{{ base }} ← {{ head }}</button>
     <div class="phone-labels"><ReviewButton title="Manage labels" action="manageLabels" glyph="tag" kind="phone-label-trigger" /><div class="review-labels"><Raw v-for="label in shownLabels" :key="label.name ?? label" :html="prLabelChip(label)" /></div></div>
+    <DetailPathRules :state="state" />
   </header>
   <header v-else class="review-header desktop-header">
     <div class="header-line">
@@ -90,6 +92,7 @@ const approval = computed(() => data.value?.teamApproval?.required ? data.value.
       <div class="review-labels"><Raw v-for="label in shownLabels" :key="label.name ?? label" :html="prLabelChip(label)" /><span v-if="hiddenLabels.length" class="review-label-count" :title="hiddenLabels.map(item => item.name ?? item).join(', ')">+{{ hiddenLabels.length }}</span></div>
       <ReviewButton title="Manage labels" action="manageLabels" glyph="tag" kind="header-icon" hidden-title />
     </div>
+    <DetailPathRules :state="state" />
     <div class="header-line header-reviewers"><span class="review-faces reviewer-roster"><span class="header-person"><Raw :html="avatar(authorName, authorInitials, avatarUrl)" />{{ authorName }}</span><span class="action-divider"></span><template v-for="item in roster" :key="item.person.login"><button v-if="item.status.ask" type="button" class="header-person reviewer-chip" data-detail="askReviewer" :data-value="item.person.login" :title="item.title" :aria-label="`Ask ${item.person.name} again`"><span class="reviewer-chip-avatar"><Raw :html="item.face" /><span :class="['reviewer-chip-status', item.status.tone]"><Raw :html="item.badge" /></span></span>{{ item.person.name }}</button><span v-else class="header-person reviewer-chip" :title="item.title"><span class="reviewer-chip-avatar"><Raw :html="item.face" /><span :class="['reviewer-chip-status', item.status.tone]"><Raw :html="item.badge" /></span></span>{{ item.person.name }}</span></template><ReviewButton title="Add reviewer" action="openReviewerPicker" glyph="personPlus" kind="header-icon" hidden-title /><span v-if="approval" class="team-approval" title="Required team approvals"><Raw :html="icon('people', '', 'person.2.fill')" /> {{ approval.approvals }}/{{ approval.required }} {{ approval.team }}</span></span><span class="header-spacer"></span><Raw :html="stats" /></div>
   </header>
 </template>

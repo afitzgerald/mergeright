@@ -1,5 +1,7 @@
 use crate::linear;
 use crate::model::{Account, Mergeability, Preferences, PullRequest, SavedFilter};
+use crate::path_rules::{self, RuleMatch};
+use regex::Regex;
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
@@ -69,6 +71,8 @@ pub struct Rank<'a> {
     waiting: i64,
     mine: bool,
     demoted: bool,
+    /// Path rules that cover this repository, matched or not.
+    path_rules: Vec<RuleMatch>,
 }
 
 impl Rank<'_> {
@@ -151,6 +155,7 @@ impl Rank<'_> {
         summary["inMergeQueue"] = json!(pr.in_merge_queue);
         summary["unresolvedCountIsPartial"] = json!(pr.unresolved_count_is_partial);
         summary["nativeStack"] = json!(pr.native_stack);
+        summary["pathRules"] = self.path_rules.iter().map(RuleMatch::to_json).collect();
         let stack_base = self.stack.first().filter(|base| {
             self.mine && base.id != self.pr.id && !stacked_on_open(base, &self.stack)
         });
@@ -457,7 +462,7 @@ pub fn normalized_repository_pattern(raw: &str) -> Option<String> {
     Some(format!("{owner}/{repo}"))
 }
 
-fn repository_matches(repo: &str, pattern: &str) -> bool {
+pub(crate) fn repository_matches(repo: &str, pattern: &str) -> bool {
     let repo = repo.to_lowercase();
     let pattern = pattern.to_lowercase();
     if pattern.ends_with("/*") {
@@ -637,6 +642,7 @@ pub fn rank<'a>(
         .filter(|pr| pr.state != "merged" && !muted(pr, prefs, &viewers))
         .collect::<Vec<_>>();
     let stacks = stacks(&visible);
+    let path_rules = path_rules::matchers(&prefs.path_rules);
     let mut ranked = Vec::new();
     for pr in visible {
         let urgency = pr
@@ -992,6 +998,7 @@ pub fn rank<'a>(
             waiting,
             mine,
             demoted,
+            path_rules: path_rules.iter().filter_map(|rule| rule.check(pr)).collect(),
         });
     }
     let key = |item: &Rank<'_>| {
@@ -1096,7 +1103,29 @@ pub struct Query {
 struct QueryGroup {
     field: String,
     values: Vec<String>,
+    /// `path:` values, compiled once for every row.
+    globs: Vec<Regex>,
     negated: bool,
+}
+
+impl QueryGroup {
+    /// The terms that need a row's changed paths. `None` when those are not loaded.
+    fn admits_paths(&self, row: &Rank<'_>) -> Option<bool> {
+        if self.field == "path" {
+            return path_rules::any_file(row.pr.changed_paths.as_ref(), |file| {
+                self.globs.iter().any(|glob| path_rules::touches(file, glob))
+            });
+        }
+        let mut unknown = false;
+        for rule in row.path_rules.iter().filter(|rule| self.values.contains(&rule.name.to_lowercase())) {
+            match rule.files {
+                Some(files) if files > 0 => return Some(true),
+                None => unknown = true,
+                _ => {}
+            }
+        }
+        (!unknown).then_some(false)
+    }
 }
 
 fn matches_branch(branch: &str, value: &str) -> bool {
@@ -1181,10 +1210,18 @@ impl Query {
             groups.push(QueryGroup {
                 field,
                 values: vec![value],
+                globs: Vec::new(),
                 negated,
             });
         }
+        for group in groups.iter_mut().filter(|group| group.field == "path") {
+            group.globs = group.values.iter().filter_map(|value| path_rules::glob(value)).collect();
+        }
         Self { groups }
+    }
+
+    pub fn needs_paths(&self) -> bool {
+        self.groups.iter().any(|group| group.field == "path")
     }
 
     pub fn contains_filter(&self, filter: &str) -> bool {
@@ -1251,6 +1288,10 @@ impl Query {
         };
 
         self.groups.iter().all(|group| {
+            if matches!(group.field.as_str(), "path" | "touches") {
+                // Unknown paths satisfy neither the term nor its negation.
+                return group.admits_paths(row).is_some_and(|hit| hit != group.negated);
+            }
             group
                 .values
                 .iter()
@@ -1289,15 +1330,12 @@ pub fn owner_options<'a>(rows: &[Rank<'a>], scope: &'a str) -> Vec<&'a str> {
 }
 
 pub fn search_values<'a>(
-    rows: &[Rank<'a>],
+    rows: &'a [Rank<'a>],
     scope: &str,
 ) -> BTreeMap<&'static str, BTreeSet<&'a str>> {
     let mut values = BTreeMap::<_, BTreeSet<_>>::new();
-    for pr in rows
-        .iter()
-        .map(|row| row.pr)
-        .filter(|pr| owner_admits(pr, scope))
-    {
+    for row in rows.iter().filter(|row| owner_admits(row.pr, scope)) {
+        let pr = row.pr;
         for (field, value) in [
             ("repo", &pr.repo),
             ("org", &pr.owner),
@@ -1313,6 +1351,9 @@ pub fn search_values<'a>(
             .entry("label")
             .or_default()
             .extend(pr.labels.iter().map(|label| label.name.as_str()));
+        for rule in &row.path_rules {
+            values.entry("touches").or_default().insert(rule.name.as_str());
+        }
     }
     values
 }
@@ -1404,7 +1445,7 @@ mod tests {
     use super::*;
     use crate::{
         demo,
-        model::{now, Label},
+        model::{now, ChangedPaths, Label, PathRule},
     };
 
     #[test]
@@ -2174,6 +2215,110 @@ mod tests {
         }
         assert!(!Query::new("is:stale").admits(edge, now, None));
         assert!(Query::new("is:stale").admits(edge, now + 1, None));
+    }
+
+    #[test]
+    fn path_terms_match_rules_and_globs_but_never_unknown_paths() {
+        let row = |id: &str, repo: &str, paths: Option<(&[&str], bool)>| PullRequest {
+            id: id.into(),
+            repo: repo.into(),
+            state: "open".into(),
+            changed_paths: paths.map(|(files, complete)| ChangedPaths {
+                files: files.iter().map(|path| ((*path).into(), None)).collect(),
+                complete,
+            }),
+            ..PullRequest::default()
+        };
+        let prs = [
+            row("hit", "acme/app", Some((&["db/Release_1.sql", "a.rs"], true))),
+            row("miss", "acme/app", Some((&["a.rs"], true))),
+            row("unknown", "acme/app", None),
+            row("partial", "acme/app", Some((&["a.rs"], false))),
+            row("uncovered", "other/app", None),
+        ];
+        let rule = PathRule {
+            name: "Release SQL".into(),
+            patterns: vec!["release_*.sql".into()],
+            repo: "acme/*".into(),
+            ..PathRule::default()
+        };
+        let prefs = Preferences { path_rules: vec![rule], ..Preferences::default() };
+        let rows = rank(&prs, &prefs, &[], now());
+        for (query, expected) in [
+            (r#"touches:"release sql""#, vec!["hit"]),
+            (r#"-touches:"Release SQL""#, vec!["miss", "uncovered"]),
+            ("touches:nothing", vec![]),
+            ("path:**/release_*.sql", vec!["hit"]),
+            ("path:*.sql path:a.rs", vec!["hit", "miss", "partial"]),
+            ("-path:*.sql", vec!["miss"]),
+        ] {
+            let query_match = Query::new(query);
+            let mut found: Vec<_> =
+                rows.iter().filter(|row| query_match.admits(row, now(), None)).map(|row| row.pr.id.as_str()).collect();
+            found.sort_unstable();
+            assert_eq!(found, expected, "{query}");
+        }
+        assert!(search_values(&rows, "all")["touches"].contains("Release SQL"));
+        let hit = rows.iter().find(|row| row.pr.id == "hit").unwrap().to_json();
+        assert_eq!(hit["pathRules"][0]["files"], 1);
+        let unknown = rows.iter().find(|row| row.pr.id == "unknown").unwrap().to_json();
+        assert!(unknown["pathRules"][0]["files"].is_null());
+    }
+
+    #[test]
+    fn a_known_touches_match_wins_over_an_unknown_rule() {
+        let prs = [PullRequest {
+            id: "partial-hit".into(),
+            repo: "acme/app".into(),
+            state: "open".into(),
+            changed_paths: Some(ChangedPaths {
+                files: vec![("db/release.sql".into(), None)],
+                complete: false,
+            }),
+            ..PullRequest::default()
+        }];
+        let rule = |name: &str, pattern: &str| PathRule {
+            name: name.into(),
+            patterns: vec![pattern.into()],
+            ..PathRule::default()
+        };
+        let docs = rule("Docs", "*.md");
+        let sql = rule("SQL", "*.sql");
+        for path_rules in [vec![docs.clone(), sql.clone()], vec![sql.clone(), docs.clone()]] {
+            let prefs = Preferences { path_rules, ..Preferences::default() };
+            let rows = rank(&prs, &prefs, &[], now());
+            let row = &rows[0];
+            assert!(Query::new("touches:Docs touches:SQL").admits(row, now(), None));
+            assert!(!Query::new("-touches:Docs -touches:SQL").admits(row, now(), None));
+            assert!(!Query::new("touches:Docs").admits(row, now(), None));
+            assert!(!Query::new("-touches:Docs").admits(row, now(), None));
+        }
+    }
+
+    #[test]
+    fn saved_path_rules_drop_what_could_never_match() {
+        let rule = |name: &str, patterns: &[&str], repo: &str| PathRule {
+            name: name.into(),
+            color: "#D73A4A".into(),
+            patterns: patterns.iter().map(|pattern| (*pattern).into()).collect(),
+            repo: repo.into(),
+        };
+        let mut prefs = Preferences {
+            path_rules: vec![
+                rule(" Release  \"SQL\" ", &[" *.sql ", "*.sql", "", "! *_rollback.sql"], "HTTPS://github.com/Acme/App/pulls"),
+                rule("release sql", &["*.md"], ""),
+                rule("Only exclusions", &["!*.md"], ""),
+                rule("Bad repository", &["*.md"], "acme"),
+            ],
+            ..Preferences::default()
+        };
+        prefs.normalize();
+        assert_eq!(prefs.path_rules, [PathRule {
+            name: "Release SQL".into(),
+            color: "d73a4a".into(),
+            patterns: vec!["*.sql".into(), "!*_rollback.sql".into()],
+            repo: "acme/app".into(),
+        }]);
     }
 
     #[test]

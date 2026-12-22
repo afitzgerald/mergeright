@@ -322,6 +322,7 @@ export function createDetail({ element, state: shared = createDetailState(), flu
         const changedTicket = row && row.ticketUrl !== loadedSummary?.ticketUrl;
         const changedBucket = mobile && row?.bucket && row.bucket !== loadedSummary?.bucket;
         const changedConflict = typeof row?.conflicted === "boolean" && row.conflicted !== current?.conflicted;
+        const changedPathRules = row && JSON.stringify(row.pathRules ?? []) !== JSON.stringify(shared.summary?.pathRules ?? []);
         // The app calls this on every poll. A queued row takes the row's merge state when it
         // changes, and reads its queue from the network again every 30 s.
         if (shared.data && typeof row?.inMergeQueue === "boolean") {
@@ -342,11 +343,12 @@ export function createDetail({ element, state: shared = createDetailState(), flu
           shared.summary = row;
           syncInboxConflict();
         }
+        if (changedPathRules) shared.summary = row;
         if ((changedTicket || changedBucket) && shared.data && !shared.busy && !shared.loading &&
             !element.querySelector(formInteraction)) {
           shared.summary = row;
           await load();
-        } else if (changedConflict) renderStatusUpdate();
+        } else if (changedConflict || changedPathRules) renderStatusUpdate();
         return;
       }
       if (mobile && !route) {

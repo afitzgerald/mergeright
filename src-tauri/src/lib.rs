@@ -7,6 +7,7 @@ mod github;
 mod github_credentials;
 mod linear;
 mod model;
+mod path_rules;
 mod platform;
 mod provider_diagnostics;
 mod rebuilt_patch;

@@ -1,4 +1,4 @@
-use crate::model::{now, Account, Label, PullRequest};
+use crate::model::{Account, ChangedPaths, Label, PullRequest, now};
 use serde_json::{json, Value};
 use std::collections::HashMap;
 use uuid::Uuid;
@@ -556,6 +556,11 @@ pub fn pull_requests() -> Vec<PullRequest> {
                     .collect(),
                 ..PullRequest::default()
             }
+        })
+        .map(|mut pr| {
+            let paths = crate::github::paths_of(&fixture_files(&pr), &pr);
+            pr.changed_paths = Some(ChangedPaths { complete: true, ..paths });
+            pr
         })
         .collect()
 }

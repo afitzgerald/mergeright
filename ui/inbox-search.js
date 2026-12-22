@@ -7,6 +7,8 @@ const fields = [
   ["base", "Target branch. A trailing * matches a branch prefix. target: also works.", ["base:main", "base:release/*"]],
   ["head", "Source branch. A trailing * matches a branch prefix.", ["head:feature/login", "head:feature/*"]],
   ["label", "Exact label name", ['label:"needs review"']],
+  ["touches", "Changes files that match one of your path rules", ['touches:"Migrations"']],
+  ["path", "Changes a file whose path matches. * stays in a folder, ** crosses folders.", ["path:*.sql", "path:db/**"]],
   ["body", "Text in the PR description", ['body:"checkout timeout"']],
   ["ticket", "Exact ticket key in the title, source branch, description, or known Linear link", ["ticket:APP-42", "APP-42"]],
   ["target", "Alias for base:", ["target:main"]],

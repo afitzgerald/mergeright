@@ -1,0 +1,9 @@
+query ChangedPaths($ids: [ID!]!) {
+  rateLimit { limit remaining resetAt cost }
+  nodes(ids: $ids) {
+    ... on PullRequest {
+      id headRefOid baseRefName
+      files(first: 100) { totalCount nodes { path changeType } }
+    }
+  }
+}

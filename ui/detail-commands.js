@@ -208,6 +208,18 @@ export function createCommands(ctx) {
         moved = true;
         jumpFile = value;
         break;
+      case "ruleFile":
+        // The rule counts the whole pull request, so leave a commit scope or a filter that hides the file.
+        if (shared.commit) await selectDiffScope("", value);
+        if (shared.selected !== id) return;
+        shared.bookmarkFilter = false;
+        if (!scopedFiles().some(file => file.path === value)) shared.hideTestFilesOverride = false;
+        changeTab("files");
+        switchFile(value);
+        diffSearch.clearPosition();
+        moved = true;
+        jumpFile = value;
+        break;
       case "backFiles":
         switchFile(undefined);
         diffSearch.clearPosition();

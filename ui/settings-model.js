@@ -3,7 +3,7 @@
 
 export const desktopPanes = [
   ["general", "General", "gear"], ["accounts", "Accounts", "people"], ["sync", "Sync", "refresh"],
-  ["triage", "Triage", "numberList"], ["filters", "Filters", "scope"],
+  ["triage", "Triage", "numberList"], ["filters", "Filters", "scope"], ["paths", "Path rules", "files"],
   ["notifications", "Notifications", "bell"], ["diff", "Diff", "plusMinus"],
 ];
 
@@ -103,6 +103,19 @@ export function cleanEntry(key, value) {
   const [owner, repo] = segments;
   const segment = /^[\p{L}\p{N}_.-]+$/u;
   return segment.test(owner) && (repo === "*" || segment.test(repo)) ? `${owner}/${repo}` : "";
+}
+
+// The path rule the form describes, or why it cannot be saved. The engine normalizes it again.
+export function cleanPathRule({ name, color, patterns, repo }, others) {
+  const rule = {
+    name: name.replaceAll('"', "").trim().replace(/\s+/g, " "), color: color.replace("#", "").toLowerCase(),
+    patterns: patterns.split("\n").map(line => line.trim()).filter(Boolean), repo: repo.trim(),
+  };
+  if (!rule.name) return { error: "Name the rule." };
+  if (others.some(other => other.name.toLowerCase() === rule.name.toLowerCase())) return { error: "Another rule has this name." };
+  if (!rule.patterns.some(pattern => !pattern.startsWith("!"))) return { error: "Add at least one pattern that does not start with !" };
+  if (rule.repo && !(rule.repo = cleanEntry("pathRepos", rule.repo))) return { error: "Enter the repository as owner/name or owner/*." };
+  return { rule };
 }
 
 export function pollOptions(items) {

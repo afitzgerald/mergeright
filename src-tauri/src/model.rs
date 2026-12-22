@@ -219,6 +219,66 @@ pub struct PullRequest {
     pub approvals_required: Option<bool>,
     pub requires_resolving_threads: Option<bool>,
     pub labels: Vec<Label>,
+    /// Loaded after the inbox, and only when a path rule or a `path:` search needs it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub changed_paths: Option<ChangedPaths>,
+}
+
+/// A changed file's path, and its old path when it was renamed.
+pub type ChangedFile = (String, Option<String>);
+
+#[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(default)]
+pub struct ChangedPaths {
+    pub files: Vec<ChangedFile>,
+    /// False when GitHub lists more files than the app loads.
+    pub complete: bool,
+}
+
+/// Marks pull requests that change matching files. A pattern that starts with `!` excludes.
+#[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(default)]
+pub struct PathRule {
+    pub name: String,
+    /// Six hex digits, like a GitHub label's color.
+    pub color: String,
+    pub patterns: Vec<String>,
+    /// `owner/name` or `owner/*`; empty covers every repository.
+    pub repo: String,
+}
+
+impl PathRule {
+    const DEFAULT_COLOR: &'static str = "bf8700";
+
+    /// `None` for a rule that could never match. A repository that does not parse drops the
+    /// rule, because clearing it would widen the rule to every repository.
+    fn normalized(self) -> Option<Self> {
+        let name = self.name.replace('"', "").split_whitespace().collect::<Vec<_>>().join(" ");
+        let mut seen = BTreeSet::new();
+        let patterns: Vec<_> = self
+            .patterns
+            .iter()
+            .map(|pattern| match pattern.trim().strip_prefix('!') {
+                Some(excluded) => format!("!{}", excluded.trim()),
+                None => pattern.trim().to_owned(),
+            })
+            .filter(|pattern| crate::path_rules::glob(pattern.trim_start_matches('!')).is_some())
+            .filter(|pattern| seen.insert(pattern.clone()))
+            .collect();
+        let repo = match self.repo.trim() {
+            "" => String::new(),
+            repo => crate::triage::normalized_repository_pattern(repo)?,
+        };
+        let color = self.color.trim_start_matches('#').to_lowercase();
+        let valid_color = color.len() == 6 && color.bytes().all(|byte| byte.is_ascii_hexdigit());
+        let includes = patterns.iter().any(|pattern| !pattern.starts_with('!'));
+        (!name.is_empty() && includes).then(|| Self {
+            name,
+            color: if valid_color { color } else { Self::DEFAULT_COLOR.into() },
+            patterns,
+            repo,
+        })
+    }
 }
 
 impl PullRequest {
@@ -258,6 +318,13 @@ impl PullRequest {
             && self.base_ref == other.base_ref
     }
 
+    /// Keeps the paths loaded for `old` while this row still shows the same change.
+    pub(crate) fn keep_changed_paths(&mut self, old: &Self) {
+        if self.same_file_revision(old) && self.changed_files == old.changed_files {
+            self.changed_paths.clone_from(&old.changed_paths);
+        }
+    }
+
     pub(crate) fn same_checks(&self, other: &Self) -> bool {
         self.checks == other.checks
             && self.checks_unfinished == other.checks_unfinished
@@ -279,6 +346,7 @@ pub struct Preferences {
     pub muted_labels: Vec<String>,
     pub urgent_labels: Vec<String>,
     pub deprioritized_labels: Vec<String>,
+    pub path_rules: Vec<PathRule>,
     pub first_review_overdue_hours: f64,
     pub overdue_hours: f64,
     pub hide_bot_authors: bool,
@@ -326,6 +394,7 @@ impl Default for Preferences {
             deprioritized_labels: ["wip", "do-not-merge", "on-hold"]
                 .map(str::to_owned)
                 .to_vec(),
+            path_rules: vec![],
             first_review_overdue_hours: 4.0,
             overdue_hours: 24.0,
             hide_bot_authors: false,
@@ -431,6 +500,12 @@ impl Preferences {
                 .filter(|item| !item.is_empty() && seen.insert(item.clone()))
                 .collect();
         }
+        let mut names = BTreeSet::new();
+        self.path_rules = std::mem::take(&mut self.path_rules)
+            .into_iter()
+            .filter_map(PathRule::normalized)
+            .filter(|rule| names.insert(rule.name.to_lowercase()))
+            .collect();
         if !Self::MERGE_METHODS.contains(&self.default_merge_method.as_str()) {
             self.default_merge_method = "merge".to_owned();
         }

@@ -3,6 +3,7 @@
 // render it. detail.js reuses the same helpers for the diff stream and the file commands.
 import { fileOrder, filesConflictingWithBase, fileTreeRows } from "./vendor/hunkwork/index.js";
 import { countFileThreads, filesNamedByChecks, filterFileList } from "./file-tree.js";
+import { pathRules } from "./path-rules.js";
 import { checkState, diagnosticFor, failingCheck, source } from "./detail-model.js";
 
 export const reviewScopeTitle = "Changes since my last review";
@@ -141,7 +142,7 @@ export function fileListView(state) {
   }), { additions: 0, deletions: 0 });
   const rows = listed.length && !state.mobile ? fileTreeRows(listed, memory) : [];
   return {
-    files, info, listed, memory, stats, rows,
+    files, info, listed, memory, stats, rows, rules: pathRules(state),
     marked: files.filter(file => info.bookmarks.has(file.path)).length,
     empty: (state.mobile ? listed.length : rows.length) ? undefined : emptyFileList(state, files),
   };

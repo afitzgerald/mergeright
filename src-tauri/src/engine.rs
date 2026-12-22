@@ -1,8 +1,8 @@
-use crate::model::{now, Account, Label, MergeOutcome, Preferences, PullRequest, SavedFilter};
+use crate::model::{now, Account, ChangedPaths, Label, MergeOutcome, Preferences, PullRequest, SavedFilter};
 use crate::{
     attachment, demo, file_preview, github,
     github_credentials::{self, Credentials, DevicePoll},
-    linear, platform, rebuilt_patch,
+    linear, path_rules, platform, rebuilt_patch,
     storage::{self, MergeAttempt, ReviewMark, Storage, Stored},
     triage,
 };
@@ -71,6 +71,7 @@ struct Core {
     refresh_gate: Mutex<()>,
     write_gate: Mutex<()>,
     linear_gate: Mutex<()>,
+    paths_gate: Mutex<()>,
     github_credentials: Credentials,
     storage: Storage,
     app: Option<AppHandle>,
@@ -105,6 +106,9 @@ struct State {
     linear_epoch: u64,
     linear_quiet_until: Option<Instant>,
     linear_refs: HashMap<String, TicketReference>,
+    /// A `path:` search ran, so every row's changed paths are wanted, not just those a rule covers.
+    path_search: bool,
+    paths_quiet_until: Option<Instant>,
     toast: Option<Toast>,
     held: HashMap<String, Approval>,
     sending_approvals: HashSet<String>,
@@ -354,6 +358,8 @@ impl Engine {
                 linear_epoch: 0,
                 linear_quiet_until: None,
                 linear_refs: HashMap::new(),
+                path_search: false,
+                paths_quiet_until: None,
                 toast: None,
                 held: HashMap::new(),
                 sending_approvals: HashSet::new(),
@@ -382,6 +388,7 @@ impl Engine {
             github_credentials: Credentials::default(),
             storage,
             linear_gate: Mutex::new(()),
+            paths_gate: Mutex::new(()),
             app,
             demo: demo_mode,
             inactive_since: std::sync::Mutex::new(Some(tokio::time::Instant::now())),
@@ -928,6 +935,7 @@ impl Engine {
                                 pr.clear_review_obligation();
                             }
                             if let Some(old) = previous.get(pr.id.as_str()) {
+                                pr.keep_changed_paths(old);
                                 if !old.same_checks(&pr)
                                     || !old.same_file_revision(&pr)
                                     || old.in_merge_queue != pr.in_merge_queue
@@ -1056,6 +1064,7 @@ impl Engine {
             self.queue_mergeability_refresh();
         }
         self.queue_linear_refs();
+        self.queue_changed_paths();
         if errors.is_empty() {
             Ok(())
         } else {
@@ -1456,6 +1465,10 @@ impl Engine {
         let phone = payload["phone"] == true;
         let query = payload["query"].as_str().unwrap_or_default();
         let query_match = triage::Query::new(query);
+        if query_match.needs_paths() && !state.path_search {
+            state.path_search = true;
+            self.queue_changed_paths();
+        }
         let scope = payload["scope"].as_str().unwrap_or("all");
         let when = now();
         let rows = triage::rank(
@@ -1795,6 +1808,7 @@ impl Engine {
         if should_refresh {
             self.queue_refresh();
         }
+        self.queue_changed_paths();
         self.publish_home_count().await;
         self.publish_tray().await;
         Ok(self.settings().await)
@@ -2031,6 +2045,108 @@ impl Engine {
         tauri::async_runtime::spawn(async move { engine.refresh_linear_refs().await });
     }
 
+    fn queue_changed_paths(&self) {
+        if self.0.demo || self.0.app.is_none() {
+            return;
+        }
+        let engine = self.clone();
+        tauri::async_runtime::spawn(async move { engine.load_changed_paths().await });
+    }
+
+    /// Reads the changed paths that path rules and `path:` searches need and rows lack. After a
+    /// failure it waits 5 minutes, so a pull request GitHub cannot list does not cost a
+    /// request on every poll.
+    async fn load_changed_paths(&self) {
+        let _guard = self.0.paths_gate.lock().await;
+        let wanted = {
+            let state = self.0.state.lock().await;
+            if state.low_budget || state.paths_quiet_until.is_some_and(|until| until > Instant::now()) {
+                return;
+            }
+            paths_wanted(&state, now())
+        };
+        let mut failed = false;
+        for (account, epoch, pulls) in wanted {
+            let Ok(token) = self.account_token(&account, epoch).await else {
+                failed = true;
+                continue;
+            };
+            for batch in pulls.chunks(github::PATH_BATCH) {
+                let lists = match github::changed_paths(&account, &token, batch).await {
+                    Ok((budget, lists)) => {
+                        let mut state = self.0.state.lock().await;
+                        if !state.has_account(&account, epoch) {
+                            break;
+                        }
+                        let status = state.fetches.entry(account.id.clone()).or_default();
+                        status.update_limits(None, budget, now());
+                        lists
+                    }
+                    Err(error) => {
+                        failed = true;
+                        let mut state = self.0.state.lock().await;
+                        if state.has_account(&account, epoch) {
+                            let status = state.fetches.entry(account.id.clone()).or_default();
+                            status.update_limits(error.retry_at, error.rate_limit, now());
+                        }
+                        break;
+                    }
+                };
+                let mut known = Vec::new();
+                let mut unlisted = Vec::new();
+                for (pr, list) in batch.iter().zip(lists) {
+                    match list {
+                        github::PathList::Known(paths) => known.push((pr.clone(), paths)),
+                        github::PathList::NeedsFiles => unlisted.push(pr.clone()),
+                        github::PathList::Moved => {}
+                        github::PathList::Unavailable => failed = true,
+                    }
+                }
+                let mut reads = futures_util::stream::iter(unlisted)
+                    .map(|pr| {
+                        let (engine, account, token) = (self.clone(), account.clone(), token.clone());
+                        async move {
+                            let files = match engine.cached_files(&pr).await {
+                                Some(files) => Ok(files),
+                                None => github::files(&account, &token, &pr).await,
+                            };
+                            (pr, files)
+                        }
+                    })
+                    .buffered(3);
+                while let Some((pr, files)) = reads.next().await {
+                    match files {
+                        Ok(files) if accepts_files(&files, &pr) => {
+                            let paths = github::paths_of(&files, &pr);
+                            known.push((pr, paths));
+                        }
+                        Err(error) if error == github::REVISION_CHANGED => {}
+                        _ => failed = true,
+                    }
+                }
+                self.save_changed_paths(&account, epoch, known).await;
+            }
+        }
+        if failed {
+            self.0.state.lock().await.paths_quiet_until = Some(Instant::now() + Duration::from_secs(300));
+        }
+    }
+
+    async fn save_changed_paths(&self, account: &Account, epoch: u64, known: Vec<(PullRequest, ChangedPaths)>) {
+        let mut state = self.0.state.lock().await;
+        if known.is_empty() || !state.has_account(account, epoch) {
+            return;
+        }
+        let mut candidate = state.stored.clone();
+        for (loaded, paths) in known {
+            if let Some(pr) = candidate.pull_requests.iter_mut().find(|pr| pr.same_file_revision(&loaded)) {
+                pr.changed_paths = Some(paths);
+            }
+        }
+        // A failed save keeps the old rows, and the next sync asks again.
+        let _ = self.commit(&mut state, candidate);
+    }
+
     async fn refresh_linear_refs(&self) {
         let _guard = self.0.linear_gate.lock().await;
         let (generation, pulls) = {
@@ -2213,6 +2329,8 @@ impl Engine {
                 displayed.state = state.to_owned();
             }
         }
+        // The ranked row carries the matches; the raw paths stay in the engine.
+        displayed.changed_paths = None;
         let mut summary = serde_json::to_value(&displayed).map_err(|error| error.to_string())?;
         summary["checks"] = json!(triage::check_rollup(&displayed));
         summary["mergeStatus"] = triage::merge_status(&displayed);
@@ -3824,6 +3942,26 @@ fn inbox_detail(pr: &PullRequest) -> Value {
     })
 }
 
+/// Pull requests whose changed paths a rule or a `path:` search needs, by account.
+fn paths_wanted(state: &State, epoch: i64) -> Vec<(Account, u64, Vec<PullRequest>)> {
+    let rules = &state.stored.preferences.path_rules;
+    let accounts = state.stored.accounts.iter().filter(|account| {
+        account.enabled && !state.fetches.get(&account.id).is_some_and(|status| status.paused(epoch))
+    });
+    accounts
+        .map(|account| {
+            let pulls = state.stored.pull_requests.iter().filter(|pr| {
+                pr.account_id == account.id
+                    && pr.changed_paths.is_none()
+                    && !pr.node_id.is_empty()
+                    && (state.path_search || rules.iter().any(|rule| path_rules::covers(rule, &pr.repo)))
+            });
+            (account.clone(), state.account_epoch(&account.id), pulls.cloned().collect::<Vec<_>>())
+        })
+        .filter(|(_, _, pulls)| !pulls.is_empty())
+        .collect()
+}
+
 fn apply_merge_outcome(state: &mut State, id: &str, outcome: MergeOutcome) {
     let number = state
         .stored
@@ -5185,6 +5323,55 @@ mod tests {
         assert_eq!(ticks.recv().await, Some(Duration::from_secs(1235)));
         poll.abort();
         assert!(poll.await.unwrap_err().is_cancelled());
+    }
+
+    #[tokio::test]
+    async fn changed_paths_load_for_covered_rows_and_last_until_the_revision_moves() {
+        let fixture = OfflineFixture::new();
+        let engine = &fixture.engine;
+        let account = &fixture.account;
+        let wanted = |state: &State| paths_wanted(state, now()).iter().map(|(_, _, pulls)| pulls.len()).sum::<usize>();
+        let repo = {
+            let mut state = engine.0.state.lock().await;
+            let pr = &mut state.stored.pull_requests[0];
+            pr.node_id = "node".into();
+            let repo = pr.repo.clone();
+            assert_eq!(wanted(&state), 0, "nothing is read without a rule");
+            repo
+        };
+        let rule = |repo: &str| json!({"preferences":{"pathRules":[{"name":"SQL","patterns":["*.sql"],"repo":repo}]}});
+        engine.save_settings(&rule("elsewhere/repo")).await.unwrap();
+        assert_eq!(wanted(&*engine.0.state.lock().await), 0);
+        engine.save_settings(&rule(&repo)).await.unwrap();
+        assert_eq!(wanted(&*engine.0.state.lock().await), 1);
+
+        let current = engine.0.state.lock().await.stored.pull_requests[0].clone();
+        let epoch = engine.0.state.lock().await.account_epoch(&account.id);
+        let paths = ChangedPaths { files: vec![("a.sql".into(), None)], complete: true };
+        let moved = PullRequest { updated_sha: "older".into(), ..current.clone() };
+        engine.save_changed_paths(account, epoch, vec![(moved, paths.clone())]).await;
+        assert_eq!(wanted(&*engine.0.state.lock().await), 1, "paths for another revision are dropped");
+        engine.save_changed_paths(account, epoch, vec![(current.clone(), paths.clone())]).await;
+        assert_eq!(wanted(&*engine.0.state.lock().await), 0);
+        assert_eq!(engine.0.storage.load().unwrap().pull_requests[0].changed_paths, Some(paths.clone()));
+
+        let loaded = engine.0.state.lock().await.stored.pull_requests[0].clone();
+        let mut synced = current.clone();
+        synced.keep_changed_paths(&loaded);
+        assert_eq!(synced.changed_paths, Some(paths));
+        let mut pushed = PullRequest { updated_sha: "newer".into(), ..current };
+        pushed.keep_changed_paths(&loaded);
+        assert_eq!(pushed.changed_paths, None);
+    }
+
+    #[tokio::test]
+    async fn a_path_search_asks_for_every_row() {
+        let fixture = OfflineFixture::new();
+        fixture.engine.0.state.lock().await.stored.pull_requests[0].node_id = "node".into();
+        invoke(&fixture.engine, "snapshot", json!({"query":"touches:sql"})).await;
+        assert!(paths_wanted(&*fixture.engine.0.state.lock().await, now()).is_empty());
+        invoke(&fixture.engine, "snapshot", json!({"query":"-path:*.sql"})).await;
+        assert_eq!(paths_wanted(&*fixture.engine.0.state.lock().await, now()).len(), 1);
     }
 
     #[test]

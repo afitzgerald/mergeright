@@ -302,6 +302,12 @@ opens the "Why this rank" popover, which lists `rankExplanation`.
 A held-back row in the Mac list says why only through `reason` in its tooltip; the detail header
 spells it out once the row is selected. The phone spells it out in the list.
 
+### Path rules
+
+A row shows a chip for each path rule (Settings) that at least one changed file matches, with the file count:
+before the labels on desktop, on its own line on a phone. A row whose paths are not loaded shows none. Path
+rules never change a row's bucket, tier or order.
+
 ### Row corner (`rowCorner`)
 
 | Row | Corner |
@@ -355,6 +361,8 @@ The widget adds "as of HH:MM" once its snapshot is 30 minutes old.
   Markdown tables open in the same viewer as standalone images.
 - **Files** - a file the base branch also changed since the fork carries a "conflict is likely"
   mark (`baseChangedPaths`).
+- **Path rules** - under the title, a button per matching rule opens the next matching file. The Files list shows
+  a dot in the rule's color, and the diff header shows the rule's name.
 - **Team progress** (`n/m team`) - drawn from `teamApproval`. Only the demo supplies it. The live
   engine does not compute it.
 

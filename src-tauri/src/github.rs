@@ -19,7 +19,7 @@ use serde_json::{json, Value};
 use url::Url;
 
 use crate::{
-    model::{now, Account, InboxOmissions, Label, Mergeability, PullRequest},
+    model::{now, Account, ChangedFile, ChangedPaths, InboxOmissions, Label, Mergeability, PullRequest},
     provider_diagnostics,
     ttl_cache::{self, TtlCache},
 };
@@ -2857,6 +2857,58 @@ pub async fn files(account: &Account, token: &str, pr: &PullRequest) -> Result<V
     Ok(files.iter().map(file).collect())
 }
 
+/// What one batched read says about a pull request's changed paths.
+#[derive(Debug, Eq, PartialEq)]
+pub enum PathList {
+    Known(ChangedPaths),
+    /// Renames (GraphQL has no old path) or more files than one page: read `files` instead.
+    NeedsFiles,
+    /// The row is older than GitHub's revision. The next sync replaces it.
+    Moved,
+    Unavailable,
+}
+
+pub const PATH_BATCH: usize = 25;
+
+/// Changed paths for up to `PATH_BATCH` pull requests, in order, in one request.
+pub async fn changed_paths(
+    account: &Account,
+    token: &str,
+    prs: &[PullRequest],
+) -> Result<(Option<RateLimit>, Vec<PathList>), ProviderFailure> {
+    let ids: Vec<_> = prs.iter().map(|pr| pr.node_id.as_str()).collect();
+    let data = GitHub::for_account(account, token)?
+        .graphql_request("github.changed_paths", query!("changedPaths"), json!({ "ids": ids }))
+        .await?;
+    Ok((page_rate(&data), prs.iter().map(|pr| path_list(&data, pr)).collect()))
+}
+
+fn path_list(data: &Value, pr: &PullRequest) -> PathList {
+    let Some(node) = nodes(data).iter().find(|node| node["id"] == pr.node_id.as_str()) else {
+        return PathList::Unavailable;
+    };
+    if verify_revision(&node["headRefOid"], &node["baseRefName"], pr).is_err() {
+        return PathList::Moved;
+    }
+    let files = nodes(&node["files"]);
+    if files.is_empty() && pr.changed_files > 0 {
+        return PathList::Unavailable;
+    }
+    if has_more_nodes(&node["files"], files.len()) || files.iter().any(|file| file["changeType"] == "RENAMED") {
+        return PathList::NeedsFiles;
+    }
+    let files = files.iter().map(|file| (text(&file["path"]).to_owned(), None)).collect();
+    PathList::Known(ChangedPaths { files, complete: true })
+}
+
+/// Paths from the full file list, which stops at `FILE_CAP`.
+pub fn paths_of(files: &[Value], pr: &PullRequest) -> ChangedPaths {
+    let paths = files.iter().map(|file| -> ChangedFile {
+        (text(&file["path"]).to_owned(), file["previousPath"].as_str().map(str::to_owned))
+    });
+    ChangedPaths { files: paths.collect(), complete: files.len() >= pr.changed_files as usize }
+}
+
 pub async fn detail(account: &Account, token: &str, pr: &PullRequest) -> Result<Value, String> {
     let github = GitHub::for_account(account, token)?;
     let (owner, repo) = repository(pr)?;
@@ -3921,6 +3973,41 @@ mod tests {
                 "GET /repos/example/project/compare/branch-head...main?per_page=1 HTTP/1.1",
             ]
         );
+    }
+
+    #[test]
+    fn a_batched_path_read_falls_back_for_renames_and_long_lists() {
+        let pr = |id: &str, changed_files| PullRequest {
+            node_id: id.into(),
+            updated_sha: "head".into(),
+            base_ref: "main".into(),
+            changed_files,
+            ..PullRequest::default()
+        };
+        let node = |id: &str, head: &str, total: u32, files: Value| {
+            json!({"id":id,"headRefOid":head,"baseRefName":"main","files":{"totalCount":total,"nodes":files}})
+        };
+        let added = json!([{"path":"a.sql","changeType":"ADDED"}]);
+        let data = json!({"nodes":[
+            node("moved", "newer", 1, added.clone()),
+            Value::Null,
+            node("long", "head", 101, added.clone()),
+            node("renamed", "head", 1, json!([{"path":"b.sql","changeType":"RENAMED"}])),
+            node("empty", "head", 0, json!([])),
+            node("known", "head", 1, added),
+        ]});
+        assert_eq!(path_list(&data, &pr("moved", 1)), PathList::Moved);
+        assert_eq!(path_list(&data, &pr("missing", 1)), PathList::Unavailable);
+        assert_eq!(path_list(&data, &pr("long", 101)), PathList::NeedsFiles);
+        assert_eq!(path_list(&data, &pr("renamed", 1)), PathList::NeedsFiles);
+        assert_eq!(path_list(&data, &pr("empty", 1)), PathList::Unavailable);
+        let paths = |file: &str| ChangedPaths { files: vec![(file.into(), None)], complete: true };
+        assert_eq!(path_list(&data, &pr("known", 1)), PathList::Known(paths("a.sql")));
+
+        let full = [json!({"path":"b.sql","previousPath":"a.sql"})];
+        let listed = paths_of(&full, &pr("renamed", 2));
+        assert_eq!(listed.files, [("b.sql".to_owned(), Some("a.sql".to_owned()))]);
+        assert!(!listed.complete, "GitHub reports more files than were listed");
     }
 
     #[test]

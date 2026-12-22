@@ -463,6 +463,12 @@ button.saved-filter-choice:hover { background: var(--hover); }
   font-size: calc(11px * var(--reading-type-scale, 1)); line-height: calc(13px * var(--reading-type-scale, 1)); font-weight: 400;
   white-space: nowrap; overflow: hidden; text-overflow: ellipsis; vertical-align: middle;
 }
+.path-rule-chip { display: inline-flex; align-items: center; gap: 3px; flex: none; }
+.path-rule-chip .ui-icon { flex: none; width: 11px; height: 11px; }
+.path-rule-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.path-rule-count { flex: none; font-weight: 600; font-variant-numeric: tabular-nums; }
+.row-labels .path-rule-chip { flex: 0 1 auto; }
+.mobile .row-labels { padding-left: 0; }
 .detail { display: grid; place-items: center; min-width: 0; min-height: 0; background: var(--detail); }
 .detail.has-selection .empty-detail { display: none; }
 .empty-detail, .placeholder { text-align: center; color: var(--muted); padding: 20px 16px; }

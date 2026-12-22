@@ -34,6 +34,7 @@ export function createSettings({ dialog, engine, desktop, mac = desktop, onUpdat
     device: undefined, usingToken: false, replaceLinear: false, justSignedIn: "", notice: "", chromeLevel: "default",
     desktop, mac, standalone, credentialStore, panes, onSheetCancel,
   });
+  ctx.savePathRules = change => save("pathRules", change);
   // The view mounts when something first shows it. On the desktop that is the Settings window,
   // so the main window loads it only for onboarding and the sheets it opens itself.
   let ui;
