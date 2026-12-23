@@ -263,7 +263,7 @@ impl FetchStatus {
 
     fn clear_pause(&mut self) {
         self.retry_at = None;
-        self.rate_limit = None;
+        self.rate_limit = self.rate_limit.filter(|budget| budget.remaining > 0);
     }
 
     fn paused(&self, epoch: i64) -> bool {
@@ -669,10 +669,13 @@ impl Engine {
         }
     }
 
-    async fn clear_rate_limit_pauses(&self) {
-        github::clear_rate_limit_pauses();
-        for status in self.0.state.lock().await.fetches.values_mut() {
-            status.clear_pause();
+    async fn clear_rate_limit_pauses(&self, account_id: Option<&str>) {
+        let mut state = self.0.state.lock().await;
+        github::clear_rate_limit_pauses(account_id);
+        for (id, status) in &mut state.fetches {
+            if account_id.is_none_or(|account_id| account_id == id) {
+                status.clear_pause();
+            }
         }
     }
 
@@ -1200,10 +1203,17 @@ impl Engine {
                 Ok(snapshot)
             }
             "refresh" => self.refresh().await.map(|_| json!(true)),
-            // The banner's "Retry now": drop the local pause, then let GitHub answer.
             "retryRateLimit" => {
-                self.clear_rate_limit_pauses().await;
-                self.refresh().await.map(|_| json!(true))
+                if let Some(id) = payload["id"].as_str() {
+                    // The detail pane loads this PR next; refreshing the inbox here could
+                    // spend the available budget before that request goes out.
+                    let pr = self.pull_request(Some(id)).await?;
+                    self.clear_rate_limit_pauses(Some(&pr.account_id)).await;
+                } else {
+                    self.clear_rate_limit_pauses(None).await;
+                    self.refresh().await?;
+                }
+                Ok(json!(true))
             }
             "select" => {
                 let mut state = self.0.state.lock().await;
@@ -4721,6 +4731,40 @@ mod tests {
         assert!(status.paused(now()));
         status.clear_pause();
         assert!(!status.paused(now()));
+    }
+
+    #[tokio::test]
+    async fn retrying_a_pull_request_unpauses_only_its_account_without_syncing() {
+        let fixture = OfflineFixture::new();
+        let engine = &fixture.engine;
+        let epoch = now();
+        let budget = github::RateLimit {
+            limit: 5000,
+            remaining: 4700,
+            cost: 0,
+            reset_at: epoch + 300,
+        };
+        let synced_at = {
+            let mut state = engine.0.state.lock().await;
+            for id in [fixture.account.id.as_str(), "another-account"] {
+                let mut status = FetchStatus::with_budget(budget);
+                status.update_limits(Some(epoch + 60), None, epoch);
+                state.fetches.insert(id.into(), status);
+            }
+            state.stored.synced_at
+        };
+
+        engine
+            .dispatch("retryRateLimit", json!({"id": fixture.pr.id}))
+            .await
+            .unwrap();
+
+        let state = engine.0.state.lock().await;
+        let status = &state.fetches[&fixture.account.id];
+        assert!(!status.paused(epoch));
+        assert_eq!(status.rate_limit, Some(budget));
+        assert!(state.fetches["another-account"].paused(epoch));
+        assert_eq!(state.stored.synced_at, synced_at);
     }
 
     #[tokio::test]

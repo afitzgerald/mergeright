@@ -175,7 +175,7 @@ export function createDetail({ element, state: shared = createDetailState(), flu
     getIssue: () => model.currentTicket(shared),
     getPullRequest: () => shared.selected,
     write: (kind, payload) => engine("write", { ...payload, kind }),
-    reload: () => load(undefined, true),
+    reload: () => load(undefined, { waitForTicket: true }),
     copy: (text) => engine("copyText", { text }),
   };
 
@@ -518,7 +518,7 @@ export function createDetail({ element, state: shared = createDetailState(), flu
     void repaint(scrollPosition());
   }
 
-  async function load(route = shared.data ? undefined : session.retryRoute, waitForTicket = false) {
+  async function load(route = shared.data ? undefined : session.retryRoute, { waitForTicket = false, retry = false } = {}) {
     const generation = ++session.request;
     const id = shared.selected;
     // Swiping through the inbox keeps the overview available even on PRs awaiting re-review.
@@ -546,14 +546,17 @@ export function createDetail({ element, state: shared = createDetailState(), flu
         void repaint(resumed ? route.position : undefined);
       }).catch(() => {}); // The network request handles cache misses and read failures.
     }
-    // Files and the ticket don't depend on the conversation, so all three start together.
-    // The early files request answers null when this revision's files are cached: the
-    // conversation then carries them. An unknown head waits for the conversation's.
-    const {updatedSha: head, baseRef: base} = source();
-    const early = { head, base,
-      files: head && base ? settle(engine("detailFiles", {...filesRevision(id, head, base), onlyMissing: true})) : undefined,
-      ticket: settle(engine("detailTicket", { id })) };
     try {
+      if (retry) {
+        await engine("retryRateLimit", { id });
+        if (generation !== session.request) return;
+      }
+      // Files and the ticket load alongside the conversation. An unknown head waits
+      // for the conversation's, and an early cache hit leaves the files to that reply.
+      const {updatedSha: head, baseRef: base} = source();
+      const early = { head, base,
+        files: head && base ? settle(engine("detailFiles", {...filesRevision(id, head, base), onlyMissing: true})) : undefined,
+        ticket: settle(engine("detailTicket", { id })) };
       const next = await engine("detail", { id });
       if (generation !== session.request) return;
       if (next === null) {

@@ -1,4 +1,5 @@
 import { expect, test } from "@playwright/test";
+import { join } from "node:path";
 import { openFixture } from "./open-fixture.js";
 import { platforms } from "./platforms.js";
 
@@ -33,7 +34,9 @@ const fixture = `
   const view = createDetail({
     element: document.querySelector("#detail"),
     state: detailStore, flush: nextTick, onUpdate: async () => {},
-    async engine(action) {
+    async engine(action, payload) {
+      const result = await window.detailEngine?.(action, payload);
+      if (result !== undefined) return result;
       if (action === "detail") return { pr, checks, body: "Caches the queue so a sync does not reorder it.",
         preferences: { firstDetailTab: "conversation" }, teamApproval: { required: 2, approvals: 1, team: "backend" },
         labels: ["performance", "backend", "needs-docs", "risky"].map(name => ({ name, color: "1d76db" })),
@@ -95,6 +98,41 @@ test("the Vue header, tab strip and checks list render the open pull request", a
 
 for (const [platform, profile] of Object.entries(platforms)) test.describe(platform, () => {
   test.use(profile);
+
+  test("Retry clears the pull request's pause before fetching conversation and files", async ({ page, browserName }) => {
+    await page.addInitScript(() => {
+      window.detailRequests = [];
+      let paused = true;
+      window.detailEngine = async (action, payload) => {
+        if (action === "retryRateLimit") {
+          window.detailRequests.push([action, payload.id]);
+          paused = false;
+          return true;
+        }
+        if (["detail", "detailFiles"].includes(action)) {
+          window.detailRequests.push([action, payload.id]);
+          if (paused) throw new Error("GitHub rate limited this account. Waiting to retry.");
+        }
+      };
+    });
+    await open(page);
+    await expect(page.getByText("GitHub rate limited this account. Waiting to retry.")).toBeVisible();
+    const retry = page.getByRole("button", { name: profile.isMobile ? "Try again" : "Retry", exact: true });
+    await retry.click();
+    await expect(retry).toBeHidden();
+    await expect(page.locator("#detail").getByText(/Caches the queue so a sync does not reorder it/)).toBeVisible();
+    expect(await page.evaluate(() => window.detailRequests)).toEqual([
+      ["detailFiles", "pr"], ["detail", "pr"],
+      ["retryRateLimit", "pr"], ["detailFiles", "pr"], ["detail", "pr"],
+    ]);
+
+    if (process.env.RATE_LIMIT_SHOTS && platform === "iPhone") {
+      for (const colorScheme of ["light", "dark"]) {
+        await page.emulateMedia({ colorScheme });
+        await page.locator("#detail").screenshot({ path: join(process.env.RATE_LIMIT_SHOTS, `retry-${browserName}-${colorScheme}.png`) });
+      }
+    }
+  });
 
   test("mention suggestions leave the review editor and comment box in place", async ({ page, browserName }) => {
     await open(page);
