@@ -136,9 +136,13 @@ export function createCommands(ctx) {
     let jumpFile;
     switch (action) {
       case "back": return onClose();
-      case "reload":
+      case "reload": {
         session.resynced = undefined;
-        return load();
+        const errors = shared.data?.errors;
+        const retry = [shared.error, errors?.detail, errors?.files]
+          .some(error => error?.includes("GitHub rate limited"));
+        return retry ? load(undefined, { retry: true }) : load();
+      }
       case "fullDiff": return selectDiffScope("", shared.path);
       case "failingRun": {
         const failed = shared.data?.checks?.find(item => failingCheck.test(checkState(item)));

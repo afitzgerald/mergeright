@@ -41,10 +41,10 @@ pub(super) fn retain_scopes(keep: &impl Fn(&str) -> bool) {
     }
 }
 
-/// Forgets every local rate-limit pause, so the next request goes out and GitHub decides.
-pub(super) fn clear_pauses() {
+/// Forgets local rate-limit pauses for the requested scopes.
+pub(super) fn clear_pauses(matches: impl Fn(&str) -> bool) {
     let accounts = ACCOUNTS.lock().unwrap_or_else(|error| error.into_inner());
-    for traffic in accounts.values() {
+    for (_, traffic) in accounts.iter().filter(|(scope, _)| matches(scope)) {
         if let Ok(mut limits) = traffic.limits.lock() {
             *limits = Limits::default();
         }
@@ -207,7 +207,10 @@ mod tests {
             .collect(),
             body: Ok(json!({"message": "API rate limit exceeded"})),
         };
-        graphql.record(&reply, reply.throttled(now).as_ref());
+        let throttle = reply.throttled(now);
+        graphql.record(&reply, throttle.as_ref());
+        let other = reserve("traffic-test-other", Resource::Graphql, false).await.unwrap();
+        other.record(&reply, throttle.as_ref());
         assert!(reserve(scope, Resource::Graphql, false).await.is_err());
         let rest = reserve(scope, Resource::Core, false).await.unwrap();
         let reply = JsonReply {
@@ -218,11 +221,12 @@ mod tests {
         rest.record(&reply, reply.throttled(now).as_ref());
         assert!(reserve(scope, Resource::Core, false).await.is_err());
         assert!(reserve(scope, Resource::Search, false).await.is_err());
-        assert!(reserve("traffic-test-other", Resource::Graphql, false)
+        assert!(reserve("traffic-test-other", Resource::Core, false)
             .await
             .is_ok());
-        clear_pauses();
+        clear_pauses(|candidate| candidate == scope);
         assert!(reserve(scope, Resource::Graphql, false).await.is_ok());
         assert!(reserve(scope, Resource::Search, false).await.is_ok());
+        assert!(reserve("traffic-test-other", Resource::Graphql, false).await.is_err());
     }
 }

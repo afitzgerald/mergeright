@@ -1277,9 +1277,10 @@ pub(crate) fn restore_conditional(saved: ConditionalPages, account_ids: &[String
     }
 }
 
-/// The user asked to retry: forget the local rate-limit pause for every account.
-pub(crate) fn clear_rate_limit_pauses() {
-    traffic::clear_pauses();
+/// The user asked to retry: forget local pauses for one account or the whole inbox.
+pub(crate) fn clear_rate_limit_pauses(account_id: Option<&str>) {
+    let scope = account_id.map(ttl_cache::scope);
+    traffic::clear_pauses(|candidate| scope.as_deref().is_none_or(|scope| candidate == scope));
 }
 
 /// Drops everything cached for this account, whichever token wrote it, so a removed account
