@@ -1,0 +1,9 @@
+query InboxProbe($ids: [ID!]!) {
+  rateLimit { limit remaining resetAt cost }
+  nodes(ids: $ids) {
+    ... on PullRequest {
+      id updatedAt headRefOid mergeable mergeStateStatus reviewDecision isDraft state
+      commits(last: 1) { nodes { commit { statusCheckRollup { state } } } }
+    }
+  }
+}
