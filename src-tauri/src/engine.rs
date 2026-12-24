@@ -1,6 +1,7 @@
 use crate::model::{now, Account, ChangedPaths, Label, MergeOutcome, Preferences, PullRequest, SavedFilter};
 use crate::{
-    attachment, demo, file_preview, github,
+    attachment, demo, file_preview,
+    github::{self, InboxLoad},
     github_credentials::{self, Credentials, DevicePoll},
     linear, path_rules, platform, rebuilt_patch,
     storage::{self, MergeAttempt, ReviewMark, Storage, Stored},
@@ -25,6 +26,10 @@ const HOLD: Duration = Duration::from_secs(5);
 const SEARCH_INDEX_GRACE: i64 = 120;
 const COMMIT_FILES_CAP: usize = 40;
 const MAX_DETAILS: usize = 8;
+/// A full refresh sooner than this after the last one loads only what changed.
+const FULL_REFRESH_GAP: Duration = Duration::from_secs(60);
+/// The least time between two refreshes that follow actions.
+const ACTION_REFRESH_GAP: Duration = Duration::from_secs(15);
 const CHECK_WATCH_INTERVAL: Duration = Duration::from_secs(15);
 
 /// "0.1.29 (777731)" for a release, "0.1.0" for a local build. The release sets the version
@@ -69,6 +74,11 @@ pub struct Engine(Arc<Core>);
 struct Core {
     state: Mutex<State>,
     refresh_gate: Mutex<()>,
+    /// When the last successful full refresh started.
+    refreshed_from: std::sync::Mutex<Option<tokio::time::Instant>>,
+    /// Pull requests, by node id, that an action changed since the last action refresh.
+    touched: std::sync::Mutex<HashSet<String>>,
+    touched_from: std::sync::Mutex<Option<tokio::time::Instant>>,
     write_gate: Mutex<()>,
     linear_gate: Mutex<()>,
     paths_gate: Mutex<()>,
@@ -384,6 +394,9 @@ impl Engine {
                 check_serial: 0,
             }),
             refresh_gate: Mutex::new(()),
+            refreshed_from: std::sync::Mutex::default(),
+            touched: std::sync::Mutex::default(),
+            touched_from: std::sync::Mutex::default(),
             write_gate: Mutex::new(()),
             github_credentials: Credentials::default(),
             storage,
@@ -492,6 +505,7 @@ impl Engine {
             return;
         };
         let id = request.pr.id.clone();
+        let node_id = request.pr.node_id.clone();
         let due = self.0.checks_due.lock().unwrap().clone();
         if due.is_some_and(|(due_id, at)| due_id == id && tokio::time::Instant::now() < at) {
             return;
@@ -517,7 +531,7 @@ impl Engine {
             }
         }
         if refresh {
-            let _ = self.refresh().await;
+            let _ = self.refresh_until(None, InboxLoad::Only([node_id].into())).await;
         }
     }
 
@@ -680,12 +694,12 @@ impl Engine {
     }
 
     pub async fn refresh(&self) -> Result<(), String> {
-        self.refresh_until(None, false).await
+        self.refresh_until(None, InboxLoad::Full).await
     }
 
-    /// A timed poll: a cheap probe first, and the full inbox only when it changed.
+    /// A timed poll: a light probe, then only the rows that changed.
     async fn refresh_polled(&self) -> Result<(), String> {
-        self.refresh_until(None, true).await
+        self.refresh_until(None, InboxLoad::Changed).await
     }
 
     #[cfg(any(target_os = "ios", test))]
@@ -693,23 +707,38 @@ impl Engine {
         &self,
         expires: oneshot::Receiver<()>,
     ) -> Result<(), String> {
-        self.refresh_until(Some(expires), false).await
+        self.refresh_until(Some(expires), InboxLoad::Full).await
     }
 
     async fn refresh_until(
         &self,
         mut expires: Option<oneshot::Receiver<()>>,
-        probe: bool,
+        mut load: InboxLoad,
     ) -> Result<(), String> {
         self.0.storage.ensure_writable()?;
+        let asked = tokio::time::Instant::now();
         let _guard = tokio::select! {
             biased;
             _ = refresh_expired(&mut expires) => return Err("Background refresh expired.".into()),
             guard = self.0.refresh_gate.lock() => guard,
         };
+        // Requests that queued behind one refresh share the next: it already saw what they
+        // asked for, and GitHub limits how much query time an account may use a minute.
+        if self.0.refreshed_from.lock().unwrap().is_some_and(|started| started > asked) {
+            return Ok(());
+        }
+        let started = tokio::time::Instant::now();
+        // Two full loads in a minute can use up GitHub's query time on their own.
+        let recent = self.0.refreshed_from.lock().unwrap().is_some_and(|last| last.elapsed() < FULL_REFRESH_GAP);
+        if load == InboxLoad::Full && recent {
+            load = InboxLoad::Changed;
+        }
         if self.0.demo {
             self.0.state.lock().await.stored.synced_at = Some(now());
             self.publish_tray().await;
+            if load == InboxLoad::Full {
+                *self.0.refreshed_from.lock().unwrap() = Some(started);
+            }
             return Ok(());
         }
         self.restore_conditional().await;
@@ -757,6 +786,7 @@ impl Engine {
                 .map(|(id, a)| (id.clone(), a.clone()))
                 .collect();
             let engine = self.clone();
+            let load = load.clone();
             tasks.spawn(async move {
                 let mut merge_updates = Vec::new();
                 let result = match engine.account_token(&account, account_epoch).await {
@@ -770,7 +800,7 @@ impl Engine {
                                 _ => {}
                             }
                         }
-                        github::fetch_inbox(&account, &token, &followed, refresh, probe).await
+                        github::fetch_inbox(&account, &token, &followed, refresh, &load).await
                     }
                     Err(error) => Err(error.into()),
                 };
@@ -802,6 +832,9 @@ impl Engine {
             }
         }
         let finished = self.finish_refresh_until(results, expires).await;
+        if finished.is_ok() && load == InboxLoad::Full {
+            *self.0.refreshed_from.lock().unwrap() = Some(started);
+        }
         github::purge_forgotten();
         if let Some(pages) = github::conditional_changes() {
             // A whole-file write: kept off the async workers.
@@ -1179,7 +1212,7 @@ impl Engine {
         if let (Some(app), Some(url)) = (self.0.app.as_ref(), browser) {
             let _ = platform::open_url(app, &url);
             if may_refresh {
-                self.queue_refresh();
+                self.queue_poll();
             }
         }
         #[cfg(any(mobile, target_os = "linux", target_os = "windows"))]
@@ -1825,7 +1858,6 @@ impl Engine {
     }
 
     async fn request_stale_reviews(&self, pending: Vec<(PullRequest, Vec<String>)>) {
-        let mut asked = false;
         for (pr, reviewers) in pending {
             let _guard = self.0.write_gate.lock().await;
             {
@@ -1841,13 +1873,10 @@ impl Engine {
                 }
             }
             if let Ok((account, token)) = self.credentials(&pr).await {
-                asked |= github::request_stale_reviews(&account, &token, &pr, &reviewers)
-                    .await
-                    .is_ok();
+                if github::request_stale_reviews(&account, &token, &pr, &reviewers).await.is_ok() {
+                    self.queue_action_refresh(&pr);
+                }
             }
-        }
-        if asked {
-            self.queue_refresh();
         }
     }
 
@@ -2786,7 +2815,7 @@ impl Engine {
                 && self.claim_resync(&pr).await
             {
                 synced = true;
-                let _ = self.refresh().await;
+                let _ = self.refresh_until(None, InboxLoad::Only([pr.node_id.clone()].into())).await;
                 // A row that left the inbox meanwhile keeps the inline REVISION_CHANGED error.
                 if let Ok(current) = self.pull_request(Some(&pr.id)).await {
                     if !current.same_file_revision(&pr) {
@@ -3517,7 +3546,7 @@ impl Engine {
             if matches!(outcome, MergeOutcome::Merged | MergeOutcome::Enqueued | MergeOutcome::Pending { .. }) {
                 self.review_feedback(kind);
             }
-            self.queue_refresh();
+            self.queue_action_refresh(&pr);
             return Ok(json!(outcome));
         }
         let result = match kind {
@@ -3619,7 +3648,7 @@ impl Engine {
             // A reply changes nothing the inbox shows. Everything else here can move counts,
             // activity, mergeability or triage order.
             if kind != "reply" {
-                self.queue_refresh();
+                self.queue_action_refresh(&pr);
             }
         }
         self.review_feedback(kind);
@@ -3680,7 +3709,7 @@ impl Engine {
         }
         self.publish_home_snapshot(state);
         if self.0.app.is_some() {
-            self.queue_refresh();
+            self.queue_action_refresh(pr);
         }
     }
 
@@ -3708,8 +3737,39 @@ impl Engine {
         tauri::async_runtime::spawn(async move {
             tokio::time::sleep(Duration::from_secs(2)).await;
             if let Some(core) = core.upgrade() {
-                let _ = Engine(core).refresh().await;
+                // The probe reads merge status, so only the rows GitHub has worked out reload.
+                let _ = Engine(core).refresh_polled().await;
             }
+        });
+    }
+
+    /// Reloads the pull request an action changed. Actions close together share one refresh:
+    /// each runs every search, and GitHub limits query time per minute.
+    fn queue_action_refresh(&self, pr: &PullRequest) {
+        {
+            let mut touched = self.0.touched.lock().unwrap();
+            let scheduled = !touched.is_empty();
+            touched.insert(pr.node_id.clone());
+            if scheduled {
+                return;
+            }
+        }
+        let engine = self.clone();
+        tauri::async_runtime::spawn(async move {
+            let last = *engine.0.touched_from.lock().unwrap();
+            if let Some(last) = last {
+                tokio::time::sleep_until(last + ACTION_REFRESH_GAP).await;
+            }
+            *engine.0.touched_from.lock().unwrap() = Some(tokio::time::Instant::now());
+            let touched = std::mem::take(&mut *engine.0.touched.lock().unwrap());
+            let _ = engine.refresh_until(None, InboxLoad::Only(touched)).await;
+        });
+    }
+
+    fn queue_poll(&self) {
+        let engine = self.clone();
+        tauri::async_runtime::spawn(async move {
+            let _ = engine.refresh_polled().await;
         });
     }
 
@@ -6559,6 +6619,42 @@ mod tests {
         drop(gate);
         engine.refresh().await.unwrap();
         assert_ne!(engine.0.state.lock().await.stored.synced_at, Some(5_000));
+    }
+
+    #[tokio::test]
+    async fn refreshes_that_queue_together_share_one_run() {
+        let engine = fixture();
+        let gate = engine.0.refresh_gate.lock().await;
+        let queued: Vec<_> = (0..3)
+            .map(|_| {
+                let engine = engine.clone();
+                tokio::spawn(async move { engine.refresh().await })
+            })
+            .collect();
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        drop(gate);
+        for refresh in queued {
+            refresh.await.unwrap().unwrap();
+        }
+        let shared = engine.0.refreshed_from.lock().unwrap().unwrap();
+        // Another full refresh within the minute loads only what changed.
+        engine.refresh().await.unwrap();
+        assert_eq!(*engine.0.refreshed_from.lock().unwrap(), Some(shared));
+        *engine.0.refreshed_from.lock().unwrap() = shared.checked_sub(FULL_REFRESH_GAP);
+        engine.refresh().await.unwrap();
+        assert!(engine.0.refreshed_from.lock().unwrap().unwrap() > shared);
+    }
+
+    #[tokio::test]
+    async fn actions_close_together_share_one_refresh() {
+        let engine = fixture();
+        let pr = |id: &str| PullRequest { node_id: id.into(), ..PullRequest::default() };
+        // The last action refresh was just now, so these wait and collect.
+        *engine.0.touched_from.lock().unwrap() = Some(tokio::time::Instant::now());
+        for id in ["a", "b", "a"] {
+            engine.queue_action_refresh(&pr(id));
+        }
+        assert_eq!(*engine.0.touched.lock().unwrap(), HashSet::from(["a".into(), "b".into()]));
     }
 
     async fn invoke(engine: &Engine, command: &str, payload: Value) -> Value {

@@ -22,7 +22,8 @@ pub(crate) fn github_traffic(
     cost: Option<u64>,
     throttled: bool,
 ) {
-    if !*LOG_TRAFFIC.get_or_init(|| std::env::var("MERGERIGHT_GITHUB_TRAFFIC").as_deref() == Ok("1")) {
+    // A throttle is always logged: without it, nothing shows why the inbox paused.
+    if !throttled && !*LOG_TRAFFIC.get_or_init(|| std::env::var("MERGERIGHT_GITHUB_TRAFFIC").as_deref() == Ok("1")) {
         return;
     }
     let cost = cost.map_or_else(|| "-".into(), |cost| cost.to_string());

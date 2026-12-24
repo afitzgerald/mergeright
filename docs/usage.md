@@ -193,10 +193,12 @@ The web review screen renders Markdown, bundled Mermaid diagrams and authenticat
 - **Polling, not webhooks.** A desktop app has nowhere to receive a webhook. The default
   interval is 90 seconds while active and 600 seconds after 5 minutes without activity. Both
   are settings (30 s to 1 h, and 60 s to 24 h). Failures back off, and a low rate-limit budget
-  slows the poll further. A timed poll first sends one small request (about 1 GraphQL point)
-  that covers every inbox search. It loads the full inbox only when a pull request's state,
-  head, review decision, mergeability or check result changed, or after 10 minutes. Opening
-  the app, a manual refresh and your own actions always load the full inbox.
+  slows the poll further. Each search returns only
+  pull request ids, and each pull request then loads once, 15 at a time. A timed poll asks
+  for the state, head, review decision, mergeability and check result of the ones it has,
+  and reloads only those that changed or loaded more than 10 minutes ago. Opening
+  the app loads the full inbox, and so does a manual refresh unless one ran in the last minute.
+  Your own actions reload the pull request you acted on, at most every 15 seconds.
   For local troubleshooting, start a desktop build with `MERGERIGHT_GITHUB_TRAFFIC=1`.
   The rotating `provider-json.log` records request attempts, latency, reported GraphQL cost,
   conditional cache hits and throttles without URLs or credentials.
