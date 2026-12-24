@@ -26,7 +26,10 @@ fragment MergeChecks on Commit {
       pageInfo { hasNextPage endCursor }
       nodes {
         __typename
-        ... on CheckRun { id name conclusion status isRequired(pullRequestId: $id) }
+        ... on CheckRun {
+          id name conclusion status isRequired(pullRequestId: $id)
+          checkSuite { workflowRun { databaseId event workflow { name } } }
+        }
         ... on StatusContext { id context state isRequired(pullRequestId: $id) }
       }
     }

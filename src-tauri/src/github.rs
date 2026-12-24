@@ -5439,6 +5439,14 @@ mod tests {
         }
     }
 
+    // Without the workflow run, a superseded run's cancelled rows count as failing checks.
+    #[test]
+    fn every_check_query_asks_for_the_workflow_run() {
+        for query in [query!("inboxRows"), query!("checks"), query!("mergePreflight"), query!("mergeChecksPage")] {
+            assert!(query.contains("workflowRun { databaseId event workflow { name } }"), "{query}");
+        }
+    }
+
     #[test]
     fn a_superseded_workflow_run_does_not_fail_the_checks() {
         let run = |id: &str, name: &str, conclusion: &str, run: u64| json!({"id":id,"name":name,
