@@ -238,13 +238,27 @@ impl State {
     }
 }
 
+/// Background refreshes in a row that GitHub must fail before the inbox shows the error.
+const SHOWN_POLL_FAILURES: u32 = 3;
+
 #[derive(Default)]
 pub(crate) struct FetchStatus {
     rate_limit: Option<github::RateLimit>,
     retry_at: Option<i64>,
+    /// Refreshes in a row that a temporary GitHub failure ended.
+    temporary_failures: u32,
 }
 
 impl FetchStatus {
+    /// Counts this failure, and says whether it can stay out of sight: the next poll retries it.
+    fn hides(&mut self, error: &github::ProviderFailure) -> bool {
+        if !error.temporary {
+            return false;
+        }
+        self.temporary_failures = self.temporary_failures.saturating_add(1);
+        self.temporary_failures < SHOWN_POLL_FAILURES
+    }
+
     /// A status that has only seen a rate-limit budget (the demo's stand-in for a fetch).
     pub(crate) fn with_budget(budget: github::RateLimit) -> Self {
         Self { rate_limit: Some(budget), ..Self::default() }
@@ -716,6 +730,7 @@ impl Engine {
         mut load: InboxLoad,
     ) -> Result<(), String> {
         self.0.storage.ensure_writable()?;
+        let background = load != InboxLoad::Full || expires.is_some();
         let asked = tokio::time::Instant::now();
         let _guard = tokio::select! {
             biased;
@@ -831,7 +846,7 @@ impl Engine {
                 results.push(result);
             }
         }
-        let finished = self.finish_refresh_until(results, expires).await;
+        let finished = self.finish_refresh_until(results, expires, background).await;
         if finished.is_ok() && load == InboxLoad::Full {
             *self.0.refreshed_from.lock().unwrap() = Some(started);
         }
@@ -869,15 +884,17 @@ impl Engine {
 
     #[cfg(test)]
     async fn finish_refresh(&self, results: Vec<InboxResult>) -> Result<(), String> {
-        self.finish_refresh_until(results, None).await
+        self.finish_refresh_until(results, None, false).await
     }
 
     async fn finish_refresh_until(
         &self,
         results: Vec<InboxResult>,
         mut expires: Option<oneshot::Receiver<()>>,
+        background: bool,
     ) -> Result<(), String> {
         let mut errors = Vec::new();
+        let mut hidden = 0;
         let (widget, notifications, pending_links, auto_requests, retry_mergeability) = {
             let mut state = tokio::select! {
                 biased;
@@ -891,6 +908,8 @@ impl Engine {
             let mut synced_accounts = BTreeSet::new();
             let mut omissions = BTreeMap::new();
             let epoch = now();
+            // An error already on screen stays until a refresh succeeds.
+            let may_hide = background && state.error.is_none() && candidate.synced_at.is_some();
             candidate.suppressed.retain(|_, until| *until > epoch);
             let enabled_ids: BTreeSet<String> = candidate
                 .accounts
@@ -918,6 +937,7 @@ impl Engine {
                         synced_accounts.insert(account.id.clone());
                         let status = state.fetches.entry(account.id.clone()).or_default();
                         status.update_limits(None, inbox.rate_limit, epoch);
+                        status.temporary_failures = 0;
                     }
                     Ok(inbox) => {
                         synced = true;
@@ -941,8 +961,11 @@ impl Engine {
                         omissions.insert(account.id.clone(), inbox.omissions);
                         status.update_limits(None, inbox.rate_limit, epoch);
                         if let Some(error) = inbox.page_failure {
+                            hidden += usize::from(status.hides(&error) && may_hide);
                             status.update_limits(error.retry_at, error.rate_limit, epoch);
                             errors.push(format!("{}: {}", account.login, error.message));
+                        } else {
+                            status.temporary_failures = 0;
                         }
                         let previous: HashMap<_, _> = candidate
                             .pull_requests
@@ -989,8 +1012,10 @@ impl Engine {
                     Err(error) => {
                         only_offline_errors &= error.offline;
                         let status = state.fetches.entry(account.id.clone()).or_default();
+                        hidden += usize::from(status.hides(&error) && may_hide);
                         status.update_limits(error.retry_at, error.rate_limit, epoch);
-                        if error.retry_at.is_none() && !status.paused(epoch) {
+                        // A temporary failure keeps the saved rows, as a rate-limit pause does.
+                        if !error.temporary && error.retry_at.is_none() && !status.paused(epoch) {
                             failed_accounts.insert(account.id.clone());
                         }
                         errors.push(format!("{}: {}", account.login, error.message));
@@ -1075,7 +1100,7 @@ impl Engine {
             state.syncing = false;
             state.refreshed = true;
             reconcile(&mut state);
-            state.error = (!state.offline && !errors.is_empty()).then(|| errors.join(" · "));
+            state.error = (!state.offline && errors.len() > hidden).then(|| errors.join(" · "));
             let auto_requests = plan_stale_requests(&mut state, &synced_accounts);
             (
                 widget_snapshot(&state),
@@ -4633,6 +4658,58 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_background_poll_shows_a_temporary_failure_only_after_three_in_a_row() {
+        let fixture = OfflineFixture::new();
+        let engine = &fixture.engine;
+        let second = Account { id: "second-account".into(), login: "other".into(), enabled: true, ..fixture.account.clone() };
+        let saved = {
+            let mut state = engine.0.state.lock().await;
+            state.stored.accounts.push(second.clone());
+            state.stored.synced_at = Some(5_000);
+            state.stored.pull_requests.clone()
+        };
+        let failure = |temporary| Err(github::ProviderFailure {
+            temporary,
+            ..String::from("Resource limits for this query exceeded.").into()
+        });
+        let unchanged = || Ok(github::Inbox::unchanged(None));
+        let refresh = |account: &Account, result, background| {
+            let results = vec![(account.clone(), 0, result)];
+            async move {
+                let _ = engine.finish_refresh_until(results, None, background).await;
+                engine.0.state.lock().await.error.is_some()
+            }
+        };
+        let first = &fixture.account;
+
+        assert!(!refresh(first, failure(true), true).await);
+        assert!(!refresh(first, failure(true), true).await);
+        // Another account's success does not end this account's run of failures.
+        assert!(!refresh(&second, unchanged(), true).await);
+        assert!(refresh(first, failure(true), true).await);
+        assert!(!refresh(first, unchanged(), true).await);
+        assert!(!refresh(first, failure(true), true).await, "a success restarts the count");
+
+        // A refresh the user asked for reports at once, and later polls do not clear it.
+        assert!(!refresh(first, unchanged(), true).await);
+        assert!(refresh(first, failure(true), false).await);
+        assert!(refresh(first, failure(true), true).await);
+
+        // While the other account syncs, the failed one keeps its saved rows.
+        assert!(!refresh(first, unchanged(), true).await);
+        let both = vec![(first.clone(), 0, failure(true)), (second.clone(), 0, unchanged())];
+        assert!(engine.finish_refresh_until(both, None, true).await.is_err());
+        {
+            let state = engine.0.state.lock().await;
+            assert!(state.error.is_none());
+            assert_eq!(state.stored.pull_requests, saved);
+        }
+
+        // Only the user can fix other failures, so they show at once.
+        assert!(refresh(first, failure(false), true).await);
+    }
+
+    #[tokio::test]
     async fn partial_refresh_uses_successful_rows_and_total_failure_keeps_the_snapshot() {
         let fixture = OfflineFixture::new();
         let engine = &fixture.engine;
@@ -4732,6 +4809,7 @@ mod tests {
             Err(github::ProviderFailure {
                 message: "Could not connect to GitHub".into(),
                 offline: true,
+                temporary: false,
                 retry_at: None,
                 rate_limit: None,
             })
@@ -4748,6 +4826,7 @@ mod tests {
         let throttled = github::ProviderFailure {
             message: "Throttled".into(),
             offline: false,
+            temporary: false,
             retry_at: Some(retry_at),
             rate_limit: None,
         };
@@ -4856,6 +4935,7 @@ mod tests {
                 message: "throttled".into(),
                 retry_at: Some(retry_at),
                 offline: false,
+                temporary: false,
                 rate_limit: None,
             }),
         };
@@ -6606,7 +6686,7 @@ mod tests {
         let (signal, expires) = oneshot::channel();
         signal.send(()).unwrap();
         assert!(engine
-            .finish_refresh_until(Vec::new(), Some(expires))
+            .finish_refresh_until(Vec::new(), Some(expires), true)
             .await
             .is_err());
         {

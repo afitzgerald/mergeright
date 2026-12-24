@@ -183,6 +183,7 @@ pub(super) async fn reserve(
             return Err(ProviderFailure {
                 message: "GitHub rate limited this account. Waiting to retry.".into(),
                 offline: false,
+                temporary: false,
                 retry_at: Some(retry_at),
                 rate_limit: (resource == Resource::Graphql)
                     .then(|| limits.budgets.get(&resource).copied())

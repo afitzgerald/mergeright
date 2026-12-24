@@ -193,7 +193,8 @@ The web review screen renders Markdown, bundled Mermaid diagrams and authenticat
 - **Polling, not webhooks.** A desktop app has nowhere to receive a webhook. The default
   interval is 90 seconds while active and 600 seconds after 5 minutes without activity. Both
   are settings (30 s to 1 h, and 60 s to 24 h). Failures back off, and a low rate-limit budget
-  slows the poll further. Each search returns only
+  slows the poll further. When GitHub is slow or failing, a background poll keeps the saved inbox
+  and shows the error only after three failures in a row. A manual refresh shows it at once. Each search returns only
   pull request ids, and each pull request then loads once, 15 at a time. A timed poll asks
   for the state, head, review decision, mergeability and check result of the ones it has,
   and reloads only those that changed or loaded more than 10 minutes ago. Opening
@@ -201,7 +202,8 @@ The web review screen renders Markdown, bundled Mermaid diagrams and authenticat
   Your own actions reload the pull request you acted on, at most every 15 seconds.
   For local troubleshooting, start a desktop build with `MERGERIGHT_GITHUB_TRAFFIC=1`.
   The rotating `provider-json.log` records request attempts, latency, reported GraphQL cost,
-  conditional cache hits and throttles without URLs or credentials.
+  conditional cache hits and throttles without URLs or credentials. Replies GitHub cut short are
+  always logged.
 - **iPhone refresh is system-scheduled** and can be tens of minutes apart. Pull down to
   refresh.
 - **Inbox search limits.** Each search starts with up to 50 results per account. The review-requested
