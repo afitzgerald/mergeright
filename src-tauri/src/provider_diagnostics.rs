@@ -114,8 +114,9 @@ pub(crate) fn invalid_json(
     ));
 }
 
-/// A successful reply that held no data: an empty body, or `"data": null` without errors.
-pub(crate) fn empty_data(
+/// A 200 reply that did not hold the answer: an empty body, `"data": null` without errors, or
+/// a GraphQL resource-limit error.
+pub(crate) fn unusable_reply(
     operation: &'static str,
     attempt: u8,
     url: &Url,

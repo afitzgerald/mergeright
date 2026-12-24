@@ -159,6 +159,8 @@ fn flag(value: &Value) -> bool {
 pub(crate) struct ProviderFailure {
     pub message: String,
     pub offline: bool,
+    /// GitHub was slow or failing, so the same request can work next time.
+    pub temporary: bool,
     pub retry_at: Option<i64>,
     pub rate_limit: Option<RateLimit>,
 }
@@ -168,6 +170,7 @@ impl From<String> for ProviderFailure {
         Self {
             message,
             offline: false,
+            temporary: false,
             retry_at: None,
             rate_limit: None,
         }
@@ -296,11 +299,22 @@ impl JsonReply {
             message: "GitHub rate limited the request. Waiting to retry.".into(),
             retry_at: Some(retry_at),
             offline: false,
+            temporary: false,
             rate_limit,
         })
     }
 
+    /// GitHub failed or ran out of time, rather than refusing the request.
+    fn temporary_failure(&self) -> bool {
+        self.status.is_server_error() || self.graphql_resource_limited() || self.read_retry_delay().is_some()
+    }
+
     fn checked(self, token: &str) -> Result<Value, ProviderFailure> {
+        let temporary = self.temporary_failure();
+        self.checked_body(token).map_err(|error| ProviderFailure { temporary, ..error })
+    }
+
+    fn checked_body(self, token: &str) -> Result<Value, ProviderFailure> {
         if self.status == StatusCode::UNAUTHORIZED {
             return Err(
                 "GitHub rejected the credentials. Reconnect the account in Settings."
@@ -321,10 +335,14 @@ impl JsonReply {
     }
 
     fn graphql_data(self, token: &str) -> Result<Value, ProviderFailure> {
+        let temporary = self.temporary_failure();
         let mut body = self.checked(token)?;
         let data = body["data"].take();
         if data.is_null() {
-            return Err("GitHub did not return the requested data".to_owned().into());
+            return Err(ProviderFailure {
+                temporary,
+                .."GitHub did not return the requested data".to_owned().into()
+            });
         }
         Ok(data)
     }
@@ -363,6 +381,7 @@ async fn send_scoped(
             return Err(ProviderFailure {
                 message: "Could not connect to GitHub".into(),
                 offline: error.is_connect(),
+                temporary: true,
                 retry_at: None,
                 rate_limit: None,
             });
@@ -386,7 +405,7 @@ async fn json_reply(
     let body = response_json(response, operation, attempt).await;
     if status == StatusCode::OK {
         if let Some(shape) = empty_shape(&body) {
-            provider_diagnostics::empty_data(operation, attempt, &url, status, &headers, shape);
+            provider_diagnostics::unusable_reply(operation, attempt, &url, status, &headers, shape);
         }
     }
     let reply = JsonReply {
@@ -394,6 +413,9 @@ async fn json_reply(
         headers,
         body,
     };
+    if reply.graphql_resource_limited() {
+        provider_diagnostics::unusable_reply(operation, attempt, &url, status, &reply.headers, "resource_limited");
+    }
     // The scheduler uses whole seconds. Round up so a relative delay cannot end early.
     let throttle = reply.throttled(rounded_epoch());
     let cost = slot.record(&reply, throttle.as_ref());
@@ -977,7 +999,7 @@ pub struct Inbox {
 }
 
 impl Inbox {
-    fn unchanged(rate_limit: Option<RateLimit>) -> Self {
+    pub(crate) fn unchanged(rate_limit: Option<RateLimit>) -> Self {
         Self {
             pull_requests: Vec::new(),
             merged_nodes: HashSet::new(),
@@ -4355,6 +4377,7 @@ mod tests {
                  X-GitHub-Request-Id: BEAD:CAFE:FEED:FACE\r\n",
                 html.into(),
             ),
+            (200, "", json!({"errors": [{"message": "Resource limits for this query exceeded."}]}).to_string()),
         ]);
 
         let error = github
@@ -4368,9 +4391,13 @@ mod tests {
         assert_eq!(error.message, "GitHub returned HTTP 502 Bad Gateway");
         assert!(!error.offline);
         assert!(error.retry_at.is_none());
-        assert_eq!(server.join().unwrap().len(), 2);
+        assert!(github.inbox_page("github.inbox.requested", String::new(), None).await.is_err());
+        assert_eq!(server.join().unwrap().len(), 3);
 
         let log = std::fs::read_to_string(directory.join("provider-json.log")).unwrap();
+        assert!(log.contains(
+            "operation=github.inbox.requested attempt=1 status=200 content_type=application/json shape=resource_limited"
+        ));
         let entries = log
             .lines()
             .filter_map(|line| line.split_once(" operation=github.inbox.followed "))
@@ -4435,6 +4462,9 @@ mod tests {
             timeout(), rows(&["0", "1"]), rows(&["2", "3"]),
             // A second timeout ends the attempt.
             timeout(), timeout(),
+            // One row cannot split further.
+            limited(),
+            (200, "", json!({"errors": [{"message": "Denied"}]}).to_string()),
         ]);
         let load = || github.rows_by_id("github.inbox.rows", "query", ids.clone());
         for _ in 0..2 {
@@ -4442,11 +4472,17 @@ mod tests {
             loaded.sort();
             assert_eq!(loaded, ids);
         }
-        assert_eq!(load().await.unwrap_err().message, "GitHub returned HTTP 504 Gateway Timeout");
+        let error = load().await.unwrap_err();
+        assert_eq!(error.message, "GitHub returned HTTP 504 Gateway Timeout");
+        assert!(error.temporary);
+        for temporary in [true, false] {
+            let one = github.rows_by_id("github.inbox.rows", "query", ids[..1].to_vec()).await;
+            assert_eq!(one.unwrap_err().temporary, temporary);
+        }
         let sizes: Vec<_> = server.join().unwrap().iter()
             .map(|(_, payload)| payload["variables"]["ids"].as_array().unwrap().len())
             .collect();
-        assert_eq!(sizes, [4, 2, 1, 1, 2, 4, 2, 2, 4, 2]);
+        assert_eq!(sizes, [4, 2, 1, 1, 2, 4, 2, 2, 4, 2, 1, 1]);
     }
 
     #[tokio::test]
@@ -5743,6 +5779,7 @@ mod tests {
                     "B" => Err(ProviderFailure {
                         message: "throttled".into(),
                         offline: false,
+                        temporary: false,
                         retry_at: Some(123),
                         rate_limit: None,
                     }),
