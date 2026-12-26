@@ -849,7 +849,6 @@ button.saved-filter-choice:hover { background: var(--hover); }
 .mobile .row-chevron { align-self: center; font-size: 13px; color: var(--quiet); margin-left: 1px; }
 /* .chrome-tab-bar draws the bar; it sits under the toasts and menus. */
 .mobile .bottom-tabs { display: flex; z-index: 8; padding: 4px 7px; }
-.mobile .bottom-tabs[data-minimized] button > span:not(.glyph, .badge) { display: none; }
 .mobile .bottom-tabs button {
   display: grid; position: relative; place-content: center; justify-items: center; gap: 2px;
   min-width: 0; flex: 1; border: 0; border-radius: 999px; padding: 0; background: transparent;

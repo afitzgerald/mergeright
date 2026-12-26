@@ -16,7 +16,7 @@ Shared chrome comes from [glass-controls](https://github.com/afitzgerald/glass-c
 
 - **Roles:** popover (menus), control group (toolbars, tab bars) and sheet (dialogs, phone sheets). Each role is a set of `--popover-*`, `--control-group-*` and `--sheet-*` variables.
 - **Shared values:** pressed fill, hairlines, toolbar and touch sizes, chrome type sizes, focus and disabled states, and motion durations and easing (`--chrome-*`).
-- **Phone pieces:** grouped lists, the search field, the floating tab bar (`.chrome-tab-bar`, minimized while the inbox scrolls down), toolbar buttons (`.chrome-glass-button`) and sheet grabbers (`.chrome-grabber`).
+- **Phone pieces:** grouped lists, the search field, the floating tab bar (`.chrome-tab-bar`), toolbar buttons (`.chrome-glass-button`) and sheet grabbers (`.chrome-grabber`).
 - **Transparency levels:** Settings offers Default, More opaque (`tinted`) and Solid (`<html data-chrome>`, set before first paint by `chrome-boot.js`). Solid also applies under Reduce Transparency, more contrast and forced colours, and Linux starts solid because WebKitGTK blurs slowly. `chromePreference` in `ui/settings.js` and every `chrome-boot.js` tag pass the same fallback.
 - **System Reduce Transparency:** while it is on, the chrome is solid whatever the Transparency level, the saved level stays as it is, and Settings says so under the picker (`ui/system-transparency.js`).
 
