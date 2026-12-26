@@ -100,6 +100,10 @@ On that context, unless a host or builder was supplied, it creates or reuses
 It only stops a VM it started when no containers are running. To reclaim the
 builder's disk space, find its name with `docker buildx ls` and use
 `docker buildx rm <builder-name>` while idle. The next Ubuntu build will be cold.
+For its managed Colima builder, the wrapper checks that Rosetta is enabled,
+disables BuildKit's bundled x64 QEMU inside that builder and verifies the x64
+Rust compiler before starting the release. If an existing Colima VM lacks
+Rosetta, enable it before retrying. A caller-selected builder is left unchanged.
 
 ## Configure Sign in with GitHub
 
