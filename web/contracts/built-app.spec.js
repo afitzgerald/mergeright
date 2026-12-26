@@ -52,4 +52,27 @@ for (const [platform, profile] of Object.entries(platforms)) test.describe(platf
     await expect(page.getByRole("heading", { name: "No open pull requests." })).toBeVisible();
     expect(errors).toEqual([]);
   });
+
+  if (profile.isMobile) test("phone tab labels stay visible while the inbox scrolls", async ({ page }, info) => {
+    await page.goto(origin);
+    const rows = page.locator("#rows");
+    await rows.evaluate(element => {
+      const filler = document.createElement("div");
+      filler.style.height = "2000px";
+      element.append(filler);
+      element.scrollTop = 100;
+      element.dispatchEvent(new Event("scroll"));
+    });
+    expect(await rows.evaluate(element => element.scrollTop)).toBeGreaterThan(8);
+    const nav = page.locator("#bottom-tabs");
+    for (const label of ["Review", "Mine", "Watching", "Settings"]) {
+      await expect(nav.getByRole("button", { name: label }).locator("span:not(.glyph, .badge)")).toBeVisible();
+    }
+    if (process.env.TAB_LABEL_SHOTS && platform === "iPhone") {
+      for (const scheme of ["light", "dark"]) {
+        await page.emulateMedia({ colorScheme: scheme });
+        await nav.screenshot({ path: join(process.env.TAB_LABEL_SHOTS, `${info.project.name}-${scheme}.png`) });
+      }
+    }
+  });
 });
