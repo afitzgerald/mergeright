@@ -4,24 +4,36 @@ Run these commands from the repository root on your Mac:
 
 | Command | Result |
 | --- | --- |
-| `./desktop` | Build the next version from the working tree. Write the notarized Mac ZIP, four Windows and Ubuntu installers, and the Android APK together under `dist/`, and export the signed TestFlight builds there without uploading them. |
-| `./desktop publish` | Build all six packages from a temporary checkout of `origin/main`, then publish the Mac release, update Homebrew, and publish the matching Windows and Ubuntu release and the Android release, and upload the iPhone and Mac apps to TestFlight, all at one version and build number. |
+| `./desktop` | Build the next version from the working tree. Write the notarized Mac ZIP, four Windows and Ubuntu installers, and the Android APK together under `dist/`, and export the signed TestFlight builds locally without uploading them. |
+| `./desktop publish` | Build the selected packages from a temporary checkout of `origin/main`, upload to TestFlight, publish the Mac release and Homebrew cask, then publish the installers and APK at the same version and build number. |
 | `./desktop publish-windows` | Publish the two Windows installers for the version already live on Homebrew. |
 | `./desktop publish-ubuntu` | Publish the two Ubuntu packages for the version already live on Homebrew. |
 | `./desktop publish-android` | Publish the Android APK for the version already live on Homebrew. |
 
 The three single-kind commands also complete a release whose Mac publication succeeded
 before a later upload failed. Windows and Ubuntu share one release: the first one
-published creates it, and the other is added to it. Republishing a kind replaces its files.
+published creates it, and the other is added to it. Republishing replaces only missing or changed files.
+
+If a step fails after the Mac release goes live, the script prints the remaining commands
+in order. After the Mac release and cask succeed, you can reuse the original package
+directory printed by `./desktop publish`. For example, run `./desktop publish-ubuntu "$package_dir"`.
+The same option works for Windows and Android. Use only your own trusted output directory.
+The script checks `release.json` against the repository, live version, tagged commit, build
+number and published Mac ZIP digest. It checks each selected file's SHA-256 before upload.
+Missing or changed packages stop the retry. GitHub keeps files that already have the
+right SHA-256. An interrupted draft can finish if its tag, commit and title match and
+it contains only files selected for this upload. Review other drafts on GitHub.
+Omit the directory to rebuild from the tag.
+A rebuild uses the published Mac build number and notes, including on the native Actions
+runners. The tag itself only contains placeholder notes.
 
 Run `./desktop --help` for a reminder. The wrapper selects the sole Developer ID
 Application identity in your keychain. If you have several, set `MAC_SIGN_IDENTITY`.
-It uses the existing notarization profile and GitHub CLI login. It starts and stops
-Colima (2 CPUs, 4 GB, `vz` with Rosetta) when the Ubuntu packages need it. The signing and cross-build toolchain setup is below.
+It uses the App Store Connect key or the existing notarization profile and GitHub CLI login.
 
 The three releases use `mac-vX.Y.Z`, `desktop-vX.Y.Z` and `android-vX.Y.Z`.
 `./desktop publish` also uploads the iPhone and Mac apps to TestFlight, so every platform
-ships one version and one build number. `SKIP_TESTFLIGHT=1` or `SKIP_ANDROID=1` leaves that
+ships one version and one build number. `SKIP_INSTALLERS=1`, `SKIP_TESTFLIGHT=1` or `SKIP_ANDROID=1` leaves that
 part out. Only `./desktop publish` takes a new version. `Scripts/release.sh both` (and `ios`,
 `macos` or `zip`) ships the newest `mac-v` version again under a new build number, so an
 Apple-only release never uses a version the other platforms skip. `MAC_VERSION` overrides it.
@@ -29,8 +41,65 @@ Apple-only release never uses a version the other platforms skip. `MAC_VERSION` 
 set `version` in `src-tauri/tauri.conf.json` (for example to `0.2.0`) in the pull request that
 warrants it: a version there that is newer than every tag ships as written.
 
-Every release of a version carries the same notes: GitHub's generated notes since the previous
-version's `mac-v` tag. What's New shows them, then one section for each older version.
+What's New includes GitHub's generated notes since the previous version's `mac-v` tag.
+It prefers the Mac release for each older version, since the installer and Android
+releases on the same commit can have empty notes.
+
+## Build on a fresh Mac
+
+Use an Apple Silicon Mac with Xcode, the iOS SDK, Rust and the `aarch64-apple-ios`
+target, Node.js and npm, Git, GitHub CLI, Python 3, Ruby, jq, ripgrep and rsync.
+Bash 3.2 works. Install the [installer toolchains](#publish-the-windows-and-ubuntu-installers)
+and [Android tools](#publish-the-android-apk) for the platforms you select.
+Run `gh auth login` and set the signing variables from `.envrc.example` in your shell.
+`./desktop` resolves relative key paths from the repository root before switching
+checkouts. It does not load `.envrc` itself.
+A stock Cargo installation works with an empty cache. No agent tools are required.
+Install the Tauri CLI with `cargo install tauri-cli --version '=2.12.1' --locked`.
+The native release workflow builds the UI once from the Mac tag, then sends it and
+the release notes to all four installer runners. Each runner installs the prebuilt
+CLI with npm in its temporary directory. To use a standalone CLI locally, set `TAURI_CLI` to
+its command name or path. Android uses `cargo tauri`.
+
+For an offline test with no Apple account, signing keys, Rust toolchain or Docker engine,
+run `python3 tests/test_release.py`. It uses a local Git repository and substitutes test
+commands for the build and publishing tools. It needs Bash, Git, Python 3, Ruby, jq,
+ripgrep and rsync.
+
+## Build order, logs and caches
+
+`./desktop` builds the UI once after preparing the version and notes. Windows and
+Ubuntu start in separate source trees while the Mac app builds. Each installer pair
+builds one architecture at a time. Developer ID and TestFlight sign separate copies of
+the same Mac app. Mac notarization can run while Android and the Apple archives build.
+The two TestFlight exports start together after all selected packages and archives pass.
+GitHub publication waits for both exports to succeed. If either fails, the other finishes
+and records its result. A local `./desktop build` always exports to
+disk, even if `EXPORT_DESTINATION` is set to `upload`.
+
+The terminal shows each stage's elapsed time and log path. Redirecting the command
+to a file also records live tool output from all stages. Look in `dist/<package>/logs/`
+for build details. Each row of `logs/stages.tsv` gives a stage, seconds from the start of the
+release script, duration in seconds, and exit code. Overlapping durations do not add up
+to the total time. The TestFlight line gives the separate archive and export directory.
+Use `RELEASE_SERIAL=1 ./desktop build` to run one job at a time on a smaller machine.
+Set `CARGO_BUILD_JOBS` to limit each Cargo invocation. By default the two concurrent
+host builds each use half the logical CPUs.
+
+Linked worktrees share a publish cache under `~/Library/Caches/mergeright/release-<id>/target`.
+The ID comes from the common Git directory. `XDG_CACHE_HOME` changes the cache root and
+`CARGO_TARGET_DIR` overrides the target path. Windows has its own `windows/` subdirectory.
+A lock prevents two `./desktop` runs on the same clone from racing. New releases
+reuse compiled dependencies and build the selected source revision.
+
+Docker Desktop or another working Buildx engine is sufficient. `DOCKER_HOST`,
+`DOCKER_CONTEXT` and `BUILDX_BUILDER` work as usual. If Docker is unavailable in the
+default context and Colima is installed, `./desktop` tries the default Colima VM.
+On that context, unless a host or builder was supplied, it creates or reuses
+`mergeright-release-<id>`. It stops this builder on exit and keeps its cache.
+It only stops a VM it started when no containers are running. To reclaim the
+builder's disk space, find its name with `docker buildx ls` and use
+`docker buildx rm <builder-name>` while idle. The next Ubuntu build will be cold.
 
 ## Configure Sign in with GitHub
 
@@ -49,12 +118,14 @@ still offers **Use a personal access token**. Installing a build does not regist
 `Scripts/release.sh [both|macos|ios|zip|desktop|windows-ubuntu|windows|ubuntu|android]` runs from the repository root. The manual Release workflow uses the same
 installer names, versions, and publishing commands.
 
-1. **Checks the tree.** On a laptop it must be a clean `origin/main`.
-2. **Checks dependency age.** Nothing under 72 hours old ships (`Scripts/dependency_age.sh`).
+1. **Checks the tree.** Publishing from a laptop requires a clean `origin/main`.
+   The `./desktop publish` commands create that checkout automatically.
+2. **Checks dependency age.** `Scripts/dependency_age.sh` checks changed dependencies and
+   each distinct action pin once. The default minimum age is 72 hours.
 3. **Picks the build number.** Minutes since an arbitrary epoch. It becomes the tag `build-<N>`
    and the apps' `CFBundleVersion`. What's New keys on that number, so the two must agree.
-4. **Writes the Apple release notes** (`Scripts/release_notes.sh`). GitHub generates notes for the new tag,
-   grouped by `.github/release.yml`. The script adds the last nine releases' notes, each under
+4. **Writes the release notes** (`Scripts/release_notes.sh`). GitHub generates notes for the new tag,
+   grouped by `.github/release.yml`. The script adds the previous nine versions' notes, each under
    `# build-N 0.1.3`, newest first. Every build type ships the same version. A user who skips a few updates then sees all of them.
 5. **Builds the selected apps.**
    - Mac (`macos`): `cargo tauri build`, then sets `CFBundleVersion` and verifies the notes are
@@ -64,17 +135,16 @@ installer names, versions, and publishing commands.
      team's distribution certificate, embeds the Mac App Store profile, wraps it in a package
      signed with the Mac installer certificate, and uploads it to TestFlight.
    - iPhone (`ios`): `xcodebuild archive` with `CURRENT_PROJECT_VERSION=<N>`, then the same
-     export, which uploads to TestFlight. When shipping both Apple platforms, the iPhone
-     archive and export run while the Mac export is in progress. The script prints the
-     directory with the completed archives and export options for upload retries.
+     export, which uploads to TestFlight. The script prints the directory with the
+     completed archives and export options for upload retries.
    - Direct download (`zip`): the unsandboxed Mac app, signed and zipped into the GitHub
      release. Not part of `both`.
-   - Homebrew (`brew`): signs and notarizes the Mac app for the tap.
+   - Homebrew (`desktop`): signs and notarizes the Mac app for the tap.
    - Windows and Ubuntu (`windows-ubuntu`, or `windows` or `ubuntu` alone): builds the
      installers locally and publishes them with GitHub-generated notes.
    - Android (`android`): builds the signed 64-bit ARM APK and publishes it on its own release.
-6. **Creates the GitHub release** after every selected build succeeds. A failed run leaves no release
-   behind, so the next run's generated notes still cover the same pull requests.
+6. **Publishes to GitHub** after every selected build and export succeeds. If a later publication
+   fails, use the cask retry or the single-platform commands for that version.
 
 `WhatsNew.md` at the repository root is a placeholder, so local builds have a file to bundle and
 show no What's New sheet. The script swaps the real notes in for the builds and restores the
@@ -82,12 +152,15 @@ placeholder on exit.
 
 ## Running it
 
+A local `RELEASE=0` build without an `origin` remote uses the working tree at the
+configured version. It skips the tag lookup, dependency age check and release notes.
+
 From a laptop, on a clean `origin/main`:
 
 ```sh
 git switch --detach origin/main
 Scripts/release.sh            # iOS and Mac to TestFlight, and the release
-RELEASE=0 Scripts/release.sh ios   # one platform, no release
+RELEASE=0 Scripts/release.sh ios   # upload this build to TestFlight only
 Scripts/release.sh zip                                    # the direct-download Mac app
 ```
 
@@ -98,7 +171,9 @@ TestFlight requires an App Store Connect team API key with the Admin role. Set
 `ASC_KEY_PATH`, `ASC_KEY_ID` and `ASC_ISSUER_ID` as shown in `.envrc.example`.
 The release script checks App Store Connect access before it builds or signs a package.
 
-To check the signing without publishing a build, set `EXPORT_DESTINATION=export`. The signed
+On the Apple-only commands, `RELEASE=0` skips GitHub publication. The TestFlight
+destination still defaults to upload. To check signing locally, also set
+`EXPORT_DESTINATION=export`. The signed
 package or ipa then lands in a folder instead of going to App Store Connect:
 
 ```sh
@@ -147,20 +222,17 @@ build.
 
 ## Publish the Windows and Ubuntu installers
 
-Run the release from your Mac. Install the Tauri CLI and the Windows cross-build
-toolchain once:
+Install the Windows cross-build tools on your Mac.
 
 ```sh
 brew install llvm lld cmake makensis osslsigncode
-cargo install tauri-cli --version '^2' --locked
 cargo install cargo-xwin --version '=0.24.1' --locked
 rustup target add x86_64-pc-windows-msvc aarch64-pc-windows-msvc
 ```
 
 Start a local Docker engine with Buildx support for `linux/amd64` and `linux/arm64`.
-On Apple Silicon, turn on Rosetta for the amd64 build (Colima: `rosetta: true` with
-`vmType: vz` in `~/.colima/default/colima.yaml`). Under QEMU the build is slow and crashes:
-esbuild segfaults (exit 139) or rustc is killed while compiling `gtk`.
+On Apple Silicon, use Rosetta for the amd64 build when available. The UI runs on
+the host. Only the Linux packaging tools and Rust compiler need emulation.
 The first build downloads the Ubuntu toolchains. Later releases reuse Docker and Cargo caches.
 
 ```sh
@@ -185,18 +257,53 @@ Ubuntu suite in Docker and the Windows suite over SSH.
 
 ### Windows test signing
 
-Local releases look for the test identity and Tauri signing config in
-`~/.local/share/mergeright/windows-test-signing/`. Keep `key.pem`, `cert.pem`,
-`sign`, and `tauri.json` together outside the checkout. The signing config
-must point to the local signing helper. Windows builds fail if signing is
-unavailable.
+Keep `key.pem` and `cert.pem` outside the checkout. Set `MERGERIGHT_WINDOWS_SIGN_DIR`
+to the directory that contains them. The default is `~/.local/share/mergeright/windows-test-signing/`.
+`Scripts/sign-windows.sh` uses `osslsigncode` from `PATH` and verifies the signed copy before
+replacing the executable or installer. An existing `tauri.json` in the directory overrides
+the bundled helper. Set `MERGERIGHT_WINDOWS_SIGN_CONFIG` to a separate Tauri config file or
+inline JSON to supply your own signing command. Only the local certificate setup adds
+`MergeRight.cer` to the local build's release assets.
 
-On GitHub, set the `WINDOWS_TEST_SIGNING` Actions secret to a JSON object
-with `pfx` (the base64-encoded, password-protected PKCS#12 containing the
-same certificate and private key) and `password`. The Windows runners use
-it to sign and verify both the installer and the installed executable.
+To create a new test identity, run this once. It stops if the signing directory already exists.
+Reuse the existing identity when moving an established release setup.
 
-The Windows release assets include `MergeRight.cer`. On each Windows test
+```sh
+(
+  set -e
+  umask 077
+  mkdir -p "$HOME/.local/share/mergeright"
+  cd "$HOME/.local/share/mergeright"
+  mkdir windows-test-signing
+  cd windows-test-signing
+  openssl req -x509 -newkey rsa:3072 -nodes -days 730 -subj "/CN=MergeRight" \
+    -addext "extendedKeyUsage=codeSigning" -addext "keyUsage=critical,digitalSignature" \
+    -keyout key.pem -out cert.pem
+)
+```
+
+For the manual Windows workflow, set `WINDOWS_TEST_SIGNING` in the target repository.
+Its JSON has two fields, `pfx` (the base64-encoded PKCS#12) and `password`.
+The following command replaces the Actions secret using the same test identity.
+Run it from the repository root when setting up or rotating that identity.
+
+```sh
+(
+  set -euo pipefail
+  identity="${MERGERIGHT_WINDOWS_SIGN_DIR:-$HOME/.local/share/mergeright/windows-test-signing}"
+  PFX_PASSWORD=$(openssl rand -base64 24)
+  export PFX_PASSWORD
+  payload=$(openssl pkcs12 -export -name MergeRight -inkey "$identity/key.pem" \
+    -in "$identity/cert.pem" -passout env:PFX_PASSWORD | base64 | tr -d '\r\n' |
+    jq -Rs '{pfx: ., password: env.PFX_PASSWORD}')
+  printf '%s' "$payload" | gh secret set WINDOWS_TEST_SIGNING
+)
+```
+
+The test certificate above expires after 730 days. When rotating the identity,
+update the secret and install the new certificate on each test machine.
+
+When using `MergeRight.cer`, on each Windows test
 machine, open the certificate and select **Install Certificate**, then
 **Current User**. Choose **Place all certificates in the following store**
 and select **Trusted Root Certification Authorities**. The test identity
@@ -225,7 +332,8 @@ repository, and back up the file and its password together. Losing either means 
 must uninstall and reinstall.
 
 ```sh
-keytool=("/Applications/Android Studio.app/Contents/jbr/Contents/Home/bin/keytool")
+mkdir -p "$HOME/.private_keys"
+keytool=("${JAVA_HOME:-/Applications/Android Studio.app/Contents/jbr/Contents/Home}/bin/keytool")
 "${keytool[@]}" -genkeypair -storetype PKCS12 -keystore ~/.private_keys/mergeright-android.p12 \
   -alias mergeright -keyalg RSA -keysize 4096 -validity 10000 -dname "CN=MergeRight"
 security add-generic-password -a "$USER" -s mergeright-android-keystore -w   # prompts for it
@@ -286,12 +394,3 @@ as Build N), `###` headings for the sections, and bullets. It removes the traili
 `Scripts/traffic.sh` prints the repository's views, referrers and clones for the last 14 days,
 and the download count of every release asset. GitHub keeps traffic for 14 days only, so run it
 every week or two if you want a record.
-
-## Not done here
-
-- **Notarization and a dmg for the `zip` build.** See [signing.md](signing.md).
-- **An upload to App Store Connect.** The Mac package was built and exported locally with
-  `EXPORT_DESTINATION=export`, and its signature, entitlements and profile were checked. The
-  iPhone app was archived locally, but its export was not run. Nothing was uploaded, so Apple's
-  own validation has not run. The first real upload may report App Store Connect requirements this repository has not
-  met, such as screenshots or a privacy policy on the record.

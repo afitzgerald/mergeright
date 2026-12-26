@@ -63,14 +63,15 @@ Then build the app and run the desktop smoke suite (see [docs/development.md](do
 
 ### Tooling pinned outside the lock files
 
-- `Scripts/ubuntu.Dockerfile`: `rust:1.99-bookworm` and `@tauri-apps/cli@2.12.1`. Move the CLI with the `tauri` crate.
+- `Scripts/ubuntu.Dockerfile`: `rust:1.99-bookworm`.
+- `Scripts/ubuntu.Dockerfile` and `Scripts/desktop-installers.sh`: `@tauri-apps/cli@2.12.1`. Update both pins and the [local install command](docs/releasing.md#build-on-a-fresh-mac) with the `tauri` crate.
 - `.github/workflows/audit.yml`: `cargo-audit` 0.23.0.
 
 ## Held back now
 
 | What | Waiting for | Why |
 | --- | --- | --- |
-| Tauri 2.13 | A stable `tauri-plugin-wdio-webdriver` 2.0 | Every 1.5.x release of the smoke-test WebDriver plugin pins GTK 0.18, and 2.13 needs GTK 0.19. Only the pre-release `2.0.0-next.1` supports 2.13. The upgrade then also needs `gtk` 0.19 and `libsecret` 0.5 on Linux, the tray's `icon_as_template` moved to the `_templated` API (CI denies the deprecation), `TrayIconBuilder::autosave_name`, and `@tauri-apps/cli` 2.13 in the Dockerfile. Check the Linux code in the `mergeright-release` Colima VM |
+| Tauri 2.13 | A stable `tauri-plugin-wdio-webdriver` 2.0 | Every 1.5.x release of the smoke-test WebDriver plugin pins GTK 0.18, and 2.13 needs GTK 0.19. Only the pre-release `2.0.0-next.1` supports 2.13. The upgrade then also needs `gtk` 0.19 and `libsecret` 0.5 on Linux, the tray's `icon_as_template` moved to the `_templated` API (CI denies the deprecation), `TrayIconBuilder::autosave_name`, and `@tauri-apps/cli` 2.13 for Docker and the native release runners. Check the installed Ubuntu package with the [desktop smoke test](docs/development.md#desktop-ui-smoke-tests) |
 | `glib` 0.18 (unsound, RUSTSEC-2024-0429) | Tauri 2.13 | It comes with GTK 0.18, so it moves with the Tauri upgrade. Linux only |
 | `chrono` (unmaintained, RUSTSEC-2026-0543) | A decision to move to `time` or `jiff` | MergeRight uses it directly in 14 places. There is no known vulnerability, so `cargo audit` warns and passes |
 | `proc-macro-error`, `zbus_names`, `zvariant` (unmaintained) | Upstream | They are transitive, through the GTK 0.18 macros and the Linux secret-service stack. They go away with upstream updates |

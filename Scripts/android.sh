@@ -7,12 +7,12 @@ android_toolchain() {
     if [[ -z ${JAVA_HOME:-} && -d $studio_jdk ]]; then
         export JAVA_HOME=$studio_jdk
     fi
-    export ANDROID_HOME=${ANDROID_HOME:-$HOME/Library/Android/sdk}
+    export ANDROID_HOME=${ANDROID_HOME:-${ANDROID_SDK_ROOT:-$HOME/Library/Android/sdk}}
     if [[ -z ${NDK_HOME:-} ]]; then
         NDK_HOME=$(find "$ANDROID_HOME/ndk" -mindepth 1 -maxdepth 1 -type d 2>/dev/null | sort -V | tail -1 || true)
         export NDK_HOME
     fi
-    if [[ ! -d $ANDROID_HOME || -z $NDK_HOME ]]; then
+    if [[ ! -d $ANDROID_HOME || ! -d $NDK_HOME ]]; then
         echo "Install the Android SDK and NDK, or set ANDROID_HOME and NDK_HOME." >&2
         return 1
     fi
@@ -56,7 +56,7 @@ build_android_apk() (
     rm -rf "$outputs"
     config=$(mktemp -d)
     trap 'rm -f "$config/version.json"; rmdir "$config"' EXIT
-    printf '{"version":"%s"}\n' "$version" > "$config/version.json"
+    printf '{"version":"%s","build":{"beforeBuildCommand":null}}\n' "$version" > "$config/version.json"
     # tauri's build script writes the Kotlin glue (TauriActivity and friends) into this project,
     # and a fresh checkout such as ./desktop publish's has none. The script reads where to write
     # from WRY_ANDROID_KOTLIN_FILES_OUT_DIR but does not declare it (rerun-if-env-changed), so
@@ -67,7 +67,7 @@ build_android_apk() (
         cargo clean --manifest-path src-tauri/Cargo.toml --release --target aarch64-linux-android -p tauri
         export KACHE_BUILD_SCRIPT_CACHE=0
     fi
-    cargo tauri android build --apk --target aarch64 --config "$config/version.json"
+    run_with_slot gradle-slot cargo tauri android build --apk --target aarch64 --config "$config/version.json"
     mkdir -p "$out"
     name="MergeRight-${version}-android-arm64"
     if [[ -n ${ANDROID_KEYSTORE_PATH:-} ]]; then
@@ -80,15 +80,9 @@ build_android_apk() (
     fi
 )
 
-# Creates the android-vX.Y.Z release, or replaces its APK when the release already exists, so a
-# failed upload or a rebuild can be published again.
+# Uses publish_release_assets from desktop-installers.sh.
 publish_android_apk() {
     local build=$1 version=$2 dir=$3 commit=$4
-    local apk="$dir/MergeRight-${version}-android-arm64.apk"
-    if gh release view "android-v$version" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
-        gh release upload "android-v$version" --repo "$GITHUB_REPOSITORY" --clobber "$apk"
-    else
-        gh release create "android-v$version" --repo "$GITHUB_REPOSITORY" --target "$commit" \
-            --title "Android $version (build $build)" --generate-notes --latest=false "$apk"
-    fi
+    publish_release_assets "android-v$version" "Android $version (build $build)" "$commit" \
+        "$dir/MergeRight-${version}-android-arm64.apk"
 }

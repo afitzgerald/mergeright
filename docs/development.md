@@ -121,18 +121,24 @@ sudo apt install webkit2gtk-driver xvfb xauth
 xvfb-run -a -s '-screen 0 1440x1000x24' python3 tests/desktop-smoke.py /usr/bin/mergeright
 ```
 
-On a Mac, run the Ubuntu suite in Docker under [Colima](https://github.com/abiosoft/colima). Give the Colima profile `vmType: vz` and `rosetta: true`. Building the package needs 4 GB, which is what `./desktop` starts Colima with. `Scripts/ubuntu-smoke.Dockerfile` installs the package with `webkit2gtk-driver`, `xvfb` and `xauth`. Run it with `--init`: without it, `xvfb-run` runs as PID 1 and hangs.
+On an Apple Silicon Mac, use a Docker engine with Buildx and at least 4 GB of memory.
+The package build reads the UI from `web/dist/`. Build it first, or reuse the
+current build if the UI has not changed. The smoke image installs the package,
+WebKitWebDriver and Xvfb. Pass `--init` so the container reaps Xvfb on exit.
 
 ```sh
-colima start --activate=false --vm-type vz --vz-rosetta --cpus 4 --memory 8
-docker --context colima buildx build --platform linux/arm64 -f Scripts/ubuntu.Dockerfile \
+npm --prefix web ci
+npm --prefix web run build
+docker buildx build --platform linux/arm64 -f Scripts/ubuntu.Dockerfile \
   --build-arg VERSION=0.0.0 -o dist/ubuntu-smoke .
-docker --context colima build -f Scripts/ubuntu-smoke.Dockerfile -t mergeright-ubuntu-smoke .
-docker --context colima run --rm --init mergeright-ubuntu-smoke
-colima stop
+docker buildx build --platform linux/arm64 --load -f Scripts/ubuntu-smoke.Dockerfile \
+  -t mergeright-ubuntu-smoke .
+docker run --rm --init mergeright-ubuntu-smoke
 ```
 
-The package is a release build. WebKitWebDriver drives it because the harness sets `TAURI_WEBVIEW_AUTOMATION`. Build `linux/arm64` on Apple Silicon. An amd64 build needs Rosetta and is slow; see [releasing](releasing.md#publish-the-windows-and-ubuntu-installers).
+The package is a release build. WebKitWebDriver drives it because the harness sets
+`TAURI_WEBVIEW_AUTOMATION`. For amd64 emulation, see
+[releasing](releasing.md#publish-the-windows-and-ubuntu-installers).
 
 To watch the suite, run it from a terminal in the desktop session without Xvfb. Add `--step-delay 0.8` to pause after each click.
 
