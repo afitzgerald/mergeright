@@ -100,6 +100,19 @@ trap 'exit 130' INT
 trap 'exit 143' TERM
 trap 'exit 129' HUP
 
+if [[ $RELEASE = 1 ]]; then
+    git fetch -q origin main
+    mkdir -p .build
+    checkout=$(mktemp -d "$PWD/.build/release.XXXXXX")
+    git worktree add -q --detach "$checkout" FETCH_HEAD
+    release_checkout=$checkout
+    export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$cache/target}"
+    if [[ -n $reuse_dir && ! -f $release_checkout/Scripts/release-assets.py ]]; then
+        echo "This version of origin/main cannot reuse packages." >&2
+        exit 1
+    fi
+fi
+
 # Respect the selected Docker engine, host and builder. Colima is optional.
 if [[ -z $reuse_dir && ( ( $platform = desktop && ${SKIP_INSTALLERS:-0} != 1 ) || $platform = ubuntu ) ]]; then
     context=$(docker context show)
@@ -124,20 +137,29 @@ if [[ -z $reuse_dir && ( ( $platform = desktop && ${SKIP_INSTALLERS:-0} != 1 ) |
         fi
         managed_builder=$builder
         docker buildx inspect --bootstrap "$builder" >/dev/null
+        # BuildKit can inject QEMU ahead of Colima's Rosetta handler. Change only
+        # our builder container, then verify the actual amd64 compiler it runs.
+        if ! colima ssh -- cat /proc/sys/fs/binfmt_misc/rosetta | grep -q '^enabled$'; then
+            echo 'Colima Rosetta is unavailable. Enable Rosetta in the Colima VM before building Ubuntu.' >&2
+            exit 1
+        fi
+        docker exec "buildx_buildkit_${builder}0" sh -c '
+            set -e
+            test -e /proc/sys/fs/binfmt_misc/status || mount -t binfmt_misc binfmt_misc /proc/sys/fs/binfmt_misc
+            if test -f /usr/bin/buildkit-qemu-x86_64; then
+                mv /usr/bin/buildkit-qemu-x86_64 /usr/bin/buildkit-qemu-x86_64.disabled
+            fi
+        '
+        rust_image=$(awk 'NR == 1 && $1 == "FROM" {print $2}' "${release_checkout:-$PWD}/Scripts/ubuntu.Dockerfile")
+        if [[ -z $rust_image ]] || ! printf 'FROM %s\nRUN rustc -vV | grep -q "host: x86_64-unknown-linux-gnu"\n' "$rust_image" |
+            docker buildx build --builder "$builder" --platform linux/amd64 --no-cache --progress plain -f - .; then
+            echo 'The Colima builder cannot run the Ubuntu x64 Rust compiler with Rosetta.' >&2
+            exit 1
+        fi
         export BUILDX_BUILDER=$builder
     fi
 fi
 if [[ $RELEASE = 1 ]]; then
-    git fetch -q origin main
-    mkdir -p .build
-    checkout=$(mktemp -d "$PWD/.build/release.XXXXXX")
-    git worktree add -q --detach "$checkout" FETCH_HEAD
-    release_checkout=$checkout
-    export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$cache/target}"
-    if [[ -n $reuse_dir && ! -f $release_checkout/Scripts/release-assets.py ]]; then
-        echo "This version of origin/main cannot reuse packages." >&2
-        exit 1
-    fi
     # Publish with the scripts from the fetched commit even on an older branch.
     DIST_DIR="$PWD/dist" "$release_checkout/Scripts/release.sh" "$platform" "$release_checkout" "$reuse_dir" 9>&- &
 else

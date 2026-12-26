@@ -53,6 +53,7 @@ class ReleaseTests(unittest.TestCase):
                      "desktop-installers", "android", "sign-windows", "publish-cask"):
             shutil.copy(ROOT / TOOLS / f"{name}.sh", scripts)
         shutil.copy(ROOT / TOOLS / "release-assets.py", scripts)
+        shutil.copy(ROOT / TOOLS / "ubuntu.Dockerfile", scripts)
         for path in ("src-tauri/Cargo.lock",
                      "docs/keyboard.md",
                      "WhatsNew.md",
@@ -366,7 +367,10 @@ class ReleaseTests(unittest.TestCase):
         events = self.desktop("publish-ubuntu", VERSION="1.2.9", COLD_ENGINE="1", FRESH="1")
         self.assertIn("colima start default --activate=false", events)
         self.assertIn("colima stop default", events)
-        self.assertEqual(events.count("docker buildx build"), 2)
+        self.assertEqual(events.count("docker buildx build"), 3)
+        self.assertIn("colima ssh -- cat /proc/sys/fs/binfmt_misc/rosetta", events)
+        self.assertIn("docker exec buildx_buildkit_mergeright-release-", events)
+        self.assertLess(events.index("docker exec buildx_buildkit_"), events.index("docker buildx build"))
         self.assertIn("(build 810000)", events)
         self.assertIn("Published change", (self.state / "notes").read_text())
         self.assertNotIn("/releases/generate-notes", events)
@@ -375,6 +379,29 @@ class ReleaseTests(unittest.TestCase):
         self.assertNotIn("cargo tauri", events)
         self.assertIn("gh release create desktop-v1.2.9", events)
         self.assertNotIn("gh api --method PUT", events)
+
+    def test_colima_without_rosetta_stops_before_building(self):
+        (self.state / "bin/colima").symlink_to(self.state / "release-tool")
+        events = self.desktop("publish-ubuntu", expected=1, COLD_ENGINE="1", NO_ROSETTA="1")
+        self.assertIn("Colima Rosetta is unavailable", self.output)
+        self.assertNotIn("docker buildx build", events)
+        self.assertIn("docker buildx stop", events)
+
+    def test_colima_probe_failure_stops_before_release(self):
+        (self.state / "bin/colima").symlink_to(self.state / "release-tool")
+        events = self.desktop("publish-ubuntu", expected=1, COLD_ENGINE="1", FAIL="rosetta-probe")
+        self.assertIn("cannot run the Ubuntu x64 Rust compiler", self.output)
+        self.assertNotIn("gh release create", events)
+        self.assertIn("docker buildx stop", events)
+
+    def test_colima_probe_uses_the_published_checkout(self):
+        (self.state / "bin/colima").symlink_to(self.state / "release-tool")
+        self.git("checkout", "-qb", "older")
+        self.write("Scripts/ubuntu.Dockerfile", "FROM rust:older AS rust\n")
+        self.git("add", "Scripts/ubuntu.Dockerfile")
+        self.git("-c", "user.name=Test", "-c", "user.email=test@example.test", "commit", "-qm", "Older image")
+        self.desktop("publish-ubuntu", VERSION="1.2.9", COLD_ENGINE="1")
+        self.assertIn("FROM rust:1.99-bookworm", (self.state / "rosetta-probe").read_text())
 
 
 if __name__ == "__main__":

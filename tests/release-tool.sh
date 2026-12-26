@@ -69,7 +69,8 @@ case $tool in
             cp WhatsNew.md "$dir/Resources/"
         fi ;;
     colima)
-        if [[ $1 = start ]]; then touch "$STATE/engine"; fi ;;
+        if [[ $1 = start ]]; then touch "$STATE/engine"; fi
+        if [[ $1 = ssh && ${NO_ROSETTA:-} != 1 ]]; then echo enabled; fi ;;
     docker)
         case "$*" in
             info) [[ ${COLD_ENGINE:-} != 1 || -f $STATE/engine ]] ;;
@@ -77,6 +78,11 @@ case $tool in
             'context show') echo "${DOCKER_CONTEXT:-default}" ;;
             'buildx inspect '*) if [[ ${FRESH:-} = 1 && $3 != --bootstrap ]]; then exit 1; fi ;;
             'buildx build '*)
+                if [[ "$*" = *' --no-cache '* ]]; then
+                    cat > "$STATE/rosetta-probe"
+                    [[ ${FAIL:-} != rosetta-probe ]]
+                    exit
+                fi
                 if [[ ${STALL:-} = 1 ]]; then
                     echo $$ > "$STATE/pid"
                     touch "$STATE/ubuntu"
