@@ -118,22 +118,30 @@ done <<<"$changed"
 
 # Prints the hours since <owner/repo>@<sha> was published, checking <tag> points at it.
 action_age_hours() {
-    local repo=$1 sha=$2 tag=$3 dates ref
-    dates=$(gh api "repos/$repo/commits/$sha" --jq .commit.committer.date)
+    local repo=$1 sha=$2 tag=$3 dates ref published
+    dates=$(gh api "repos/$repo/commits/$sha" --jq .commit.committer.date) || return 1
     if [ -n "$tag" ]; then
-        ref=$(gh api "repos/$repo/git/ref/tags/$tag" --jq '[.object.type, .object.sha] | @tsv')
+        ref=$(gh api "repos/$repo/git/ref/tags/$tag" --jq '[.object.type, .object.sha] | @tsv') || return 1
         if [ "${ref%%$'\t'*}" = tag ]; then
             ref=$(gh api "repos/$repo/git/tags/${ref#*$'\t'}" \
-                --jq '"commit\t\(.object.sha)\n\(.tagger.date)"')
+                --jq '"commit\t\(.object.sha)\n\(.tagger.date)"') || return 1
             dates+=$'\n'$(tail -1 <<<"$ref")
             ref=$(head -1 <<<"$ref")
         fi
         [ "${ref#*$'\t'}" = "$sha" ] || { echo "tag $tag is ${ref#*$'\t'}, not $sha" >&2; return 1; }
-        dates+=$'\n'$(gh api "repos/$repo/releases/tags/$tag" --jq .published_at 2>/dev/null || true)
+        # A tag may have no GitHub release. Other lookup errors must block a release.
+        if published=$(gh api "repos/$repo/releases/tags/$tag" --jq .published_at 2>&1); then
+            dates+=$'\n'"$published"
+        elif [[ $published != *"HTTP 404"* ]]; then
+            return 1
+        fi
     fi
     jq -Rn '[inputs | select(test("^[0-9]{4}-")) | fromdateiso8601] | (now - max) / 3600 | floor' <<<"$dates"
 }
 
+# Check each pin once per run. A different tag on the same SHA still needs verification.
+pins=$(rg --no-heading -o -r $'$1\t$2' 'uses:\s*(\S+)(?:\s*#\s*(\S+))?' .github/workflows/ \
+    | sed -E 's/:/\t/' | awk -F '\t' '!seen[$2 FS $3]++')
 while IFS=$'\t' read -r file uses tag; do
     case $uses in ./*) continue ;; esac
     action=${uses%@*} sha=${uses##*@}
@@ -151,7 +159,6 @@ while IFS=$'\t' read -r file uses tag; do
     else
         echo "ok  $file: $repo ${tag:-$sha} (${age}h)"
     fi
-done < <(rg --no-heading -o -r $'$1\t$2' 'uses:\s*(\S+)(?:\s*#\s*(\S+))?' .github/workflows/ \
-    | sed -E 's/:/\t/')
+done <<<"$pins"
 
 exit "$failed"

@@ -125,8 +125,11 @@ jobs:
         with:
           fetch-depth: 0
 
-      - name: Install ripgrep
-        run: sudo apt-get update && sudo apt-get install -y ripgrep
+      - name: Install release script dependencies
+        run: sudo apt-get update && sudo apt-get install -y ripgrep rsync jq
+
+      - name: Test release scripts without credentials
+        run: python3 tests/test_release.py
 
       - name: Check dependency age
         env:

@@ -1,11 +1,8 @@
 *
 !src-tauri
 src-tauri/target
-src-tauri/gen/schemas
-!ui
-!web
-web/node_modules
-web/dist
+src-tauri/gen
+!web/dist
 !docs/keyboard.md
 !LICENSE
 !THIRD_PARTY_NOTICES.md

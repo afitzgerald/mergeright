@@ -11,3 +11,7 @@ export ASC_ISSUER_ID=00000000-0000-0000-0000-000000000000
 # Android release signing (docs/releasing.md). The password can live in the login keychain
 # under mergeright-android-keystore instead of ANDROID_KEYSTORE_PASSWORD.
 export ANDROID_KEYSTORE_PATH=$HOME/.private_keys/mergeright-android.p12
+
+# Optional Windows signing overrides. Keep keys and signing configs outside the repository.
+# export MERGERIGHT_WINDOWS_SIGN_DIR="$HOME/.local/share/mergeright/windows-test-signing"
+# export MERGERIGHT_WINDOWS_SIGN_CONFIG="$HOME/.config/mergeright/windows-signing.json"

@@ -14,32 +14,48 @@
 set -euo pipefail
 tag=$1 dir=$2 version=$3 previous_tag=${4:-}
 
-since=()
-if [[ -n $previous_tag ]]; then since=(-f previous_tag_name="$previous_tag"); fi
-gh api "repos/${GITHUB_REPOSITORY}/releases/generate-notes" \
-  -f tag_name="$tag" ${since[@]+"${since[@]}"} -q .body > "$dir/notes.md"
+# One-platform rebuilds start from a tag that contains placeholder notes.
+# Use the actual release body and build number, even if main has moved on.
+if [[ $previous_tag = --published ]]; then
+    published=$(gh api "repos/$GITHUB_REPOSITORY/releases/tags/$tag")
+    if ! XC_BUILD=$(jq -er --arg tag "$tag" --arg title "MergeRight $version" '
+        select(.tag_name == $tag and .draft == false) | .name
+        | capture("^(?<title>.*) [(]build (?<n>[0-9]+)[)]$") | select(.title == $title) | .n
+    ' <<<"$published"); then
+        echo "Cannot identify the published build for $tag." >&2
+        exit 1
+    fi
+    echo "$XC_BUILD" > "$dir/build-number"
+    jq -r '.body // ""' <<<"$published" > "$dir/notes.md"
+else
+    since=()
+    if [[ -n $previous_tag ]]; then since=(-f previous_tag_name="$previous_tag"); fi
+    target=$(git rev-parse HEAD)
+    gh api "repos/${GITHUB_REPOSITORY}/releases/generate-notes" -f target_commitish="$target" \
+      -f tag_name="$tag" ${since[@]+"${since[@]}"} -q .body > "$dir/notes.md"
+fi
 # What's New drops a release with no items, and a version of internal changes only has none.
 # A line of its own keeps the version in the list.
 if ! grep -qE '^[*-] ' "$dir/notes.md"; then
     printf '\n### Other changes\n* Maintenance release with no changes you will notice\n' >> "$dir/notes.md"
 fi
+
+# One response includes the bodies. Prefer the Mac notes over the often empty
+# installer notes for the same version. Never bundle a draft or a later version.
+gh api "repos/$GITHUB_REPOSITORY/releases?per_page=40" |
+  jq --arg tag "$tag" --arg version "$version" '
+    def parts: split(".") | map(tonumber);
+    [.[] | select(.draft != true and .tag_name != $tag)
+      | ((.name // "") | capture("(?<v>[0-9]+[.][0-9]+[.][0-9]+) [(]build (?<n>[0-9]+)[)]$") // {}) as $m
+      | {tag: .tag_name, v: $m.v, n: $m.n, body: (.body // "")}
+      | select(if .v then ((.v | parts) < ($version | parts)) else (.tag | test("^build-[0-9]+$")) end)]
+    | group_by(.v // .tag) | map((map(select(.tag | startswith("mac-v"))) + .)[0])
+    | sort_by(if .v then (.v | parts) else [-1, (.tag | ltrimstr("build-") | tonumber)] end)
+    | reverse | .[:9]' > "$dir/history.json"
+
 {
   echo "# build-${XC_BUILD:-${tag#build-}} $version"
   cat "$dir/notes.md"
-  # Older versions only: this version is the section above, and its other releases carry the
-  # same notes. A newer version, such as one this build is re-released after, is left out too.
-  # Releases named without a version predate versioning and keep their tag as the heading.
-  gh release list --repo "$GITHUB_REPOSITORY" --limit 40 --json tagName,name |
-    jq -r --arg tag "$tag" --arg version "$version" '
-      def parts: split(".") | map(tonumber);
-      [.[] | select(.tagName != $tag)
-        | ((.name | capture("(?<v>[0-9]+[.][0-9]+[.][0-9]+) [(]build (?<n>[0-9]+)[)]$")) // {}) as $m
-        | {tag: .tagName, v: $m.v, n: $m.n}
-        | select(.v == null or ((.v | parts) < ($version | parts)))]
-      | reduce .[] as $r ([]; if $r.v != null and any(.[]; .v == $r.v) then . else . + [$r] end)
-      | .[:9][] | [.tag, (if .v then "build-\(.n) \(.v)" else .tag end)] | @tsv' |
-    while IFS=$'\t' read -r previous heading; do
-        printf '\n# %s\n' "$heading"
-        gh release view "$previous" --repo "$GITHUB_REPOSITORY" --json body -q .body
-    done
+  jq -r '.[] | (if .v then "build-\(.n) \(.v)" else .tag end) as $heading
+    | "\n# \($heading)\n\(.body)"' "$dir/history.json"
 } > "$dir/WhatsNew.md"
