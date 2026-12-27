@@ -1,3 +1,7 @@
 # Advisories Scripts/audit.sh accepts for now. Each entry says why and when it goes.
 [advisories]
-ignore = []
+ignore = [
+    # Linux D-Bus denial of service; Tauri's plugins require zbus 5. Remove when they
+    # support patched zbus >= 6.9, and review this exception by 2027-01-27.
+    "RUSTSEC-2026-0724",
+]
