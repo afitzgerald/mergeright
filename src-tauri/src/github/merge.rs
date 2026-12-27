@@ -864,6 +864,25 @@ mod tests {
         gql(preflight_data())
     }
 
+    #[tokio::test]
+    #[ignore = "binds a local HTTP fixture server"]
+    async fn preflight_ignores_the_pr_authors_open_thread() {
+        for (opener, expected) in [("AUTHOR", 0), ("reviewer", 1)] {
+            let mut data = preflight_data();
+            data["repository"]["pullRequest"]["reviewThreads"] = json!({
+                "totalCount": 1, "pageInfo": {"hasPreviousPage": false},
+                "nodes": [{"id": "thread", "isResolved": false,
+                    "comments": {"nodes": [{"author": {"login": opener}}]}}]
+            });
+            let (github, server) = replay_routed(vec![(PREFLIGHT, gql(data))]);
+            let pr = PullRequest { author: "author".into(), requires_resolving_threads: Some(true), ..fixture() };
+            let (fresh, _) = github.merge_preflight(&pr, &account()).await.unwrap();
+            assert_eq!(fresh.unresolved_threads, expected);
+            assert_eq!(crate::triage::is_ready(&fresh), expected == 0);
+            assert_eq!(server.join().unwrap().len(), 1);
+        }
+    }
+
     // Keys for `replay_routed`: the preflight and the merge scope run concurrently.
     const PREFLIGHT: &str = "MergePreflight";
     const FIELDS: &str = "PullFields";

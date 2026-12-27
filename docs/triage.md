@@ -141,7 +141,8 @@ rules 11 and 12 supply a reason when no more specific blocker was found.
   is empty or `none` and approvals are not known to be unneeded. `approvals_required` is
   `Some(false)` only when the app read the branch rules and they require none. Unknown keeps
   "ready means approved".
-- **Unresolved threads** blocks only when the ruleset requires resolving them
+- **Unresolved threads** counts only threads started by someone other than the PR author.
+  It blocks only when the ruleset requires resolving them
   (`requires_resolving_threads == Some(true)`). A partial thread count cannot establish
   that all requested changes are fixed and the PR is waiting for re-review.
 - The merge decision uses required checks on the test merge revision when applicable, and waits
@@ -196,7 +197,7 @@ The first rule that matches wins. Tier index is the position in `TIERS`.
 | 5 | Yours, not a draft, red build | Checks failing (2) |
 | 6 | Someone else's, held back by the author, no urgent label, not a draft | Everything else (9), held back |
 | 7 | Re-review owed (`rerequested`), or you decided and a push followed, and not held back (or urgent) | Re-review requested (3) |
-| 8 | Yours, not a draft: unresolved threads, or a request for changes | Unresolved comments (4) |
+| 8 | Yours, not a draft: unresolved threads started by someone else, or a request for changes | Unresolved comments (4) |
 | 9 | Yours, not a draft, no reviewer requested, no human review (other than yours), not approved | Needs a reviewer (5) |
 | 10 | Awaiting review for more than 4 hours, not a draft | Review overdue (6) |
 | 11 | No activity for more than 24 hours, not a draft | Overdue (7) |
@@ -355,7 +356,8 @@ The widget adds "as of HH:MM" once its snapshot is 30 minutes old.
 - **Conversation** - standing change requests are pinned first: the latest non-bot review per
   person, where it is `changes_requested`. Their own threads sit in the card. A request answered
   since (a commit landed after it, or all its threads resolved) says "Answered since - stands
-  until <reviewer> reviews again". Unresolved threads follow, then the timeline. On desktop,
+  until <reviewer> reviews again". Unresolved threads started by someone else follow, then author
+  comments and the timeline. Author comments have no resolution badge. On desktop,
   thread cards fit the pane. Comments wrap and long diff lines scroll within the diff snippet.
   In descriptions and comments, sections marked `<details open>` start expanded. Images in
   Markdown tables open in the same viewer as standalone images.

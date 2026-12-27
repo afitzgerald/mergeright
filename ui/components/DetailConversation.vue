@@ -51,6 +51,8 @@ const unavailable = control => `Some ${control.name} are unavailable.`;
       <div v-for="[file, list] in view.groups" :key="file" class="thread-group"><p class="thread-group-path">{{ file }}</p>
         <DetailThread v-for="thread in list" :key="thread.id" :state="state" :thread="thread" :expanded="open(thread)" /></div></section>
     <section v-if="view.conflict" class="review-block conversation-card"><h3>Conflicts</h3><p class="muted">Conflicts with {{ view.conflict }}</p></section>
+    <section v-if="view.authorThreads.length" class="review-block conversation-card author-threads"><h3>Author comments</h3>
+      <DetailThread v-for="thread in view.authorThreads" :key="thread.id" :state="state" :thread="thread" :variant="mobile ? 'phone' : 'card'" non-blocking /></section>
 
     <template v-if="mobile">
       <section v-if="view.timeline.length || view.settled.length" class="review-block conversation-card conversation-history"><h3>Conversation ({{ view.timeline.length }})</h3>

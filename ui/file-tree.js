@@ -1,3 +1,5 @@
+import { threadNeedsResolution } from "./review-thread.js";
+
 export const fileScopes = new Map([
   ["all", "All files"],
   ["commented", "Only files with comments"],
@@ -9,10 +11,10 @@ export function newFileListMemory() {
   return {filter: "", flat: false, scope: "all", collapsed: new Set(), scroll: 0};
 }
 
-export function countFileThreads(threads) {
+export function countFileThreads(threads, author) {
   const counts = new Map();
   for (const thread of threads ?? []) {
-    if (!thread.resolved && thread.path) counts.set(thread.path, (counts.get(thread.path) ?? 0) + 1);
+    if (threadNeedsResolution(thread, author) && thread.path) counts.set(thread.path, (counts.get(thread.path) ?? 0) + 1);
   }
   return counts;
 }

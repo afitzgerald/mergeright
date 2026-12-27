@@ -28,6 +28,7 @@ import { createCommands } from "./detail-commands.js";
 import { createDetailMenu } from "./detail-menu.js";
 import { installEvents } from "./detail-events.js";
 import { installPhoneGestures } from "./detail-gestures.js";
+import { threadNeedsResolution } from "./review-thread.js";
 
 // Matches github::REVISION_CHANGED: the pull request moved while it was loading.
 const revisionChanged = "The pull request revision changed. Sync the inbox and try again.";
@@ -741,7 +742,7 @@ export function createDetail({ element, state: shared = createDetailState(), flu
   function commentTargets(file, unresolvedOnly = false) {
     if (!file?.patch) return [];
     const known = new Set((shared.data.threads ?? []).filter(thread =>
-      thread.path === file.path && thread.line && (!unresolvedOnly || !thread.resolved))
+      thread.path === file.path && thread.line && (!unresolvedOnly || threadNeedsResolution(thread, shared.data?.author ?? source().author)))
       .map(thread => `${thread.side ?? "RIGHT"}:${thread.line}`));
     const anchors = new Map();
     for (const pair of patchRows(file, shared.split, shared.hideWhitespace)) {

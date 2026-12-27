@@ -8,6 +8,7 @@ import { filePreviewKind } from "./file-preview.js";
 import { lineTarget } from "./diff-comment.js";
 import { fileTreeRows, stepFile } from "./vendor/hunkwork/index.js";
 import { clearSentDraft, isOpen, resetDraft } from "./detail-model-drafts.js";
+import { threadNeedsResolution } from "./review-thread.js";
 
 // The detail pane's commands: every data-detail action, form submit and keyboard shortcut. They
 // change the shared state and call back into detail.js (the load layer) through `ctx`; each
@@ -338,7 +339,8 @@ export function createCommands(ctx) {
         shared.renderedMarkdown.delete(shared.path);
         diffSearch.clearPosition();
         const target = !shared.commit && commentTargets(searchableFiles().find(file => file.path === shared.path), true)[0];
-        if (!shared.commit && !target && outdatedThreads(shared.path).some(thread => !thread.resolved)) shared.outdatedExpanded.set(shared.path, true);
+        if (!shared.commit && !target && outdatedThreads(shared.path).some(thread =>
+          threadNeedsResolution(thread, shared.data?.author ?? source().author))) shared.outdatedExpanded.set(shared.path, true);
         if (target) session.lastCommentAnchor = target.key;
         await repaint();
         stream.jump(shared.path, target?.row, target?.side);

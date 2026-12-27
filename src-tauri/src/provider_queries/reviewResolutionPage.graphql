@@ -6,7 +6,7 @@ query ReviewResolutionPage($id: ID!, $before: String!) {
       reviewThreads(last: 100, before: $before) {
         totalCount
         pageInfo { hasPreviousPage startCursor }
-        nodes { id isResolved }
+        nodes { id isResolved comments(first: 1) { nodes { author { login } } } }
       }
     }
   }

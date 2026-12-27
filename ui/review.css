@@ -968,6 +968,7 @@ button.reviewer-chip:hover { color: var(--accent); }
 .mobile .detail .thread-labels { display: flex; align-items: center; gap: 6px; font-size: 12px; font-weight: 600; }
 .mobile .detail .thread-label { display: inline-flex; align-items: center; gap: 8px; color: var(--pink); }
 .mobile .detail .thread-label.resolved { color: var(--good); }
+.mobile .detail .thread-label.author-comment { color: var(--muted); }
 .mobile .detail .thread-label .ui-icon { width: 17px; height: 16px; margin-block: -2px; }
 .mobile .detail .thread-label .thread-status { color: inherit; }
 .mobile .detail .thread-comments { display: grid; gap: 6px; }
@@ -1667,6 +1668,7 @@ body:not(.mobile) .detail .diff-row:has(.diff-comment) .diff-number { cursor: po
 .diff-thread > :is(summary, header) .ui-icon { width: 14px; height: 14px; flex: none; }
 .diff-thread.unresolved > header { color: var(--inline-unresolved); }
 .diff-thread.resolved > :is(summary, header) > :is(.ui-icon, .thread-status) { color: var(--inline-resolved); }
+.diff-thread.author-comment > :is(summary, header) > :is(.ui-icon, .thread-status) { color: var(--muted); }
 .diff-thread > :is(summary, header) > :is(.muted, .resolved-summary) { color: var(--inline-secondary); }
 .detail .diff-thread .activity { margin: 0; padding: 2px 0; }
 .detail .diff-thread .activity .review-avatar {
@@ -1949,6 +1951,9 @@ body:not(.mobile) .detail .diff-row:has(.diff-comment) .diff-number { cursor: po
 .desktop .detail .thread-card-line { font-weight: 500; }
 .desktop .detail .thread-card-status { display: inline-flex; align-items: center; gap: 4px; color: var(--pink); font-weight: 600; }
 .desktop .detail .thread-card-status.resolved { color: var(--good); }
+.desktop .detail .thread-card.author-comment .thread-card-status { color: var(--muted); }
+.detail .author-threads { display: grid; gap: 8px; max-width: none; }
+.detail .author-threads h3 { margin: 0; }
 .desktop .detail .thread-card-status .ui-icon { width: 11px; height: 10px; }
 .desktop .detail .thread-card-outdated { font-weight: 600; }
 .desktop .detail .thread-card > summary small { color: var(--muted); font-size: 10px; }

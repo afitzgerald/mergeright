@@ -1745,7 +1745,7 @@ for (const platform of ["desktop", "mobile"]) {
 
   test(platform + " keeps outdated comments reachable and hides other files' threads", async () => {
     const thread = (id, path, resolved) => ({id, path, resolved, line:null, outdated:true,
-      comments:[{author:"a", body:"Check the old line", diffHunk:"-<old>"}]});
+      comments:[{author:"reviewer", body:"Check the old line", diffHunk:"-<old>"}]});
     const threads = [thread("one", "a.rs", false), thread("two", "a.rs", true), thread("other", "b.rs", false)];
     const open = detailScreen(platform, "files", false, async action => action === "detail" ? {
       pr:{id:"p",author:"a"}, preferences:{firstDetailTab:"files"}, files:[{path:"a.rs", patch:"@@ -1 +1 @@\n context"}], threads,
