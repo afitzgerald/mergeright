@@ -1,6 +1,7 @@
 // Pure helpers shared by detail.js (legacy renderer) and the Vue detail sections. They take the
 // detail state (ui/detail-state.js) as an argument, so Node tests can run them without Vue.
 import { escape, login, sizedAvatar } from "./markup.js";
+import { threadNeedsResolution } from "./review-thread.js";
 
 export const tierIcons = ["merge", "conflict", "cross", "history", "bubble", "personPlus", "overdue", "clock", "eye", "more"];
 export const tierNames = [
@@ -170,7 +171,7 @@ export function tabEntries(state) {
   const current = visibleTab(state);
   const entries = [];
   if (hasTicket(state)) entries.push({ id: "ticket", title: "Linear" });
-  const threads = (data?.threads ?? []).filter((thread) => !thread.resolved).length;
+  const threads = (data?.threads ?? []).filter(thread => threadNeedsResolution(thread, data?.author ?? pr.author)).length;
   const requested = outstandingChangeRequests(data?.reviews ?? []).length > 0 ||
     !data?.reviews?.length && /^changes_requested$/i.test(data?.reviewDecision ?? pr.reviewDecision ?? "");
   entries.push({ id: "conversation", title: "Conversation", requested, threads });

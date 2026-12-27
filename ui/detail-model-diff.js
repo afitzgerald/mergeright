@@ -4,6 +4,8 @@
 import { filePreviewKind } from "./file-preview.js";
 import { changeGroups } from "./vendor/hunkwork/index.js";
 import { fileList, isFolded, reviewingChanges, scopedFiles } from "./detail-model-files.js";
+import { source } from "./detail-model.js";
+import { threadNeedsResolution } from "./review-thread.js";
 
 export const outdatedThreads = (state, path) => (state.data?.threads ?? []).filter(thread =>
   thread.path === path && thread.subjectType !== "FILE" && (thread.outdated || !thread.line));
@@ -92,7 +94,7 @@ export function outdatedSummary(state, path) {
   if (state.commit) return;
   const threads = outdatedThreads(state, path);
   if (!threads.length) return;
-  const unresolved = threads.filter(thread => !thread.resolved).length;
+  const unresolved = threads.filter(thread => threadNeedsResolution(thread, state.data?.author ?? source(state).author)).length;
   const count = threads.length;
   return { threads, unresolved, title: `${count} comment${count === 1 ? "" : "s"} on ${state.mobile ? "changed code" : "code that has since changed"}` };
 }

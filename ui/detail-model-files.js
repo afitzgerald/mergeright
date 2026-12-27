@@ -49,7 +49,7 @@ export function scopedFiles(state) {
 }
 
 export function fileListInfo(state, files) {
-  const unresolved = countFileThreads(state.data?.threads);
+  const unresolved = countFileThreads(state.data?.threads, state.data?.author ?? source(state).author);
   const reports = state.indicators;
   const inferred = filesNamedByChecks(files, reports.failures.filter(report =>
     !diagnosticFor(state, report.checkId)?.value?.annotations?.length));

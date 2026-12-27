@@ -864,6 +864,29 @@ mod tests {
         gql(preflight_data())
     }
 
+    #[tokio::test]
+    #[ignore = "binds a local HTTP fixture server"]
+    async fn preflight_keeps_the_pr_authors_thread_when_github_requires_resolution() {
+        let mut data = preflight_data();
+        data["repository"]["pullRequest"]["mergeStateStatus"] = json!("BLOCKED");
+        data["repository"]["pullRequest"]["reviewThreads"] = json!({
+            "totalCount": 1, "pageInfo": {"hasPreviousPage": false},
+            "nodes": [{"id": "thread", "isResolved": false}]
+        });
+        let rules = json!([{"type": "pull_request", "parameters": {
+            "required_review_thread_resolution": true
+        }}]);
+        let (github, server) = replay_routed(vec![
+            (PREFLIGHT, gql(data)), ("rules/branches", (200, "", rules.to_string()))
+        ]);
+        let pr = PullRequest { author: "author".into(), ..fixture() };
+        let (fresh, _) = github.merge_preflight(&pr, &account()).await.unwrap();
+        assert_eq!(fresh.unresolved_threads, 1);
+        assert_eq!(fresh.requires_resolving_threads, Some(true));
+        assert_eq!(crate::triage::merge_status(&fresh)["reasons"], json!(["1 unresolved thread"]));
+        assert_eq!(server.join().unwrap().len(), 2);
+    }
+
     // Keys for `replay_routed`: the preflight and the merge scope run concurrently.
     const PREFLIGHT: &str = "MergePreflight";
     const FIELDS: &str = "PullFields";

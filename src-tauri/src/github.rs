@@ -2000,7 +2000,7 @@ async fn load_inbox_rows(
         // for the rows where a zero could change the author's next action.
         if pr.mine && pr.changes_addressed && pr.unresolved_threads == 0 && pr.unresolved_count_is_partial {
             if let Some(unresolved) = optional_inbox_data(
-                github.complete_thread_resolution(&pr, &node["reviewThreads"], 1).await,
+                github.complete_thread_resolution(&pr, &node["reviewThreads"], 1, false).await,
             )?.flatten() {
                 pr.unresolved_threads = unresolved;
                 pr.unresolved_count_is_partial = false;
@@ -2050,12 +2050,21 @@ fn has_more_nodes(connection: &Value, loaded: usize) -> bool {
         || connection["totalCount"].as_u64().is_some_and(|total| total > loaded as u64)
 }
 
+fn thread_needs_resolution(thread: &Value, author: &str) -> bool {
+    if thread["isResolved"] == true {
+        return false;
+    }
+    let opener = text(&thread["comments"]["nodes"][0]["author"]["login"]);
+    opener.is_empty() || author.is_empty() || !opener.eq_ignore_ascii_case(author)
+}
+
 impl GitHub<'_> {
     async fn complete_thread_resolution(
         &self,
         pr: &PullRequest,
         first: &Value,
         max_extra_pages: usize,
+        include_author_threads: bool,
     ) -> Result<Option<u32>, ProviderFailure> {
         let Some(total) = first["totalCount"].as_u64() else { return Ok(None) };
         let mut page = first.clone();
@@ -2073,7 +2082,8 @@ impl GitHub<'_> {
                 if !threads.insert(id.to_owned()) {
                     return Ok(None);
                 }
-                unresolved += u32::from(!resolved);
+                unresolved += u32::from(!resolved
+                    && (include_author_threads || thread_needs_resolution(thread, &pr.author)));
             }
             if page["pageInfo"]["hasPreviousPage"] == false {
                 return Ok((threads.len() as u64 == total).then_some(unresolved));
@@ -2324,7 +2334,7 @@ fn map_pull_request(
     let threads = nodes(&node["reviewThreads"]);
     let unresolved = threads
         .iter()
-        .filter(|thread| thread.is_object() && !flag(&thread["isResolved"]))
+        .filter(|thread| thread.is_object() && thread_needs_resolution(thread, author))
         .count() as u32;
     let mut askers: Vec<_> = standing
         .iter()
@@ -3151,7 +3161,7 @@ impl GitHub<'_> {
             && fresh.requires_resolving_threads == Some(true)
             && fresh.unresolved_count_is_partial
         {
-            let count = self.complete_thread_resolution(pr, threads, 10).await.map_err(|error| error.message)?;
+            let count = self.complete_thread_resolution(pr, threads, 10, true).await.map_err(|error| error.message)?;
             fresh.unresolved_threads = count.ok_or("GitHub did not return all review threads. Check the remaining threads before merging.")?;
             fresh.unresolved_count_is_partial = false;
         }
@@ -5561,6 +5571,41 @@ mod tests {
         assert!(!complete.unresolved_count_is_partial);
         assert_eq!(complete.unresolved_threads, 1);
         assert!(!complete.awaiting_rereview);
+    }
+
+    #[test]
+    fn author_started_threads_do_not_need_resolution() {
+        let account = Account { id: "one".into(), ..Default::default() };
+        let thread = |login: Option<&str>, resolved| json!({
+            "isResolved": resolved,
+            "comments": {"nodes": [{"author": {"login": login}}]}
+        });
+        let own = thread(Some("AUTHOR"), false);
+        let reviewer = thread(Some("reviewer"), false);
+        assert!(!thread_needs_resolution(&own, "author"));
+        assert!(thread_needs_resolution(&reviewer, "author"));
+        assert!(thread_needs_resolution(&thread(None, false), "author"));
+        assert!(!thread_needs_resolution(&thread(Some("reviewer"), true), "author"));
+
+        let pull = json!({
+            "id": "pr", "author": {"login": "author"},
+            "reviewThreads": {"totalCount": 2, "pageInfo": {"hasPreviousPage": false},
+                "nodes": [own, reviewer]}
+        });
+        let mapped = map_pull_request(&pull, &account, "author", false, false, None, &HashMap::new());
+        assert_eq!(mapped.unresolved_threads, 1);
+        assert!(!mapped.unresolved_count_is_partial);
+
+        let mut own_only = pull;
+        own_only["state"] = json!("OPEN");
+        own_only["reviewThreads"]["totalCount"] = json!(1);
+        own_only["reviewThreads"]["nodes"].as_array_mut().unwrap().pop();
+        let mapped = map_pull_request(&own_only, &account, "author", false, false, None, &HashMap::new());
+        assert_eq!(mapped.unresolved_threads, 0);
+        let prs = [mapped];
+        let accounts = [account];
+        let ranked = crate::triage::rank(&prs, &crate::model::Preferences::default(), &accounts, 100);
+        assert_ne!(ranked[0].tier, 4, "the author's own thread is not a comment-resolution task");
     }
 
     fn inbox_page_fixture(first: usize, size: usize, total: usize, cursor: Option<&str>) -> Value {

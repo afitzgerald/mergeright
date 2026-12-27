@@ -2,6 +2,7 @@
 // (ui/detail-state.js), so Node tests can read it without Vue.
 import { activityDate, checkState, failingCheck, hasFailingChecks, hasTicket, outstandingChangeRequests, relativeAge, source } from "./detail-model.js";
 import { escape, externalLink, login } from "./markup.js";
+import { threadNeedsResolution } from "./review-thread.js";
 
 const graphemes = new Intl.Segmenter();
 
@@ -100,9 +101,11 @@ export function conversationView(state) {
   const requestIds = new Set(requests.map(review => review.id).filter(Boolean));
   const threads = data.threads ?? [];
   const unpinned = threads.filter(thread => !requestIds.has(thread.comments?.[0]?.reviewId));
-  const pending = unpinned.filter(thread => !thread.resolved).sort(mobile
+  const author = login(data.author ?? pr.author);
+  const pending = unpinned.filter(thread => threadNeedsResolution(thread, author)).sort(mobile
     ? (a, b) => activityDate(a.comments?.[0]) - activityDate(b.comments?.[0])
     : (a, b) => String(a.path ?? "General").localeCompare(b.path ?? "General") || (a.line ?? 0) - (b.line ?? 0));
+  const authorThreads = unpinned.filter(thread => !thread.resolved && !threadNeedsResolution(thread, author));
   const settled = unpinned.filter(thread => thread.resolved);
   const canQuote = mobile || !/merged|closed/i.test(data.state ?? pr.state ?? "");
   const renderedReplies = new Set();
@@ -144,7 +147,6 @@ export function conversationView(state) {
   for (const entry of timeline) if (entry.commits) entry.row = commitRow(entry.commits, mobile);
 
   const body = data.body || pr.body;
-  const author = login(data.author ?? pr.author);
   const errors = Object.entries(data.errors ?? {}).filter(([section]) => section !== "securityAlerts").map(([, failure]) => failure);
   if (data.linearError && !hasTicket(state)) errors.push(data.linearError);
   const longBody = Boolean(body && isLongDescription(body));
@@ -154,7 +156,7 @@ export function conversationView(state) {
     phoneFailures: mobile && Boolean(hasFailingChecks(state, pr)),
     failedChecks: failed, pinned, pending, groups: threadsByFile(pending),
     conflict: pr.conflicted ? pr.baseRef ?? "the base branch" : undefined,
-    timeline, settled, showingResolved: state.showingResolved,
+    timeline, authorThreads, settled, showingResolved: state.showingResolved,
     resolvedLabel: `${settled.length} resolved ${settled.length === 1 ? "thread" : "threads"}`,
     pages: Object.keys(data.conversationPages ?? {}).map(section => conversationControl(state, section) && { section, ...conversationControl(state, section) }).filter(Boolean),
     errors: errors.map(item => item.message ?? item),

@@ -13,7 +13,7 @@ import { canResolveThread, pageControl } from "../detail-model-conversation.js";
 // Threads inside a diff are still drawn by detail.js.
 const props = defineProps({
   state: { type: Object, required: true }, thread: { type: Object, required: true },
-  variant: { type: String, default: "card" }, expanded: Boolean,
+  variant: { type: String, default: "card" }, expanded: Boolean, nonBlocking: Boolean,
 });
 
 const comments = computed(() => props.thread.comments ?? []);
@@ -23,16 +23,18 @@ const canReply = computed(() => props.thread.viewerCanReply !== false);
 const more = computed(() => pageControl(props.thread.commentsPage, "replies"));
 const resolveTitle = computed(() => props.thread.resolved ? "Unresolve" : "Resolve");
 const resolveAction = computed(() => props.thread.resolved ? "unresolveThread" : "resolveThread");
-const where = computed(() => props.thread.subjectType === "FILE" ? "File comment" : props.thread.line ? `Line ${lineLabel(props.thread)}` : "Thread");
+const where = computed(() => props.nonBlocking && props.thread.path
+  ? `${props.thread.path}${props.thread.line ? `:${lineLabel(props.thread)}` : ""}`
+  : props.thread.subjectType === "FILE" ? "File comment" : props.thread.line ? `Line ${lineLabel(props.thread)}` : "Thread");
 const age = value => relativeAge(value, false, props.state.mobile);
 const preview = computed(() => (first.value?.body ?? "").replace(/[*_`]/g, "").replace(/\s+/g, " "));
 </script>
 
 <template>
-  <details v-if="variant === 'card'" :class="['thread-card', thread.resolved ? 'resolved' : 'unresolved']" :open="expanded">
+  <details v-if="variant === 'card'" :class="['thread-card', thread.resolved ? 'resolved' : nonBlocking ? 'author-comment' : 'unresolved']" :open="expanded">
     <summary><Raw :html="icon('chevron', '', 'chevron.right')" /><span class="thread-card-line">{{ where }}</span>
       <span v-if="thread.resolved" class="thread-card-status resolved"><Raw :html="icon('done', '', 'checkmark.circle.fill')" />Resolved</span>
-      <span v-else class="thread-card-status"><Raw :html="icon('bubble', '', 'bubble.left.fill')" />Unresolved</span>
+      <span v-else class="thread-card-status"><Raw :html="icon('bubble', '', 'bubble.left.fill')" />{{ nonBlocking ? "Comment" : "Unresolved" }}</span>
       <span v-if="thread.outdated" class="muted thread-card-outdated">Outdated</span><small>{{ comments.length }} {{ comments.length === 1 ? "comment" : "comments" }}</small>
       <span v-if="first" class="thread-card-preview">{{ preview }}</span></summary>
     <div class="thread-card-body">
@@ -49,12 +51,12 @@ const preview = computed(() => (first.value?.body ?? "").replace(/[*_`]/g, "").r
       </form>
       <button v-if="canResolveThread(thread)" class="secondary" type="button" :data-detail="resolveAction" :data-value="thread.id">{{ resolveTitle }}</button></div>
   </details>
-  <article v-else :class="['thread', 'phone-thread', thread.resolved ? 'resolved' : 'unresolved']">
+  <article v-else :class="['thread', 'phone-thread', thread.resolved ? 'resolved' : nonBlocking ? 'author-comment' : 'unresolved']">
     <button v-if="thread.path" type="button" class="thread-path" data-detail="file" :data-value="thread.path">
       <span>{{ thread.path }}{{ thread.line ? `:${lineLabel(thread)}` : "" }}</span><Raw :html="icon('chevron')" /></button>
     <div class="thread-labels">
       <span v-if="thread.resolved" class="thread-label resolved"><Raw :html="icon('doneFilled', '', 'checkmark.circle.fill')" /><span class="thread-status">Resolved</span></span>
-      <span v-else class="thread-label unresolved"><Raw :html="icon('bubble', '', 'bubble.left.fill')" /><span class="thread-status">Unresolved</span></span>
+      <span v-else :class="['thread-label', nonBlocking ? 'author-comment' : 'unresolved']"><Raw :html="icon('bubble', '', 'bubble.left.fill')" /><span class="thread-status">{{ nonBlocking ? "Comment" : "Unresolved" }}</span></span>
       <span v-if="thread.outdated" class="muted">Outdated</span></div>
     <div class="thread-comments">
       <div v-for="(item, index) in comments" :key="item.id ?? index" class="thread-comment">

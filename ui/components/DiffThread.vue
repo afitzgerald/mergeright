@@ -3,7 +3,8 @@ import { computed } from "vue";
 import { Raw } from "./Raw.js";
 import { icon } from "../icons.js";
 import { markdown, externalLink, dateLabel, label } from "../markup.js";
-import { avatar } from "../detail-model.js";
+import { avatar, source } from "../detail-model.js";
+import { threadNeedsResolution } from "../review-thread.js";
 import { lineLabel } from "../diff-comment.js";
 import { authorMonogram, canResolveThread, commentAuthor, inlineCommentTime } from "../detail-model-conversation.js";
 
@@ -22,6 +23,8 @@ const displayNames = computed(() => !mobile.value && props.inDiff);
 const canReply = computed(() => props.reply && props.thread.viewerCanReply !== false);
 const draft = computed(() => props.state.replyDraft(props.thread.id));
 const first = computed(() => props.thread.comments?.[0]);
+const authorComment = computed(() => !props.thread.resolved &&
+  !threadNeedsResolution(props.thread, props.state.data?.author ?? source(props.state).author));
 const fixedCard = computed(() => props.fixed || props.inDiff && (!props.thread.resolved || props.inSheet));
 const open = computed(() => !fixedCard.value && (!props.thread.resolved || props.expanded));
 const resolvedSummary = computed(() => first.value
@@ -41,14 +44,14 @@ const face = item => avatar(author(item), displayNames.value ? authorMonogram(au
 
 <template>
   <component :is="fixedCard ? 'article' : 'details'" :data-thread-anchor="anchor"
-    :class="['thread', { 'diff-thread': inDiff }, thread.resolved ? 'resolved' : 'unresolved']"
+    :class="['thread', { 'diff-thread': inDiff }, thread.resolved ? 'resolved' : authorComment ? 'author-comment' : 'unresolved']"
     :data-resolved-thread="inDiff && !fixedCard ? thread.id : undefined" :open="fixedCard ? undefined : open">
     <component :is="fixedCard ? 'header' : 'summary'">
       <Raw v-if="inDiff" :html="icon(thread.resolved ? 'done' : 'bubble', '', thread.resolved ? 'checkmark.circle.fill' : 'bubble.left.fill')" />
       <span v-if="inDiff && !fixedCard" class="resolved-summary">{{ resolvedSummary }}</span>
       <span v-if="!inDiff">{{ pathLabel }}</span>
       <span v-if="inDiff && thread.subjectType === 'FILE'">File comment</span>
-      <span class="thread-status">{{ thread.resolved ? "Resolved" : "Unresolved" }}</span>
+      <span class="thread-status">{{ thread.resolved ? "Resolved" : authorComment ? "Comment" : "Unresolved" }}</span>
       <template v-if="showOutdated && thread.outdated"> <span class="muted">Outdated</span></template>
     </component>
     <div class="thread-body">

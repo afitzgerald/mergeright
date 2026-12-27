@@ -88,6 +88,20 @@ test("the phone conversation lists blockers, the counted history and the folded 
 for (const [platform, profile] of Object.entries(platforms)) test.describe(platform, () => {
   test.use(profile);
 
+  test("the PR author's open comment stays in the conversation without a resolution blocker", async ({ page }) => {
+    const own = { id: "author-note", resolved: false, path: "notes.md", line: 2,
+      comments: [{ id: "note", author: "AUTHOR", body: "Follow-up work is planned." }] };
+    await open(page, profile.isMobile ? "mobile" : "desktop", { ...detail, reviews: [], threads: [own] });
+    const pane = page.locator("#detail .review-content");
+    await expect(pane.locator(".unresolved-threads, .review-block:has(> h3:text-is('Unresolved threads (1)'))")).toHaveCount(0);
+    await expect(pane.locator(".author-threads")).toContainText("Author comments");
+    await expect(pane.locator(".author-comment .thread-status, .author-comment .thread-card-status")).toHaveText("Comment");
+    if (profile.isMobile) await expect(pane.locator(".author-threads .thread-path")).toContainText("notes.md:2");
+    else await expect(pane.locator(".author-threads .thread-card-line")).toHaveText("notes.md:2");
+    await expect(page.locator(".tab-indicator")).toHaveCount(0);
+    if (process.env.AUTHOR_COMMENT_SHOT && platform === "Mac") await pane.locator(".author-threads").screenshot({ path: process.env.AUTHOR_COMMENT_SHOT });
+  });
+
   test("the conversation shows and enlarges screenshots in expandable tables", async ({ page }) => {
     const assets = "https://github.com/user-attachments/assets";
     const body = [

@@ -11,6 +11,14 @@ and reuse `web/dist/` for Cargo and test-only edits.
   and Android profiles in each engine. Check native integrations on the affected
   platforms and report those results separately from browser profiles.
 
+## Shared features across platforms
+
+Implement behavior shared across platforms in shared code. Do not add a Mac,
+Windows, Ubuntu, iPhone or Android branch for behavior that applies to all of
+them. Desktop and phone branches may handle different layouts and controls.
+Use a platform branch only when a native API, WebView behavior or platform
+convention requires it. Test shared behavior on every platform profile.
+
 ## Pull requests
 
 When opening a pull request, follow [Pull request titles are release notes](CONTRIBUTING.md#pull-request-titles-are-release-notes).
