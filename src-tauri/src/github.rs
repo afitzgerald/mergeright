@@ -2000,7 +2000,7 @@ async fn load_inbox_rows(
         // for the rows where a zero could change the author's next action.
         if pr.mine && pr.changes_addressed && pr.unresolved_threads == 0 && pr.unresolved_count_is_partial {
             if let Some(unresolved) = optional_inbox_data(
-                github.complete_thread_resolution(&pr, &node["reviewThreads"], 1).await,
+                github.complete_thread_resolution(&pr, &node["reviewThreads"], 1, false).await,
             )?.flatten() {
                 pr.unresolved_threads = unresolved;
                 pr.unresolved_count_is_partial = false;
@@ -2064,6 +2064,7 @@ impl GitHub<'_> {
         pr: &PullRequest,
         first: &Value,
         max_extra_pages: usize,
+        include_author_threads: bool,
     ) -> Result<Option<u32>, ProviderFailure> {
         let Some(total) = first["totalCount"].as_u64() else { return Ok(None) };
         let mut page = first.clone();
@@ -2081,7 +2082,8 @@ impl GitHub<'_> {
                 if !threads.insert(id.to_owned()) {
                     return Ok(None);
                 }
-                unresolved += u32::from(!resolved && thread_needs_resolution(thread, &pr.author));
+                unresolved += u32::from(!resolved
+                    && (include_author_threads || thread_needs_resolution(thread, &pr.author)));
             }
             if page["pageInfo"]["hasPreviousPage"] == false {
                 return Ok((threads.len() as u64 == total).then_some(unresolved));
@@ -3133,7 +3135,7 @@ impl GitHub<'_> {
         let threads = &item["reviewThreads"];
         fresh.unresolved_threads = nodes(threads)
             .iter()
-            .filter(|thread| thread_needs_resolution(thread, &pr.author))
+            .filter(|thread| thread["isResolved"] == false)
             .count() as u32;
         fresh.unresolved_count_is_partial = !threads["totalCount"].is_u64()
             || has_more_nodes(threads, nodes(threads).iter().filter(|thread| thread["isResolved"].is_boolean()).count());
@@ -3159,7 +3161,7 @@ impl GitHub<'_> {
             && fresh.requires_resolving_threads == Some(true)
             && fresh.unresolved_count_is_partial
         {
-            let count = self.complete_thread_resolution(pr, threads, 10).await.map_err(|error| error.message)?;
+            let count = self.complete_thread_resolution(pr, threads, 10, true).await.map_err(|error| error.message)?;
             fresh.unresolved_threads = count.ok_or("GitHub did not return all review threads. Check the remaining threads before merging.")?;
             fresh.unresolved_count_is_partial = false;
         }

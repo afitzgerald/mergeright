@@ -179,7 +179,7 @@ pub struct PullRequest {
     pub additions: u32,
     pub deletions: u32,
     pub changed_files: u32,
-    // Open review threads whose first comment was not written by the PR author.
+    // Inbox counts exclude author-started threads; merge preflight counts all open threads.
     pub unresolved_threads: u32,
     pub comment_count: u32,
     pub updated: i64,

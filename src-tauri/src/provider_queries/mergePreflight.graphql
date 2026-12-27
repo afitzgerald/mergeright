@@ -7,7 +7,7 @@ query MergePreflight($owner: String!, $name: String!, $number: Int!, $id: ID!) {
       reviewThreads(last: 100) {
         totalCount
         pageInfo { hasPreviousPage startCursor }
-        nodes { id isResolved comments(first: 1) { nodes { author { login } } } }
+        nodes { id isResolved }
       }
       commits(last: 1) {
         nodes { commit { ...MergeChecks } }

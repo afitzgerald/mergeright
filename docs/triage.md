@@ -141,8 +141,9 @@ rules 11 and 12 supply a reason when no more specific blocker was found.
   is empty or `none` and approvals are not known to be unneeded. `approvals_required` is
   `Some(false)` only when the app read the branch rules and they require none. Unknown keeps
   "ready means approved".
-- **Unresolved threads** counts only threads started by someone other than the PR author.
-  It blocks only when the ruleset requires resolving them
+- **Unresolved threads** in the inbox counts only threads started by someone other than the
+  PR author. Fresh merge preflight counts every open thread because GitHub's branch rule can
+  require all conversations to be resolved. It blocks only when the ruleset requires resolution
   (`requires_resolving_threads == Some(true)`). A partial thread count cannot establish
   that all requested changes are fixed and the PR is waiting for re-review.
 - The merge decision uses required checks on the test merge revision when applicable, and waits
