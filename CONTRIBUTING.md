@@ -63,16 +63,16 @@ response mapping, caches. Trivial code needs none.
 ## Hunkwork
 
 MergeRight vendors Hunkwork
-[`v0.2.0`](https://github.com/afitzgerald/hunkwork/releases/tag/v0.2.0).
-The Rust files come from tag commit `e5a26dca671b5e14da80089a85917aa2ff3253e4`.
+[`v0.2.1`](https://github.com/afitzgerald/hunkwork/releases/tag/v0.2.1).
+The Rust files come from tag commit `e7c73df5638c7ec190583d891c8387948b1dda24`.
 The web files come from the release tarball, with SHA-256
-`dfb312de31971e8e210e5881eeac6dd35d7932913cc45dd1ee37fb35353e4778`.
+`05c9714f993acd09cd433bc500f0e17d4b4f256e1354736cae88521941a28802`.
 Normal builds use these copies directly.
 
 To update, run this from the MergeRight root with the desired release tag:
 
 ```sh
-tag=v0.2.0
+tag=v0.2.1
 asset="afitzgerald-hunkwork-web-${tag#v}.tgz"
 scratch=$(mktemp -d)
 git clone --depth 1 --branch "$tag" https://github.com/afitzgerald/hunkwork.git "$scratch/hunkwork" &&
