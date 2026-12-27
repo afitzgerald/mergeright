@@ -96,6 +96,8 @@ for (const [platform, profile] of Object.entries(platforms)) test.describe(platf
     await expect(pane.locator(".unresolved-threads, .review-block:has(> h3:text-is('Unresolved threads (1)'))")).toHaveCount(0);
     await expect(pane.locator(".author-threads")).toContainText("Author comments");
     await expect(pane.locator(".author-comment .thread-status, .author-comment .thread-card-status")).toHaveText("Comment");
+    if (profile.isMobile) await expect(pane.locator(".author-threads .thread-path")).toContainText("notes.md:2");
+    else await expect(pane.locator(".author-threads .thread-card-line")).toHaveText("notes.md:2");
     await expect(page.locator(".tab-indicator")).toHaveCount(0);
     if (process.env.AUTHOR_COMMENT_SHOT && platform === "Mac") await pane.locator(".author-threads").screenshot({ path: process.env.AUTHOR_COMMENT_SHOT });
   });

@@ -23,7 +23,9 @@ const canReply = computed(() => props.thread.viewerCanReply !== false);
 const more = computed(() => pageControl(props.thread.commentsPage, "replies"));
 const resolveTitle = computed(() => props.thread.resolved ? "Unresolve" : "Resolve");
 const resolveAction = computed(() => props.thread.resolved ? "unresolveThread" : "resolveThread");
-const where = computed(() => props.thread.subjectType === "FILE" ? "File comment" : props.thread.line ? `Line ${lineLabel(props.thread)}` : "Thread");
+const where = computed(() => props.nonBlocking && props.thread.path
+  ? `${props.thread.path}${props.thread.line ? `:${lineLabel(props.thread)}` : ""}`
+  : props.thread.subjectType === "FILE" ? "File comment" : props.thread.line ? `Line ${lineLabel(props.thread)}` : "Thread");
 const age = value => relativeAge(value, false, props.state.mobile);
 const preview = computed(() => (first.value?.body ?? "").replace(/[*_`]/g, "").replace(/\s+/g, " "));
 </script>

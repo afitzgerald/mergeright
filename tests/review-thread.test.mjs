@@ -8,6 +8,7 @@ test("only other people's open threads need resolution", () => {
   const reviewer = { path: "code.rs", comments: [{ author: "reviewer" }, { author: "author" }] };
   const unknown = { path: "code.rs", comments: [] };
   assert.equal(threadNeedsResolution(own, "author"), false);
+  assert.equal(threadNeedsResolution(own, { login: "author" }), false);
   assert.equal(threadNeedsResolution(reviewer, "author"), true);
   assert.equal(threadNeedsResolution(unknown, "author"), true);
   assert.equal(threadNeedsResolution({ ...reviewer, resolved: true }, "author"), false);
