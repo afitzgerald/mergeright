@@ -2,7 +2,14 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
 import { createDetail } from "../ui/detail.js";
-import { authorMonogram, commentAuthor, conversationView, inlineCommentTime } from "../ui/detail-model-conversation.js";
+import { authorMonogram, commentAuthor, commitRow, conversationView, inlineCommentTime } from "../ui/detail-model-conversation.js";
+
+test("commit authors use account identity and incomplete groups omit the count", () => {
+  const commits = ["ada", "ADA", "other"].map(login => ({ author: { name: "Same name", user: { login } } }));
+  assert.equal(commitRow(commits, false).authorCount, 2);
+  assert.equal(commitRow(commits, true).authorCount, 2);
+  assert.equal(commitRow([...commits, {}], false).authorCount, undefined);
+});
 import { composerHeading } from "../ui/diff-comment.js";
 import { checksView, rankBadge, rankLines, relativeAge, source, tabEntries, ticketSnapshot } from "../ui/detail-model.js";
 import { emptyFileList, fileListView, fileStepperView, filesNotice, isTestFile, reviewingChanges, scopeBanner, scopedFiles } from "../ui/detail-model-files.js";

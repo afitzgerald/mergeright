@@ -56,17 +56,28 @@ export function eventRow(item, mobile) {
   }
 }
 
-// A group of consecutive pushes: one commit is a line, several are a disclosure.
+// Consecutive commits are a display group. GitHub gives us their authors,
+// but no push boundary or pusher.
 export function commitRow(commits, mobile) {
-  const first = commits[0];
-  const author = typeof first.author === "string" ? first.author
-    : (!mobile && first.author?.name) || first.author?.user?.login || first.author?.login || first.author?.name;
-  return {
-    author, avatarUrl: first.author?.avatarUrl ?? first.author?.user?.avatarUrl, createdAt: first.createdAt,
-    commits: commits.map(commit => ({
+  const authors = new Set();
+  const items = commits.map(commit => {
+    const actor = commit.author;
+    const handle = typeof actor === "string" ? actor : actor?.user?.login || actor?.login;
+    const author = (!mobile && actor?.name) || handle || actor?.name;
+    if (author) authors.add(handle ? `login:${handle.toLowerCase()}` : `name:${author}`);
+    return {
+      author, avatarUrl: actor?.avatarUrl ?? actor?.user?.avatarUrl,
       sha: (commit.sha ?? commit.oid ?? "").slice(0, 7),
       subject: String(commit.messageHeadline ?? commit.message ?? "").split("\n")[0],
-    })),
+    };
+  });
+  const complete = items.every(item => item.author);
+  const singleAuthor = complete && authors.size === 1;
+  return {
+    commits: items, createdAt: commits.at(-1).createdAt,
+    author: singleAuthor ? items[0].author : undefined,
+    avatarUrl: singleAuthor ? items[0].avatarUrl : undefined,
+    authorCount: complete ? authors.size : undefined,
   };
 }
 

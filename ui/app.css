@@ -449,6 +449,16 @@ button.saved-filter-choice:hover { background: var(--hover); }
 .row-number, .row-meta { color: var(--muted); font-size: 11px; line-height: 12px; }
 .row-number { flex: none; margin-left: 4px; padding-top: 3px; font-variant-numeric: tabular-nums; }
 .row-meta { min-height: 7px; }
+.forward-merge {
+  display: inline-flex; align-items: center; gap: 4px; flex: none;
+  color: color-mix(in srgb, var(--accent) 70%, var(--text));
+  background: color-mix(in srgb, var(--accent) 14%, transparent);
+  padding: 3px 8px; border-radius: 20px; font: 600 12px/16px var(--ui-font); white-space: nowrap;
+}
+.forward-merge .ui-icon { width: 14px; height: 14px; }
+.row .forward-merge { font-size: 11px; line-height: 14px; padding: 1px 5px; }
+.window-active .rows:has(:focus-visible) .row[aria-current="true"] .forward-merge { color: white; background: #fff2; }
+.phone-header .header-line:has(.forward-merge) { flex-wrap: wrap; }
 .row-meta time, .stack-badge, .row-corner-item { white-space: nowrap; flex: none; font-variant-numeric: tabular-nums; }
 .grow { flex: 1; min-width: 0; }
 .stack-badge, .row-corner-item { display: inline-flex; align-items: center; gap: 2px; }
