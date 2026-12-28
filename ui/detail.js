@@ -322,6 +322,9 @@ export function createDetail({ element, state: shared = createDetailState(), flu
         }
         const changedTicket = row && row.ticketUrl !== loadedSummary?.ticketUrl;
         const changedBucket = mobile && row?.bucket && row.bucket !== loadedSummary?.bucket;
+        // Another approval can leave both the commit and GitHub's overall decision unchanged.
+        const changedReviews = row && ["reviewCount", "reviewerCount", "reviewDecision", "hasApprovedReview"]
+          .some(key => row[key] !== loadedSummary?.[key]);
         const changedConflict = typeof row?.conflicted === "boolean" && row.conflicted !== current?.conflicted;
         const changedPathRules = row && JSON.stringify(row.pathRules ?? []) !== JSON.stringify(shared.summary?.pathRules ?? []);
         // The app calls this on every poll. A queued row takes the row's merge state when it
@@ -345,7 +348,7 @@ export function createDetail({ element, state: shared = createDetailState(), flu
           syncInboxConflict();
         }
         if (changedPathRules) shared.summary = row;
-        if ((changedTicket || changedBucket) && shared.data && !shared.busy && !shared.loading &&
+        if ((changedTicket || changedBucket || changedReviews) && shared.data && !shared.busy && !shared.loading &&
             !element.querySelector(formInteraction)) {
           shared.summary = row;
           await load();

@@ -24,7 +24,7 @@ const fixture = `
   const pr = { id: "pr", repo: "acme/widgets", number: 482, title: "Cache the review queue between syncs",
     author: "ada", authorDisplayName: "Ada Lovelace", updated: now - 7200, headRef: "ada/queue-cache", baseRef: "main",
     state: "open", tier: 4, bucket: "needsMyReview", checks: "failure", updatedSha: "abc123", changedFiles: 3,
-    additions: 120, deletions: 34, viewerDidAuthor: false, viewerCanReview: true };
+    additions: 120, deletions: 34, viewerDidAuthor: false, viewerCanReview: true, ...window.initialRow };
   const checks = [
     { id: "lint", name: "lint", state: "success", workflow: "CI", kind: "checkRun", startedAt: stamp, completedAt: "2026-01-01T00:00:42Z" },
     { id: "unit", name: "unit tests", state: "failure", workflow: "CI", kind: "checkRun", producer: "github-actions", required: true, url: "https://ci.example.test/runs/7", startedAt: stamp, completedAt: "2026-01-01T00:01:15Z" },
@@ -98,6 +98,39 @@ test("the Vue header, tab strip and checks list render the open pull request", a
 
 for (const [platform, profile] of Object.entries(platforms)) test.describe(platform, () => {
   test.use(profile);
+
+  test("a new approval refreshes the open reviewer list on the same commit", async ({ page }) => {
+    await page.addInitScript(() => {
+      window.initialRow = { reviewCount: 2, reviewerCount: 1, reviewDecision: "approved" };
+      window.reads = 0;
+      window.detailEngine = action => {
+        if (action !== "detail") return;
+        const approved = ++window.reads > 1;
+        return {
+          pr: window.view.state.summary,
+          reviewers: approved ? [] : [{ slug: "owners", name: "Code owners" }],
+          reviews: (approved ? ["Dana", "Kim", "Lee"] : ["Dana", "Kim"])
+            .map(author => ({ author, state: "APPROVED" })),
+        };
+      };
+    });
+    await open(page);
+    if (profile.isMobile) await page.evaluate(() => { window.view.state.tab = "reviewers"; });
+    const people = page.locator(profile.isMobile ? ".reviewer-list-row" : ".reviewer-chip");
+    await expect(people.filter({ hasText: "Code owners" })).toBeVisible();
+    const reads = await page.evaluate(async () => {
+      const row = { ...window.view.state.summary, reviewCount: 3, reviewerCount: 0 };
+      await window.view.open("pr", row);
+      await window.view.open("pr", row);
+      return window.reads;
+    });
+    expect(reads).toBe(2);
+    await expect(people.filter({ hasText: "Code owners" })).toHaveCount(0);
+    await expect(people.filter({ hasText: "Lee" })).toBeVisible();
+    if (process.env.ROSTER_SHOT && platform === "Mac") {
+      await page.locator(".review-header").screenshot({ path: process.env.ROSTER_SHOT });
+    }
+  });
 
   test("Retry clears the pull request's pause before fetching conversation and files", async ({ page, browserName }) => {
     await page.addInitScript(() => {
