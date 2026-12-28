@@ -9,7 +9,7 @@ const iphone = {
 const reviewHeading = "The plan price and the add-on list use different service filters when calculating the bill";
 const reviewBody = `**${reviewHeading}**\n\nPlease add a test.`;
 
-const fixture = platform => `
+const fixture = (platform, overrides) => `
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <link rel="stylesheet" href="/app.css">
 <link rel="stylesheet" href="/review.css">
@@ -28,9 +28,10 @@ const fixture = platform => `
   const base = { id: "base", number: 6, title: "Extract the queue", author: "kim", baseRef: "main", headRef: "kim/queue", checks: "success", reviewDecision: "approved", looksReadyToMerge: true };
   const pr = { id: "pr", repo: "acme/widgets", number: 7, title: "Cache the review queue between syncs",
     author: "ada", authorDisplayName: "Ada Lovelace", updated: now - 7200, headRef: "ada/queue-cache", baseRef: "kim/queue",
-    state: "open", tier: 3, rerequested: true, bucket: "needsMyReview", checks: "failure", updatedSha: "abc123", changedFiles: 3,
+    state: "open", tier: 3, rerequested: true, viewerReviewState: "approved", bucket: "needsMyReview", checks: "failure", updatedSha: "abc123", changedFiles: 3,
     additions: 120, deletions: 34, viewerCanReview: true, stackPosition: 2, stackBase: { id: "base", number: 6 },
-    mergeStatus: { reasons: ["Needs an approving review"], needsApproval: true, showInVerdict: true, verdictIcon: "lock" } };
+    mergeStatus: { reasons: ["Needs an approving review"], needsApproval: true, showInVerdict: true, verdictIcon: "lock" },
+    ...${JSON.stringify(overrides)} };
   const checks = [
     { id: "lint", name: "lint", state: "success", workflow: "CI", kind: "checkRun", startedAt: stamp, completedAt: "2026-01-01T00:00:42Z" },
     { id: "unit", name: "unit tests", state: "failure", workflow: "CI", kind: "checkRun", startedAt: stamp, completedAt: "2026-01-01T00:01:15Z" },
@@ -54,8 +55,8 @@ const fixture = platform => `
   window.opened = view.open("pr", pr, { id: "pr", overview: true });
 </script>`;
 
-async function open(page, platform) {
-  await openFixture(page, fixture(platform));
+async function open(page, platform, overrides = {}) {
+  await openFixture(page, fixture(platform, overrides));
   await page.evaluate(() => window.opened);
 }
 
@@ -155,6 +156,38 @@ test.describe("the stack on a phone", () => {
       await expect(link).toBeVisible();
     });
   });
+});
+
+for (const [platform, profile] of Object.entries(platforms)) test.describe(platform, () => {
+  test.use(profile);
+
+  for (const primary of profile.isMobile ? [true, false] : [false]) {
+    test(`Approve only shows green for a current approval (${primary ? "primary" : "secondary"})`, async ({ page }) => {
+      const mobile = profile.isMobile;
+      const bar = page.locator(mobile ? ".phone-actions" : ".desktop-actions");
+      const approve = bar.getByRole("button", { name: "Approve", exact: true });
+      for (const current of [false, true]) {
+        await open(page, mobile ? "mobile" : "desktop", {
+          phonePrimary: primary ? "approve" : "comment", rerequested: !current, tier: current ? 5 : 3,
+        });
+        await expect(approve).toBeEnabled();
+        if (!mobile) await expect(bar.locator(".review-rerequested")).toHaveCount(current ? 0 : 1);
+        const expected = await approve.evaluate((el, token) => {
+          const probe = document.createElement("span");
+          probe.style.color = `var(${token})`;
+          el.append(probe);
+          const color = getComputedStyle(probe).color;
+          probe.remove();
+          return color;
+        }, current ? "--good" : "--text");
+        await expect(approve).toHaveCSS("color", expected);
+        if (process.env.REVIEW_SHOT) {
+          const name = `${platform}-${primary ? "main" : "icon"}-${current ? "approved" : "pending"}`;
+          await bar.screenshot({ path: `${process.env.REVIEW_SHOT}/${name}.png` });
+        }
+      }
+    });
+  }
 });
 
 for (const platform of ["Mac", "Windows", "Ubuntu"]) test.describe(platform, () => {

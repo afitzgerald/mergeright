@@ -675,11 +675,9 @@ button.reviewer-chip:hover { color: var(--accent); }
 .phone-actions .phone-primary, .phone-actions .approve-prominent { flex: 1; }
 /* Bordered buttons: the symbol is body-sized; its mask carries padding, so the box is larger than the glyph. */
 .phone-actions .review-actions-row > .review-control:not([class*="prominent"]) .ui-icon { width: 24px; height: 24px; margin-block: -3px; }
-/* The secondary Approve is bordered with a green tint. */
-.mobile .detail .phone-actions .review-actions-row > .review-control.approve-action:not(.approve-prominent):not(.merge-prominent):not(.failure-prominent) { color: light-dark(#34c759, #30d158); background: color-mix(in srgb, light-dark(#34c759, #30d158) 20%, var(--detail-bar, #131313)); }
-.phone-actions .approve-prominent { background: light-dark(#34c759, #30d158); color: #fff; }
+.review-actions .review-control[data-detail="approve"] { color: var(--text); }
+.review-actions .review-control[data-detail="approve"].approved { color: var(--good); }
 .phone-actions .approve-prominent .ui-icon { width: 22px; height: 22px; }
-.phone-actions .approve-prominent .seal-check-cutout { stroke: light-dark(#34c759, #30d158); stroke-width: 2.5; }
 .phone-actions .merge-prominent { background: light-dark(#007aff, #0091ff); color: #fff; }
 .phone-actions .failure-prominent { background: light-dark(#e02e35, #ff4245); color: #fff; }
 .phone-actions .queue-action { display: flex; margin: 0 auto 5px; min-height: 25px; font-size: 12px; background: transparent; }
@@ -1022,7 +1020,7 @@ button.reviewer-chip:hover { color: var(--accent); }
   .mobile .detail.has-selection { background: #000; }
   .mobile .detail .phone-navigation, .mobile .detail .file-stepper { background: #000; }
   .mobile .detail .phone-actions { background: #111; }
-  .mobile .detail .phone-actions :is(.review-actions-row > .review-control, .queue-action):not(.approve-prominent):not(.merge-prominent):not(.failure-prominent),
+  .mobile .detail .phone-actions :is(.review-actions-row > .review-control, .queue-action):not(.merge-prominent):not(.failure-prominent),
   .mobile .detail .phone-actions .review-more summary { background: #090909; }
   .mobile .detail .phone-page-link { background: color-mix(in srgb, #0091ff 12%, var(--surface)); }
 }
@@ -1228,7 +1226,6 @@ body:not(.mobile) .detail .file-list { border-inline-end: 1px solid var(--review
 .desktop .desktop-actions .review-actions-row > .review-control .ui-icon { width: 18px; height: 18px; margin-block: -3px; }
 .desktop .desktop-actions .review-actions-row > .review-control { gap: 7px; padding: 4px 12px; }
 .desktop .desktop-actions .review-rerequested { display: inline-flex; color: var(--accent); }
-.desktop .desktop-actions .approve-action.approved { color: var(--good); }
 .desktop .desktop-actions .review-actions-row > .review-control[data-detail="mergeForm"] { background: transparent; padding-inline-end: 0; }
 .desktop .desktop-actions .review-actions-row > .review-control[data-detail="mergeForm"]:disabled { color: var(--muted); opacity: 1; }
 .desktop .desktop-actions .merge-methods { margin-inline-start: -5px; }
