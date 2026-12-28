@@ -3,12 +3,13 @@ import { computed } from "./detail-computed.js";
 import { Raw } from "./Raw.js";
 import ConversationActivity from "./ConversationActivity.vue";
 import ConversationComment from "./ConversationComment.vue";
+import ConversationCommits from "./ConversationCommits.vue";
 import DetailFailures from "./DetailFailures.vue";
 import DetailThread from "./DetailThread.vue";
 import DiffThread from "./DiffThread.vue";
 import ReviewButton from "./ReviewButton.vue";
 import { icon } from "../icons.js";
-import { escape, login, markdown } from "../markup.js";
+import { login, markdown } from "../markup.js";
 import { prLabelChip } from "../pr-labels.js";
 import { avatar, relativeAge } from "../detail-model.js";
 import { conversationView, reviewEvent } from "../detail-model-conversation.js";
@@ -59,10 +60,7 @@ const unavailable = control => `Some ${control.name} are unavailable.`;
         <template v-for="(entry, index) in view.timeline" :key="index">
           <ConversationComment v-if="entry.kind === 'comment'" :item="entry.item" :can-quote="view.canQuote" />
           <div v-else-if="entry.kind === 'event'" class="timeline-event"><Raw :html="glyph(entry.row.glyph)" /><Raw :html="avatar(entry.row.actor, undefined, entry.row.avatarUrl)" /><strong>{{ entry.row.actor }}</strong><span>{{ entry.row.text }}</span><Raw v-if="entry.row.label" :html="prLabelChip(entry.row.label)" /><small>{{ age(entry.row.createdAt) }}</small></div>
-          <div v-else-if="entry.row.commits.length === 1" class="timeline-event commit-line"><Raw :html="glyph('branch')" /><Raw v-if="entry.row.author" :html="avatar(entry.row.author, undefined, entry.row.avatarUrl) + `<strong>${escape(entry.row.author)}</strong>`" /><span>pushed <code>{{ entry.row.commits[0].sha }}</code></span><small>{{ age(entry.row.createdAt) }}</small>
-            <p>{{ entry.row.commits[0].subject }}</p></div>
-          <details v-else class="timeline-event commit-line"><summary><Raw :html="glyph('branch')" /><Raw v-if="entry.row.author" :html="avatar(entry.row.author, undefined, entry.row.avatarUrl) + `<strong>${escape(entry.row.author)}</strong>`" /><span>pushed {{ entry.row.commits.length }} commits</span><small>{{ age(entry.row.createdAt) }}</small></summary>
-            <p v-for="(commit, at) in entry.row.commits" :key="at"><code>{{ commit.sha }}</code> {{ commit.subject }}</p></details>
+          <ConversationCommits v-else :row="entry.row" :age="age(entry.row.createdAt)"><Raw :html="glyph('branch')" /></ConversationCommits>
         </template>
         <template v-if="view.settled.length">
           <button type="button" class="description-toggle" data-detail="resolvedConversation" :aria-expanded="view.showingResolved">{{ view.showingResolved ? "Hide resolved threads" : view.resolvedLabel }}</button>
@@ -82,10 +80,7 @@ const unavailable = control => `Some ${control.name} are unavailable.`;
         <div v-if="entry.kind === 'opening'" class="opening-event"><Raw :html="avatar(login(entry.item.author), undefined, entry.item.authorAvatar)" /><ConversationActivity :item="entry.item" :can-quote="view.canQuote" /></div>
         <div v-else-if="entry.kind === 'review'" class="timeline-event review-event"><span :class="['timeline-glyph', `tone-${review(entry.item).tone}`]"><Raw :html="icon(review(entry.item).glyph, '', review(entry.item).symbol)" /></span><Raw :html="avatar(review(entry.item).author, undefined, entry.item.authorAvatar)" /><strong>{{ review(entry.item).shown }}</strong><span>{{ review(entry.item).sentence }}</span><small>{{ age(entry.item.createdAt) }}</small></div>
         <div v-else-if="entry.kind === 'event'" class="timeline-event"><Raw :html="glyph(entry.row.glyph)" /><Raw :html="avatar(entry.row.actor, undefined, entry.row.avatarUrl)" /><strong>{{ entry.row.actor }}</strong><span>{{ entry.row.text }}</span><template v-if="entry.row.label"><Raw :html="prLabelChip(entry.row.label)" /><span>label</span></template><small>{{ age(entry.row.createdAt) }}</small></div>
-        <div v-else-if="entry.row.commits.length === 1" class="timeline-event commit-line"><Raw :html="glyph('branch')" /><Raw v-if="entry.row.author" :html="avatar(entry.row.author, undefined, entry.row.avatarUrl) + `<strong>${escape(entry.row.author)}</strong>`" /><span>pushed <code>{{ entry.row.commits[0].sha }}</code></span>
-          <p>{{ entry.row.commits[0].subject }}</p><small>{{ age(entry.row.createdAt) }}</small></div>
-        <details v-else class="timeline-event commit-line"><summary><Raw :html="glyph('branch')" /><Raw v-if="entry.row.author" :html="avatar(entry.row.author, undefined, entry.row.avatarUrl) + `<strong>${escape(entry.row.author)}</strong>`" /><span>pushed {{ entry.row.commits.length }} commits</span><small>{{ age(entry.row.createdAt) }}</small></summary>
-          <p v-for="(commit, at) in entry.row.commits" :key="at"><code>{{ commit.sha }}</code> {{ commit.subject }}</p></details>
+        <ConversationCommits v-else :row="entry.row" :age="age(entry.row.createdAt)"><Raw :html="glyph('branch')" /></ConversationCommits>
       </template>
       <details v-if="view.settled.length" class="settled-threads"><summary>{{ view.resolvedLabel }}</summary>
         <DiffThread v-for="thread in view.settled" :key="thread.id" :state="state" :thread="thread" /></details>

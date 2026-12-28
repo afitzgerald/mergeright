@@ -99,6 +99,31 @@ test("the Vue header, tab strip and checks list render the open pull request", a
 for (const [platform, profile] of Object.entries(platforms)) test.describe(platform, () => {
   test.use(profile);
 
+  test("forward merge keeps the status and actual branch", async ({ page }) => {
+    await page.addInitScript(() => {
+      window.initialRow = { title: "Merge stable into next", tier: 2,
+        headRef: "resolve-conflicts", baseRef: "next" };
+      window.detailEngine = action => action === "detail" ? { pr: window.view.state.summary } : undefined;
+    });
+    await open(page);
+    const header = page.locator(".review-header");
+    await expect(header.locator(".forward-merge")).toHaveText("Forward merge");
+    await expect(header.locator(".forward-merge")).toHaveAttribute("title", "stable → next");
+    await expect(header.locator(".review-rank")).toHaveText("Checks failing");
+    await expect(header.locator(".branch-pill")).toHaveText("next ← resolve-conflicts");
+    await page.evaluate(async () => {
+      const { createApp } = await import("/vue-shim.js");
+      const { default: InboxRow } = await import("/components/InboxRow.vue");
+      const { store } = await import("/store.js");
+      store.snapshot = { accounts: 1 };
+      const container = document.createElement("div");
+      container.style.width = "320px";
+      document.body.replaceChildren(container);
+      createApp(InboxRow, { row: { ...window.view.state.summary, labels: [] } }).mount(container);
+    });
+    await expect(page.locator(".row .forward-merge")).toBeVisible();
+  });
+
   test("a new approval refreshes the open reviewer list on the same commit", async ({ page }) => {
     await page.addInitScript(() => {
       window.initialRow = { reviewCount: 2, reviewerCount: 1, reviewDecision: "approved" };

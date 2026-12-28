@@ -880,6 +880,14 @@ button.reviewer-chip:hover { color: var(--accent); }
 .detail .timeline-event > .ui-icon { width: 16px; }
 .detail .timeline-event > summary { display: flex; align-items: center; gap: 5px; list-style: none; cursor: pointer; }
 .detail .timeline-event > summary::-webkit-details-marker { display: none; }
+.detail details.commit-line { display: block; }
+.detail .commit-line summary { min-height: inherit; flex-wrap: wrap; }
+.detail .commit-line .commit-chevron { width: 12px; height: 12px; }
+.detail .commit-line[open] .commit-chevron { transform: rotate(90deg); }
+.detail .commit-line ol { list-style: none; margin: 4px 0 0 24px; padding: 0; }
+.detail .commit-line li { padding-block: 4px; overflow-wrap: anywhere; }
+.detail .commit-line li .review-avatar { margin-inline-end: 5px; vertical-align: middle; }
+.detail .commit-line li code { margin-inline: 4px; }
 .detail .timeline-event p { margin: 0; }
 .detail .timeline-event .review-avatar { width: 15px; height: 15px; flex-basis: 15px; color: var(--muted); font-size: 7px; font-weight: 600; }
 .detail .desktop-comment { flex: none; padding: 12px 16px 9px 50px; border-top: 1px solid var(--review-rule); }

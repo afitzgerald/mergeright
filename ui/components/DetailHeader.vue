@@ -2,6 +2,8 @@
 import { computed } from "./detail-computed.js";
 import { Raw } from "./Raw.js";
 import DetailPathRules from "./DetailPathRules.vue";
+import ForwardMerge from "./ForwardMerge.vue";
+import { forwardMergeSource } from "../forward-merge.js";
 import ReviewButton from "./ReviewButton.vue";
 import { icon, stackBadge, tierIcon } from "../icons.js";
 import { login } from "../markup.js";
@@ -22,6 +24,7 @@ const title = computed(() => pr.value.title ?? data.value?.title ?? "Pull reques
 const age = computed(() => relativeAge(pr.value.updated, false, props.state.mobile));
 const head = computed(() => data.value?.headRef ?? pr.value.headRef);
 const base = computed(() => data.value?.baseRef ?? pr.value.baseRef);
+const forward = computed(() => forwardMergeSource({ title: title.value, headRef: head.value, baseRef: base.value }));
 const authorLogin = computed(() => login(data.value?.author ?? pr.value.author));
 const avatarUrl = computed(() => pr.value.authorAvatarUrl ?? data.value?.authorAvatar);
 const stats = computed(() => diffStats({
@@ -58,6 +61,7 @@ const approval = computed(() => data.value?.teamApproval?.required ? data.value.
 <template>
   <header v-if="phone" class="review-header phone-header">
     <div class="header-line">
+      <ForwardMerge :source="forward" :target="base" />
       <span v-if="rank" class="review-rank" :data-tier="rank.tier" :data-neutral="rank.neutral"><Raw :html="rank.icon" />{{ rank.text }}</span>
       <span v-if="pr.draft" class="review-rank draft-rank">Draft</span>
       <details v-if="lines.length" class="rank-info"><summary title="Why is this ranked here?" aria-label="Why is this ranked here?"><Raw :html="icon('info') || 'ⓘ'" /></summary>
@@ -88,6 +92,7 @@ const approval = computed(() => data.value?.teamApproval?.required ? data.value.
       <ReviewButton title="Open in browser" action="browse" glyph="compass" kind="header-icon" hidden-title />
     </div>
     <div class="header-title">
+      <ForwardMerge :source="forward" :target="base" />
       <h2 tabindex="0" aria-haspopup="menu">{{ title }}<template v-if="age">{{ " " }}<small>{{ age }}</small></template></h2>
       <div class="review-labels"><Raw v-for="label in shownLabels" :key="label.name ?? label" :html="prLabelChip(label)" /><span v-if="hiddenLabels.length" class="review-label-count" :title="hiddenLabels.map(item => item.name ?? item).join(', ')">+{{ hiddenLabels.length }}</span></div>
       <ReviewButton title="Manage labels" action="manageLabels" glyph="tag" kind="header-icon" hidden-title />

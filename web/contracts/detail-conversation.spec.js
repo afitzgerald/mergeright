@@ -54,13 +54,13 @@ test("the Mac conversation pins the standing request, then unresolved threads, t
   await expect(pane.locator(".conversation-card .activity")).toHaveCount(3);
   await expect(pane.locator(".timeline-panel > .opening-event").first()).toContainText("opened this pull request");
   await expect(pane.locator(".timeline-panel .commit-line")).toHaveCount(2);
-  await expect(pane.locator(".timeline-panel details.commit-line summary")).toContainText("pushed 2 commits");
+  await expect(pane.locator(".timeline-panel details.commit-line summary")).toContainText("authored 2 commits");
   await expect(pane.locator(".timeline-panel .review-event")).toContainText("approved these changes");
   await expect(pane.locator(".timeline-event .pr-label-chip")).toHaveText("label-marker");
   const text = await pane.innerText();
   expect(ascending(order(text, ["Changes requested", "Validate the input marker first.", "First answer marker.", "Second answer marker.",
     "1 unresolved thread", "Other unresolved marker.", "opened this pull request", "Earlier quote stays chronological.", "Bot verdict marker.",
-    "pushed 2 commits", "Unrelated comment marker.", "converted this pull request to draft", "Later commit marker.", "approved these changes",
+    "authored 2 commits", "Unrelated comment marker.", "converted this pull request to draft", "Later commit marker.", "approved these changes",
     "Later neutral review marker."]))).toBe(true);
   // The pinned replies stay out of the timeline.
   await expect(pane.locator(".timeline-panel")).not.toContainText("First answer marker.");
@@ -87,6 +87,27 @@ test("the phone conversation lists blockers, the counted history and the folded 
 
 for (const [platform, profile] of Object.entries(platforms)) test.describe(platform, () => {
   test.use(profile);
+
+  test("mixed commits show the author count and individual attribution", async ({ page }) => {
+    const names = ["Ada", "Grace", "Lin", "Kim", "Max", "Jo", "Ali", "Sam", "Lee", "Pat"];
+    const commits = Array.from({ length: 84 }, (_, i) => ({
+      author: { name: names[i % 10], user: { login: names[i % 10].toLowerCase() } },
+      sha: `abc${1000 + i}`, createdAt: "2026-09-02T09:03:00Z",
+      message: ["Cache the review queue", "Update dependencies", "Fix keyboard navigation"][i % 3],
+    }));
+    await open(page, profile.isMobile ? "mobile" : "desktop", { ...detail, commits });
+    const group = page.locator("details.commit-line");
+    await expect(group.locator("summary")).toContainText("84 commits by 10 authors");
+    await expect(group.locator("summary")).not.toContainText(/ada|pushed/i);
+    await group.locator("summary").click();
+    await expect(group.locator("li")).toHaveCount(84);
+    await expect(group.locator("li").nth(1)).toContainText(/grace\s+abc1001 Update dependencies/i);
+    if (process.env.COMMITS_SHOT && platform === "Mac") {
+      await group.evaluate(el => el.scrollIntoView());
+      const box = await group.boundingBox();
+      await page.screenshot({ path: process.env.COMMITS_SHOT, clip: { ...box, height: 173 } });
+    }
+  });
 
   test("the PR author's open comment stays in the conversation without a resolution blocker", async ({ page }) => {
     const own = { id: "author-note", resolved: false, path: "notes.md", line: 2,
