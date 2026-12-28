@@ -145,12 +145,12 @@ export function actionBarView(state) {
     ? btn(`${overrideLabel}…`, "mergeWithUnfinishedChecks", bypass ? "shieldWarning" : "clock") : undefined;
   const queued = state.queued.length;
   const queuedLabel = queued ? `${queued} line ${queued === 1 ? "comment" : "comments"} queued · Review` : "";
-  const approved = !mobile && pr.viewerReviewState === "approved";
-  const approve = (prominent = false) => btn("Approve", "approve",
-    mobile ? prominent ? "approveSeal" : "approveSealOutline" : approved ? "doneFilled" : "done", {
-      kind: approved ? "approve-action approved" : prominent ? "approve-prominent" : "approve-action",
-      hiddenTitle: mobile && !prominent,
-    });
+  const rerequested = needsRereview(pr);
+  const approved = !rerequested && pr.viewerReviewState === "approved";
+  const approve = (prominent = false) => btn("Approve", "approve", approved ? "doneFilled" : "done", {
+    kind: (prominent ? "approve-prominent" : "approve-action") + (approved ? " approved" : ""),
+    hiddenTitle: mobile && !prominent,
+  });
   const compose = btn(mobile ? "Comment" : "Submit review", "compose", "bubble", {
     value: mobile && !queued ? "comment" : "review", kind: "phone-primary", symbol: mobile ? "bubble.left" : undefined,
   });
@@ -181,10 +181,10 @@ export function actionBarView(state) {
     progress: queueStatus(state) || (later?.autoMergeEnabled ? "GitHub auto-merge is enabled." : ""),
     queuedLabel,
     queueAction: queuedLabel ? btn(mobile ? queuedLabel : `Draft · ${queued}`, "compose", "", { value: "review", kind: "queue-action" }) : undefined,
-    rerequested: !mobile && needsRereview(pr),
+    rerequested: !mobile && rerequested,
     approve: canApprove ? approve() : undefined,
     // iPhone shows the plain Approve unless the primary button already is the prominent one.
-    secondaryApprove: mobile && canApprove && main.kind !== "approve-prominent" ? approve() : undefined,
+    secondaryApprove: mobile && canApprove && main.action !== "approve" ? approve() : undefined,
     requestChanges: mobile && canApprove
       ? btn("Request changes", "compose", "bubble", { value: "REQUEST_CHANGES", hiddenTitle: true, symbol: "exclamationmark.bubble" }) : undefined,
     merge: btn(mergeLabel, "mergeForm", "merge", {

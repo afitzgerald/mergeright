@@ -514,7 +514,7 @@ test("iPhone uses Linear regardless of the Mac preference", async () => {
   assert.ok(shows(phone, "ticket"));
 });
 
-test("Mac detail shows re-review and prior approval beside the review actions", async () => {
+test("Desktop Approve shows a prior approval only while no re-review is pending", async () => {
   const fixture = async (action, { id }) => action === "detail" ? {
     pr: { id, title: "Review", state: "open", viewerReviewState: id === "fresh" ? "" : "approved",
       rerequested: id === "asked" },
@@ -524,8 +524,13 @@ test("Mac detail shows re-review and prior approval beside the review actions", 
   for (const id of ["asked", "new-head"]) {
     await mac(id);
     assert.equal(bar(mac).rerequested, true);
-    assert.equal(bar(mac).approve.kind, "approve-action approved");
+    assert.equal(bar(mac).approve.kind, "approve-action");
+    assert.equal(bar(mac).approve.glyph, "done");
   }
+  await mac("approved");
+  assert.equal(bar(mac).rerequested, false);
+  assert.equal(bar(mac).approve.kind, "approve-action approved");
+  assert.equal(bar(mac).approve.glyph, "doneFilled");
   await mac("fresh");
   assert.equal(bar(mac).rerequested, false);
   assert.equal(bar(mac).approve.kind, "approve-action");
