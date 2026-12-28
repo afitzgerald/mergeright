@@ -152,6 +152,8 @@ impl Rank<'_> {
             "stackPosition": (pr.native_stack.is_some() || self.stack.len() > 1).then_some(self.stack_position + 1),
         });
         summary["mergeQueueEnabled"] = json!(pr.merge_queue_enabled);
+        summary["reviewCount"] = json!(pr.review_count);
+        summary["reviewerCount"] = json!(pr.reviewer_count);
         summary["inMergeQueue"] = json!(pr.in_merge_queue);
         summary["unresolvedCountIsPartial"] = json!(pr.unresolved_count_is_partial);
         summary["nativeStack"] = json!(pr.native_stack);
