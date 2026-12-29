@@ -7492,9 +7492,9 @@ mod tests {
             json!(["openkit/*"])
         );
         let following = invoke(&engine, "snapshot", json!({})).await;
-        assert_eq!(bucket_ids(&following, "following"), ["demo:402", "demo:403"]);
-        // Nobody was asked to review demo:401, so it is open to you.
-        assert!(bucket_ids(&following, "needsMyReview").contains(&"demo:401".to_owned()));
+        assert_eq!(bucket_ids(&following, "following"), ["demo:402", "demo:403", "demo:401"]);
+        // An unclaimed PR is held back while its checks run.
+        assert!(!bucket_ids(&following, "needsMyReview").contains(&"demo:401".to_owned()));
         let search = invoke(
             &engine,
             "snapshot",
