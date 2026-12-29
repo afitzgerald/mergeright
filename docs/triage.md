@@ -102,7 +102,7 @@ these in followed repositories, in pull requests that involve you, and in the or
 across your organizations (`github.inbox.team_search`), which otherwise keeps only team requests.
 
 **The author is holding it back** (`author_blocked`) on someone else's open pull request when
-it has conflicts, a red build, or a review bot is still settling. An urgent label overrides this.
+it has conflicts, failing or running checks, or a review bot is still settling. An urgent label overrides this.
 
 **A review bot is still settling** when a bot has reviewed it and either:
 
@@ -315,7 +315,7 @@ rules never change a row's bucket, tier or order.
 | Row | Corner |
 |---|---|
 | Watching, Following | Merged or Closed text when finished. A merge icon when `looksReadyToMerge`. Otherwise: check result (passed, failed, running), conflict, changes requested, approval seal (human approvals only), unresolved thread count. |
-| Needs my review | A clock for running checks. Failed checks and conflicts show only on an urgent row, since otherwise those rows go to Watching. Changes requested has its own indicator. |
+| Needs my review | A clock for running checks. Running or failed checks and conflicts show only on an urgent row, since otherwise those rows go to Watching. Changes requested has its own indicator. |
 | My pull requests | Only `inTransit`: a checks clock or an hourglass (waiting on the named reviewer's re-review). |
 | Drafts | Nothing. |
 
@@ -417,7 +417,7 @@ On others':
 - **reviewRequest** - you are newly on the request list (after a deferral, below);
 - **reReview** - `rerequested` turned on.
 
-Neither fires while the author is held back by conflicts or a red build. Once the block clears,
+Neither fires while the author is held back by conflicts or failing or running checks. Once the block clears,
 the request fires then. The settings `notify_on_*` toggle each kind, all on by default.
 
 More than 4 notices in one sync collapse into one summary ("N pull requests need your

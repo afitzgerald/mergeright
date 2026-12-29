@@ -209,6 +209,7 @@ pub(crate) fn summarize_checks<'a>(rollup: &'a str, rows: &[Value], complete: bo
 
 pub(crate) fn checks_running(pr: &PullRequest) -> bool {
     pr.checks_unfinished || is_pending(&pr.checks)
+        || pr.required_checks.as_deref().is_some_and(is_pending)
         || pr.check_runs.iter().any(|row| row["state"].as_str().is_some_and(is_pending))
         || pr.merge_checks_running
 }
@@ -662,7 +663,7 @@ pub fn rank<'a>(
                     }) || pr.unresolved_threads > 0 && now.saturating_sub(bot_at) < 7200
                 }));
         let red = is_red(check_rollup(pr));
-        let author_blocked = !mine && (red || pr.conflicted || bot_settling);
+        let author_blocked = !mine && (red || checks_running(pr) || pr.conflicted || bot_settling);
         let owed = obligation(pr);
         let wants_me = (owed || open_to_review(pr, mine)) && (!author_blocked || urgency.is_some());
         let bucket = if pr.followed && !owed && !wants_me {
@@ -778,6 +779,8 @@ pub fn rank<'a>(
                 format!("conflicts for {} to resolve first", pr.author)
             } else if red {
                 format!("failing checks for {} to fix first", pr.author)
+            } else if checks_running(pr) {
+                "checks still running".to_owned()
             } else {
                 format!(
                     "a review bot and {} are still going back and forth",
@@ -1558,6 +1561,41 @@ mod tests {
             ),
             (
                 PullRequest {
+                    checks: "pending".into(),
+                    ..requested.clone()
+                },
+                "checks still running",
+            ),
+            (
+                PullRequest {
+                    checks_unfinished: true,
+                    ..requested.clone()
+                },
+                "checks still running",
+            ),
+            (
+                PullRequest {
+                    required_checks: Some("pending".into()),
+                    ..requested.clone()
+                },
+                "checks still running",
+            ),
+            (
+                PullRequest {
+                    check_runs: vec![json!({"state": "in_progress"})],
+                    ..requested.clone()
+                },
+                "checks still running",
+            ),
+            (
+                PullRequest {
+                    merge_checks_running: true,
+                    ..requested.clone()
+                },
+                "checks still running",
+            ),
+            (
+                PullRequest {
                     conflicted: true,
                     ..requested.clone()
                 },
@@ -1611,6 +1649,7 @@ mod tests {
         assert_eq!(bucket(PullRequest { review_decision: "approved".into(), ..open.clone() }), "watching");
         assert_eq!(bucket(PullRequest { viewer_review_state: "changes_requested".into(), ..open.clone() }), "watching");
         assert_eq!(bucket(PullRequest { checks: "failure".into(), ..open.clone() }), "watching");
+        assert_eq!(bucket(PullRequest { checks: "pending".into(), ..open.clone() }), "watching");
         assert_eq!(bucket(PullRequest { followed: true, reviewer_count: 1, ..open.clone() }), "following");
         assert_eq!(bucket(PullRequest { followed: true, checks: "failure".into(), ..open.clone() }), "following");
         assert_eq!(bucket(PullRequest { mine: true, ..open }), "mine");

@@ -36,10 +36,11 @@ Within a group, the pull request that has waited longest goes first. The app com
 
 ## Held back: when the author has to act first
 
-Someone else's open pull request is held back in three cases:
+Someone else's open pull request is held back in these cases:
 
 - It has conflicts.
 - Its checks are failing.
+- Its checks are still running.
 - A review bot is still going back and forth with the author.
 
 A held-back pull request does not go to Needs my review. It goes to Watching and shows a reason such as "Held back: failing checks for dana to fix first".

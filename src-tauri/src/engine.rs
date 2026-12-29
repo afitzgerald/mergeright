@@ -4475,7 +4475,8 @@ fn notification_events(
     became_ready: bool,
 ) -> Vec<(&'static str, String, String)> {
     let mut events = Vec::new();
-    let blocked = |item: &PullRequest| item.conflicted || triage::is_red(triage::check_rollup(item));
+    let blocked = |item: &PullRequest| item.conflicted || triage::is_red(triage::check_rollup(item))
+        || triage::checks_running(item);
     let requests = |item: &PullRequest| {
         let mut result: HashSet<_> = item
             .requested_logins
@@ -5266,6 +5267,19 @@ mod tests {
         let prior = newly_read.clone();
         newly_read.pull_requests[0].approvals_required = Some(false);
         assert!(notifications(&prior, &mut newly_read, 100).is_empty());
+    }
+
+    #[test]
+    fn review_notifications_wait_for_running_checks() {
+        let old = PullRequest { state: "open".into(), checks: "pending".into(), ..PullRequest::default() };
+        let requested = PullRequest { requested: true, rerequested: true, ..old.clone() };
+        let prefs = Preferences { notify_on_new_review_request: true, ..Preferences::default() };
+        let viewers = HashSet::new();
+        assert!(notification_events(&old, &requested, &prefs, &viewers, false, false).is_empty());
+        let finished = PullRequest { checks: "success".into(), ..requested.clone() };
+        let events = notification_events(&requested, &finished, &prefs, &viewers, false, false);
+        assert!(events.iter().any(|event| event.0 == "reviewRequest"));
+        assert!(events.iter().any(|event| event.0 == "reReview"));
     }
 
     use super::*;
@@ -7492,9 +7506,9 @@ mod tests {
             json!(["openkit/*"])
         );
         let following = invoke(&engine, "snapshot", json!({})).await;
-        assert_eq!(bucket_ids(&following, "following"), ["demo:402", "demo:403"]);
-        // Nobody was asked to review demo:401, so it is open to you.
-        assert!(bucket_ids(&following, "needsMyReview").contains(&"demo:401".to_owned()));
+        assert_eq!(bucket_ids(&following, "following"), ["demo:402", "demo:403", "demo:401"]);
+        // An unclaimed PR is held back while its checks run.
+        assert!(!bucket_ids(&following, "needsMyReview").contains(&"demo:401".to_owned()));
         let search = invoke(
             &engine,
             "snapshot",
