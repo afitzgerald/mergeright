@@ -209,6 +209,7 @@ pub(crate) fn summarize_checks<'a>(rollup: &'a str, rows: &[Value], complete: bo
 
 pub(crate) fn checks_running(pr: &PullRequest) -> bool {
     pr.checks_unfinished || is_pending(&pr.checks)
+        || pr.required_checks.as_deref().is_some_and(is_pending)
         || pr.check_runs.iter().any(|row| row["state"].as_str().is_some_and(is_pending))
         || pr.merge_checks_running
 }
@@ -1568,6 +1569,13 @@ mod tests {
             (
                 PullRequest {
                     checks_unfinished: true,
+                    ..requested.clone()
+                },
+                "checks still running",
+            ),
+            (
+                PullRequest {
+                    required_checks: Some("pending".into()),
                     ..requested.clone()
                 },
                 "checks still running",

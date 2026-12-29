@@ -417,7 +417,7 @@ On others':
 - **reviewRequest** - you are newly on the request list (after a deferral, below);
 - **reReview** - `rerequested` turned on.
 
-Neither fires while the author is held back by conflicts or a red build. Once the block clears,
+Neither fires while the author is held back by conflicts or failing or running checks. Once the block clears,
 the request fires then. The settings `notify_on_*` toggle each kind, all on by default.
 
 More than 4 notices in one sync collapse into one summary ("N pull requests need your
