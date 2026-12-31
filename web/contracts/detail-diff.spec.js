@@ -1,5 +1,6 @@
 import { expect, test } from "@playwright/test";
 import { openFixture } from "./open-fixture.js";
+import { platforms } from "./platforms.js";
 
 const fixture = `
 <link rel="stylesheet" href="/app.css">
@@ -28,6 +29,8 @@ const fixture = `
   // ?binary=1 puts a binary file with an outdated thread (and no file comment) first.
   const binary = new URLSearchParams(location.search).has("binary");
   if (binary) files.unshift({ path: "assets/data.bin", status: "modified", additions: 0, deletions: 0, binary: true });
+  // ?image=1 puts an added image, which has no text changes, first.
+  if (new URLSearchParams(location.search).has("image")) files.unshift({ path: "assets/logo.png", status: "added", additions: 0, deletions: 0, binary: true });
   const commits = [{ oid: "1111111aaaa", messageHeadline: "Add the cache" }, { oid: "2222222bbbb", messageHeadline: "Wire it in" }];
   const view = createDetail({
     element: document.querySelector("#detail"),
@@ -86,6 +89,21 @@ test("a binary file's outdated comments show their strip without a file comment"
   const panel = page.locator(".diff-stream-item", { has: page.locator(".binary-diff") });
   await expect(panel.locator(".outdated-strip")).toContainText("1 comment on code that has since changed");
 });
+
+for (const name of ["Mac", "Windows", "Ubuntu"]) {
+  test.describe(name, () => {
+    test.use(platforms[name]);
+    test("Next change leaves an added image for the first text change", async ({ page }) => {
+      await open(page, "desktop", "&image=1");
+      expect(await page.evaluate(() => window.view.state.path)).toBe("assets/logo.png");
+      await page.evaluate(() => window.view.shortcut("nextChange"));
+      await expect.poll(() => page.evaluate(() => window.view.state.path)).not.toBe("assets/logo.png");
+      await expect(page.locator(".diff-change-status")).toContainText("1 of 1");
+      await expect(page.locator(".diff-stream-scroll .current-change").first()).toBeInViewport();
+      if (process.env.WALK_SHOT) await page.screenshot({ path: process.env.WALK_SHOT });
+    });
+  });
+}
 
 test("a repaint keeps the diff scroller and closes the options menu its command came from", async ({ page }) => {
   await open(page);

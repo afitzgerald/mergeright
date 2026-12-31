@@ -1045,7 +1045,7 @@ export function createDetail({ element, state: shared = createDetailState(), flu
   }
 
   function stepChange(direction, arriving = false) {
-    if (mobile || shared.tab !== "files" || !shared.path || visiblePreviewKind()) return false;
+    if (mobile || shared.tab !== "files" || !shared.path) return false;
     const files = new Map(streamFiles().map(file => [file.path, file]));
     const pr = source();
     const position = walkChange([...files.keys()], shared.path, direction, filePath => {

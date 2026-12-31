@@ -2420,6 +2420,28 @@ test("stepping changes into the next file scrolls the Mac file list to that file
   assert.equal(rows.scrollTop, 460);
 });
 
+test("stepping changes leaves an open image or rendered markdown file for the next text change", async () => {
+  const patch = "@@ -1 +1 @@\n-old\n+new";
+  const paths = ["a.js", "logo.png", "notes.md", "z.js"];
+  const open = detailScreen("desktop", "files", false, async action => action === "detail" ? {
+    pr:{id:"p"}, preferences:{firstDetailTab:"files"},
+    files:paths.map(path => path === "logo.png" ? {path, status:"added", additions:0, deletions:0, binary:true} : {path, patch}),
+  } : null);
+  await open("p");
+  await open.click("file", "notes.md");
+  await open.shortcut("toggleMarkdownPreview");
+  assert.equal(open.state.renderedMarkdown.has("notes.md"), true);
+  for (const start of ["logo.png", "notes.md"]) {
+    for (const [action, expected] of [["nextChange", "z.js"], ["previousChange", "a.js"]]) {
+      await open.click("file", start);
+      assert.equal(open.state.path, start);
+      await open.shortcut(action);
+      assert.equal(open.state.path, expected, `${action} from ${start}`);
+      assert.deepEqual(open.state.changePosition.ids, [1, 2]);
+    }
+  }
+});
+
 test("a moved pull request loads its new revision without a sync, and retries a race once", async () => {
   const revisionChanged = readFileSync(new URL("../src-tauri/src/github.rs", import.meta.url), "utf8")
     .match(/REVISION_CHANGED: &str =\s*"([^"]+)"/)[1];

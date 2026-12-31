@@ -35,7 +35,7 @@ These shortcuts act on the selected pull request.
 | Shortcut | Action |
 |---|---|
 | `⌘H` / `⌘L` | Previous / next file |
-| `⌘J` / `⌘K` | Previous / next change; skips collapsed files when crossing files |
+| `⌘J` / `⌘K` | Previous / next change; skips collapsed files, images and rendered Markdown when crossing files |
 | `⇧⌘L` | Expand or collapse the open file |
 | `⇧⌘B` | Bookmark the open file |
 | `⇧⌘D` | Switch between unified and split diff |
