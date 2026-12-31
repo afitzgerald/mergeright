@@ -99,6 +99,42 @@ test("the Vue header, tab strip and checks list render the open pull request", a
 for (const [platform, profile] of Object.entries(platforms)) test.describe(platform, () => {
   test.use(profile);
 
+  test("ready pull requests warn about optional failures in the inbox and header", async ({ page, browserName }) => {
+    await page.addInitScript(() => {
+      window.initialRow = { tier: 0, mine: true, bucket: "mine", ready: true, looksReadyToMerge: true,
+        viewerDidAuthor: true, viewerCanReview: false, optionalChecksFailing: true,
+        reason: "Optional checks failing · 154 lines", labels: [] };
+      window.detailEngine = action => action === "detail" ? { pr: window.view.state.summary,
+        checks: [{ id: "ui", name: "ui", state: "failure", workflow: "CI", required: false }] } : undefined;
+    });
+    await open(page);
+    await expect(page.locator(".review-rank")).toHaveText("Ready to merge");
+    await page.evaluate(async () => {
+      const { createApp } = await import("/vue-shim.js");
+      const { default: InboxRow } = await import("/components/InboxRow.vue");
+      const { store } = await import("/store.js");
+      store.snapshot = { accounts: 1 };
+      const container = document.createElement("div");
+      container.style.width = "320px";
+      document.body.prepend(container);
+      createApp(InboxRow, { row: window.view.state.summary }).mount(container);
+    });
+    for (const parent of [".row", ".review-header"]) {
+      const warning = page.locator(`${parent} .optional-check-warning`);
+      await expect(warning).toBeVisible();
+      await expect(warning).toHaveText("Optional checks failing");
+    }
+    if (process.env.OPTIONAL_SHOTS && platform === "Mac") {
+      await page.getByRole("tab", { name: "Checks" }).click();
+      await expect(page.locator(".check-summary")).toContainText("1 failing");
+      for (const colorScheme of ["light", "dark"]) {
+        await page.emulateMedia({ colorScheme });
+        await page.screenshot({ path: join(process.env.OPTIONAL_SHOTS, `${browserName}-${colorScheme}.png`),
+          clip: { x: 0, y: 0, width: 1024, height: 460 } });
+      }
+    }
+  });
+
   test("forward merge keeps the status and actual branch", async ({ page }) => {
     await page.addInitScript(() => {
       window.initialRow = { title: "Merge stable into next", tier: 2,

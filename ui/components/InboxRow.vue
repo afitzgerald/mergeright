@@ -68,7 +68,7 @@ const unread = computed(() => (store.readMarks[props.row.id] ?? Infinity) < prop
 const repo = computed(() => props.row.repo.split("/").pop());
 // A rule whose paths are not loaded yet has no count, and says nothing.
 const rules = computed(() => (props.row.pathRules ?? []).filter(rule => rule.files));
-const subtitle = computed(() => reasonSummary(props.row));
+const subtitle = computed(() => props.row.optionalChecksFailing ? "" : reasonSummary(props.row));
 </script>
 
 <template>
@@ -84,7 +84,9 @@ const subtitle = computed(() => reasonSummary(props.row));
       <span class="row-title">{{ title }}</span>
       <span v-if="person || subtitle || hasCorner" class="row-meta"><Raw :html="person" /><span v-if="person">{{ row.author }}</span><template v-if="person && subtitle">·</template><span v-if="subtitle" class="row-subtitle">{{ subtitle }}</span><span class="grow"></span>{{ cornerText }}<span v-for="c in cornerItems" :key="c.label" :class="`row-corner-item tone-${c.tone}`" :title="c.label"><Raw :html="icon(c.name, '', c.symbol)" />{{ c.count }}</span></span>
       <span v-if="rules.length" class="row-labels"><Raw v-for="rule in rules" :key="rule.name" :html="pathRuleChip(rule, rule.files)" /></span>
-    </template></span>
+    </template>
+    <span v-if="row.optionalChecksFailing" class="optional-check-warning"><Raw :html="icon('warning')" />{{ reasonSummary(row) }}</span>
+    </span>
     <Raw v-if="!desktop" :html="icon('chevron', 'row-chevron')" />
   </button>
 </template>
