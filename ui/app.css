@@ -95,6 +95,8 @@ button:disabled { cursor: default; opacity: var(--chrome-disabled-opacity); }
 .tone-good { --tone: var(--good); }
 .tone-danger { --tone: var(--danger); }
 .tone-orange { --tone: var(--warning); }
+.optional-check-warning { display: inline-flex; align-items: center; gap: 4px; color: var(--warning); font-size: 12px; font-weight: 600; }
+.optional-check-warning .ui-icon { width: 14px; height: 14px; }
 .tone-pink { --tone: var(--pink); }
 
 body:not(.mobile) {

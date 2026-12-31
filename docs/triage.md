@@ -117,7 +117,8 @@ someone else's pull request only. The demo can also force it with a fixture flag
 ## 4. Ready to merge - one definition
 
 `merge_blockers` is the only definition of "ready to merge". It returns every blocker in this
-order. Ready means the list is empty.
+order. Ready means the list is empty. If optional checks fail on an otherwise ready PR,
+the inbox and detail header show an amber “Optional checks failing” warning.
 
 | # | Blocker | Final? |
 |---|---|---|

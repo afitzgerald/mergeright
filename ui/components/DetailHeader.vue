@@ -70,6 +70,7 @@ const approval = computed(() => data.value?.teamApproval?.required ? data.value.
           <ul><li v-for="line in lines" :key="line">{{ line }}</li></ul>
         </div></details>
     </div>
+    <span v-if="pr.optionalChecksFailing" class="optional-check-warning"><Raw :html="icon('warning')" />{{ why }}</span>
     <div class="header-title"><Raw :html="avatar(authorLogin, undefined, avatarUrl)" /><h2 tabindex="0" aria-haspopup="menu">{{ title }}<template v-if="age">{{ " " }}<small>{{ age }}</small></template></h2></div>
     <div class="header-line phone-repo"><ReviewButton v-if="number" :title="`#${number}`" action="copyLink" kind="pr-number" /><Raw :html="stack" /><span>{{ repo }}</span><span class="header-spacer"></span><Raw :html="stats" /></div>
     <button v-if="head && base" type="button" class="branch-pill" data-detail="copyBranch" :title="`Copy ${head}`" :aria-label="`Copy branch name ${head}`">{{ base }} ← {{ head }}</button>
@@ -81,7 +82,7 @@ const approval = computed(() => data.value?.teamApproval?.required ? data.value.
       <span v-if="rank" class="review-rank" :data-tier="rank.tier" :data-neutral="rank.neutral"><Raw :html="rank.icon" />{{ rank.text }}</span>
       <span v-if="pr.draft" class="review-rank draft-rank">Draft</span>
       <Raw :html="stack" />
-      <details v-if="lines.length" class="rank-info"><summary title="Why is this ranked here?" :aria-label="why ? `${why}. Why is this ranked here?` : 'Why is this ranked here?'"><span v-if="why" class="rank-why">{{ why }}</span><Raw :html="icon('info') || 'ⓘ'" /></summary>
+      <details v-if="lines.length" class="rank-info"><summary title="Why is this ranked here?" :aria-label="why ? `${why}. Why is this ranked here?` : 'Why is this ranked here?'"><span v-if="why" class="rank-why" :class="{ 'optional-check-warning': pr.optionalChecksFailing }">{{ why }}</span><Raw :html="icon('info') || 'ⓘ'" /></summary>
         <div class="rank-info-panel mac-popover">
           <strong>Why this rank</strong>
           <ul><li v-for="line in lines" :key="line">{{ line }}</li></ul>

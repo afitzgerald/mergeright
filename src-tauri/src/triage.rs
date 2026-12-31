@@ -145,6 +145,7 @@ impl Rank<'_> {
             "additions":pr.additions,"deletions":pr.deletions,"updatedSha":pr.updated_sha,"headRef":pr.head_ref,"baseRef":pr.base_ref,
             "bucket": self.bucket,"tier": self.tier,"reason": self.reason,"rankExplanation": self.explanation,
             "urgency": self.urgency,"ready": self.ready,"looksReadyToMerge": self.looks_ready,"inTransit": self.in_transit(),
+            "optionalChecksFailing": self.ready && is_red(check_rollup(pr)),
             "viewerCanReview": self.viewer_can_review(),"viewerDidAuthor": pr.mine,
             "lastActivityAt": pr.last_activity_at.unwrap_or(pr.updated),"phonePrimary":self.phone_primary(),
             "mergeStatus": merge_status(pr),
@@ -745,6 +746,13 @@ pub fn rank<'a>(
                 ),
                 activity_age,
                 ordinary_placement.to_owned(),
+            )
+        } else if ready && red {
+            (
+                0,
+                format!("Optional checks failing · {lines} lines"),
+                activity_age,
+                "Rule 0: GitHub allows this merge. Review the failing optional checks before merging.".into(),
             )
         } else if ready {
             (
@@ -2059,6 +2067,8 @@ mod tests {
     fn a_failing_optional_check_does_not_require_a_bypass() {
         let mut pr = PullRequest {
             state: "open".into(),
+            mine: true,
+            approvals_required: Some(false),
             mergeable: true,
             mergeability: Some(Mergeability::Clear),
             checks: "failure".into(),
@@ -2067,7 +2077,20 @@ mod tests {
         };
         assert_eq!(merge_status(&pr)["requiresBypass"], false);
         assert!(check_merge(&pr, &Value::Null).is_ok());
-        assert!(!is_ready(&pr));
+        assert!(is_ready(&pr));
+        let rows = rank(std::slice::from_ref(&pr), &Preferences::default(), &[], 100);
+        let groups = sections(rows.iter());
+        assert_eq!(groups[0]["title"], "Ready to merge");
+        let row = &groups[0]["rows"][0];
+        assert_eq!(row["optionalChecksFailing"], true);
+        assert_eq!(row["phonePrimary"], "merge");
+
+        pr.required_checks = Some("failure".into());
+        let rows = rank(std::slice::from_ref(&pr), &Preferences::default(), &[], 100);
+        let groups = sections(rows.iter());
+        assert_eq!(groups[0]["title"], "Checks failing");
+        assert_eq!(groups[0]["rows"][0]["optionalChecksFailing"], false);
+        pr.required_checks = None;
 
         pr.mergeability = Some(Mergeability::Computing);
         assert_eq!(merge_status(&pr)["requiresBypass"], false);
