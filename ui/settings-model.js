@@ -33,6 +33,7 @@ export const codeSizeProgress = (size) => 100 * (size - macDiffFontSize.min) / (
 
 export const notificationLabels = [
   ["notifyOnNewReviewRequest", "A review is requested from me", "Review requested"],
+  ["notifyOnAssigned", "A pull request is assigned to me", "Assigned to me"],
   ["notifyOnNewComment", "Someone comments on my pull request", "New comment"],
   ["notifyOnCiFailure", "CI fails on my pull request", "CI failure"],
   ["notifyOnApproval", "My pull request is approved", "Approved"],

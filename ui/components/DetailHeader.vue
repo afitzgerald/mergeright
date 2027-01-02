@@ -8,6 +8,7 @@ import ReviewButton from "./ReviewButton.vue";
 import { icon, stackBadge, tierIcon } from "../icons.js";
 import { login } from "../markup.js";
 import { prLabelChip } from "../pr-labels.js";
+import { assigneeAvatar, assigneeList } from "../pr-assignees.js";
 import { reviewerAvatar, reviewerRoster, reviewerStatuses, statusBadge } from "../reviewer-picker.js";
 import { avatar, diffStats, rankBadge, rankLines, relativeAge, source, tierIcons } from "../detail-model.js";
 import { reasonSummary } from "../inbox-format.js";
@@ -44,6 +45,10 @@ const labels = computed(() => data.value?.labels ?? pr.value.labels ?? []);
 const shownLabels = computed(() => labels.value.slice(0, props.phone ? undefined : 3));
 const hiddenLabels = computed(() => props.phone ? [] : labels.value.slice(3));
 
+const assignees = computed(() => assigneeList(data.value?.assignees ?? pr.value.assignees ?? []));
+const shownAssignees = computed(() => assignees.value.slice(0, props.phone ? undefined : 3));
+const hiddenAssignees = computed(() => props.phone ? [] : assignees.value.slice(3));
+
 const authorName = computed(() => pr.value.authorDisplayName || data.value?.authorName || login(data.value?.author ?? pr.value.author));
 const authorInitials = computed(() => authorName.value.split(/[\s_-]+/).filter(Boolean).slice(0, 2)
   .map(word => Array.from(word)[0]).join("").toUpperCase());
@@ -75,6 +80,7 @@ const approval = computed(() => data.value?.teamApproval?.required ? data.value.
     <div class="header-line phone-repo"><ReviewButton v-if="number" :title="`#${number}`" action="copyLink" kind="pr-number" /><Raw :html="stack" /><span>{{ repo }}</span><span class="header-spacer"></span><Raw :html="stats" /></div>
     <button v-if="head && base" type="button" class="branch-pill" data-detail="copyBranch" :title="`Copy ${head}`" :aria-label="`Copy branch name ${head}`">{{ base }} ← {{ head }}</button>
     <div class="phone-labels"><ReviewButton title="Manage labels" action="manageLabels" glyph="tag" kind="phone-label-trigger" /><div class="review-labels"><Raw v-for="label in shownLabels" :key="label.name ?? label" :html="prLabelChip(label)" /></div></div>
+    <div class="phone-assignees"><ReviewButton title="Manage assignees" action="manageAssignees" glyph="person" kind="phone-label-trigger" /><div class="review-assignees"><span v-for="person in shownAssignees" :key="person.login" class="header-person assignee-chip" :title="person.name !== person.login ? `${person.name} (@${person.login})` : `@${person.login}`"><Raw :html="assigneeAvatar(person)" />{{ person.name }}</span></div></div>
     <DetailPathRules :state="state" />
   </header>
   <header v-else class="review-header desktop-header">
@@ -99,6 +105,6 @@ const approval = computed(() => data.value?.teamApproval?.required ? data.value.
       <ReviewButton title="Manage labels" action="manageLabels" glyph="tag" kind="header-icon" hidden-title />
     </div>
     <DetailPathRules :state="state" />
-    <div class="header-line header-reviewers"><span class="review-faces reviewer-roster"><span class="header-person"><Raw :html="avatar(authorName, authorInitials, avatarUrl)" />{{ authorName }}</span><span class="action-divider"></span><template v-for="item in roster" :key="item.person.login"><button v-if="item.status.ask" type="button" class="header-person reviewer-chip" data-detail="askReviewer" :data-value="item.person.login" :title="item.title" :aria-label="`Ask ${item.person.name} again`"><span class="reviewer-chip-avatar"><Raw :html="item.face" /><span :class="['reviewer-chip-status', item.status.tone]"><Raw :html="item.badge" /></span></span>{{ item.person.name }}</button><span v-else class="header-person reviewer-chip" :title="item.title"><span class="reviewer-chip-avatar"><Raw :html="item.face" /><span :class="['reviewer-chip-status', item.status.tone]"><Raw :html="item.badge" /></span></span>{{ item.person.name }}</span></template><ReviewButton title="Add reviewer" action="openReviewerPicker" glyph="personPlus" kind="header-icon" hidden-title /><span v-if="approval" class="team-approval" title="Required team approvals"><Raw :html="icon('people', '', 'person.2.fill')" /> {{ approval.approvals }}/{{ approval.required }} {{ approval.team }}</span></span><span class="header-spacer"></span><Raw :html="stats" /></div>
+    <div class="header-line header-reviewers"><span class="review-faces reviewer-roster"><span class="header-person"><Raw :html="avatar(authorName, authorInitials, avatarUrl)" />{{ authorName }}</span><span class="action-divider"></span><span class="assignee-roster"><span v-for="person in shownAssignees" :key="person.login" class="header-person assignee-chip" :title="`Assigned: ${person.name}${person.name !== person.login ? ` (@${person.login})` : ''}`"><Raw :html="assigneeAvatar(person)" />{{ person.name }}</span><span v-if="hiddenAssignees.length" class="review-label-count" :title="hiddenAssignees.map(item => item.name).join(', ')">+{{ hiddenAssignees.length }}</span><ReviewButton title="Manage assignees" action="manageAssignees" glyph="person" kind="header-icon" hidden-title /></span><span class="action-divider"></span><template v-for="item in roster" :key="item.person.login"><button v-if="item.status.ask" type="button" class="header-person reviewer-chip" data-detail="askReviewer" :data-value="item.person.login" :title="item.title" :aria-label="`Ask ${item.person.name} again`"><span class="reviewer-chip-avatar"><Raw :html="item.face" /><span :class="['reviewer-chip-status', item.status.tone]"><Raw :html="item.badge" /></span></span>{{ item.person.name }}</button><span v-else class="header-person reviewer-chip" :title="item.title"><span class="reviewer-chip-avatar"><Raw :html="item.face" /><span :class="['reviewer-chip-status', item.status.tone]"><Raw :html="item.badge" /></span></span>{{ item.person.name }}</span></template><ReviewButton title="Add reviewer" action="openReviewerPicker" glyph="personPlus" kind="header-icon" hidden-title /><span v-if="approval" class="team-approval" title="Required team approvals"><Raw :html="icon('people', '', 'person.2.fill')" /> {{ approval.approvals }}/{{ approval.required }} {{ approval.team }}</span></span><span class="header-spacer"></span><Raw :html="stats" /></div>
   </header>
 </template>

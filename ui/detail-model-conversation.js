@@ -54,6 +54,19 @@ export function eventRow(item, mobile) {
   if (/LabeledEvent|UnlabeledEvent/i.test(kind) && item.label?.name) {
     return { ...base, glyph: "tag", text: /Unlabeled/i.test(kind) ? "removed" : "added", label: item.label };
   }
+  if (/^(Assigned|Unassigned)Event$/i.test(kind)) {
+    const target = item.assignee;
+    const targetLogin = login(target);
+    if (!targetLogin) return;
+    const actorLogin = login(item.actor);
+    const self = Boolean(actorLogin && actorLogin.toLowerCase() === targetLogin.toLowerCase());
+    const targetName = mobile ? targetLogin : target?.name || targetLogin;
+    const assigned = /^Assigned/i.test(kind);
+    const text = self
+      ? assigned ? "self-assigned this" : "removed their assignment"
+      : assigned ? `assigned ${targetName}` : `unassigned ${targetName}`;
+    return { ...base, glyph: "person", text };
+  }
 }
 
 // Consecutive commits are a display group. GitHub gives us their authors,

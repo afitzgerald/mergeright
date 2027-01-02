@@ -23,8 +23,13 @@ No Rust test checks the scenario tables in section 10. Those rows were derived b
 
 Everything comes from what GitHub reports about a pull request, plus the viewer's settings:
 
-- **whose it is** - yours (`mine`: the author is any enabled account), or someone else's. A bot
-  author counts as someone else and sorts low.
+- **whose it is** - yours (`mine`: authored by any enabled account, or assigned to any enabled
+  account when no review is owed by you), or someone else's. A bot author counts as someone else
+  and sorts low.
+- **assignees** - GitHub users assigned to the pull request. Being assigned exempts a pull request
+  from *Hide bots*, *Hide drafts*, and the *Watched repositories* filter. When no review is owed by
+  you, an assigned pull request moves into **My pull requests** while keeping review actions
+  available whenever you did not author it.
 - **state** - open, merged, closed. Draft or not.
 - **conflicts** - `mergeable == CONFLICTING`.
 - **checks** - `success`, `failure` (also `failed`, `error`), pending (also `queued`,
@@ -55,8 +60,9 @@ A pull request is hidden when any of these hold:
 - its repository matches Muted repositories, its author matches Muted authors, or a label
   matches Muted labels;
 - *Hide bots* is on and the author is a bot (`bot`, a `[bot]` login, or a known bot name such as
-  `dependabot`, `renovate`, `github-actions`);
-- *Hide drafts* is on (default **on**), it is a draft, and it is not yours;
+  `dependabot`, `renovate`, `github-actions`), unless an enabled account is assigned;
+- *Hide drafts* is on (default **on**), it is a draft, and it is neither authored by nor assigned
+  to you;
 - Watched repositories is not empty, and it is not followed, not yours, none of your accounts
   is an assignee or requested reviewer, and its repository is not in the watch list.
 
@@ -71,7 +77,7 @@ The first rule that matches wins. The five buckets are `needsMyReview`, `mine`, 
 |---|---|---|
 | 1 | From a followed repo, no review is owed by you, and rule 4 does not apply | Following |
 | 2 | Any draft, requested or not | Drafts |
-| 3 | You opened it | My pull requests |
+| 3 | You opened it, or you are assigned to it and no review is owed by you | My pull requests |
 | 4 | A review is owed by you, or it is open to review (below), and the author is not holding it back (below) or it has an urgent label | Needs my review |
 | 5 | Anything else that is not hidden | Watching |
 
@@ -285,9 +291,10 @@ native stacks also link to the lowest open PR, when it is in the inbox, while ke
 
 - **Section header** - the tier icon and name.
 - **Row gutter** - the tone colour.
-- **Line 1** - the author avatar (hidden on your own pull requests when only one account is
+- **Line 1** - the author avatar (hidden on pull requests you authored when only one account is
   signed in), the title (up to three lines), the number.
-- **Line 2** - the unread dot, the stack badge, the corner, the age.
+- **Line 2** - the unread dot, the stack badge, non-author assignees (when someone other than the
+  author is assigned), the corner, the age.
 - **Line 3** - the first three labels, then `+N`. Only when there are labels.
 
 The row's tooltip is `reason`. The detail header prints the first clause of `reason` beside the
@@ -301,6 +308,8 @@ opens the "Why this rank" popover, which lists `rankExplanation`.
 - **Line 3** - author, then the first clause of `reason` (for example "Held back: failing
   checks for priya to fix first"), then the corner. A "Reviewed, last touched" or "Draft, last
   touched" reason is not shown.
+- **Line 4** - non-author assignees (when someone other than the author is assigned) and path rule
+  chips, when present.
 
 A held-back row in the Mac list says why only through `reason` in its tooltip; the detail header
 spells it out once the row is selected. The phone spells it out in the list.
@@ -405,13 +414,19 @@ Linear does not change a bucket, tier or order. It adds a ticket link.
 snapshot) and pull requests not in the previous snapshot. It does not apply the hide rules
 (section 2). Each event has a key (`id|kind|signature`) and fires once.
 
-On your own pull requests:
+On your own pull requests (authored by you, or assigned to you with no review owed):
 
 - **comment** - the comment count or unresolved thread count rose;
 - **ciFailure** - checks turned red ("CI failed: Unit, Lint +2 more");
 - **approval** - the decision became `approved` ("Approved by Ada");
 - **mergeable** - it became ready (section 4) and is not stacked on an open base. Not while CI
   runs, and not on the sync that first read the branch rules.
+
+On any pull request:
+
+- **assigned** - an enabled account was newly added to the pull request's assignees ("Assigned to you").
+  Each sync that detects an addition sends one notice for that pull request, even if the commit
+  did not change. Older saved inboxes without assignee data establish a baseline on the first sync.
 
 On others':
 

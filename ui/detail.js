@@ -1,6 +1,7 @@
 import {createRebuiltPatch} from "./rebuilt-patch.js";
 import { createFilePreview, filePreviewKind } from "./file-preview.js";
 import { createDetailLabelPicker } from "./pr-labels.js";
+import { createAssigneePicker } from "./pr-assignees.js";
 import { createDetailState } from "./detail-state.js";
 import * as model from "./detail-model.js";
 import * as fileModel from "./detail-model-files.js";
@@ -162,6 +163,26 @@ export function createDetail({ element, state: shared = createDetailState(), flu
     trigger: () => element.querySelector('[data-detail="manageLabels"]'),
     refresh: (id) => Promise.all([onUpdate?.(), shared.selected === id ? load() : undefined]),
   });
+  const assigneePicker = createAssigneePicker({
+    mobile, engine,
+    trigger: () => element.querySelector('[data-detail="manageAssignees"]'),
+    getContext: (id) => {
+      if (id !== shared.selected) return;
+      const pr = source();
+      const account = pr.accountId && shared.viewerAccounts.find(item => item.enabled && item.id === pr.accountId);
+      return {
+        assignees: shared.data?.assignees ?? pr.assignees ?? [],
+        viewer: account && { login: account.login, name: account.displayName || account.login, avatarUrl: account.avatarUrl },
+      };
+    },
+    refresh(id, assignees) {
+      if (id === shared.selected && assignees) {
+        if (shared.summary) shared.summary = { ...shared.summary, assignees };
+        if (shared.data) shared.data = { ...shared.data, assignees };
+      }
+      return Promise.all([onUpdate?.(), shared.selected === id ? load() : undefined]);
+    },
+  });
   const reviewerPicker = createReviewerPicker({
     mobile,
     search: (id, query) => engine("write", {id, kind:"searchReviewers", query}),
@@ -264,6 +285,7 @@ export function createDetail({ element, state: shared = createDetailState(), flu
     if (diff) attachStream(diff);
     if (mobile && shared.inlineTarget) openIphoneInlineSheet(element, sheet, loadPilot);
     labelPicker.position();
+    assigneePicker.position();
     reviewerPicker.position();
     const fileRows = element.querySelector(".mac-file-rows");
     if (fileRows) fileRows.scrollTop = shared.fileListState.scroll;
@@ -325,6 +347,7 @@ export function createDetail({ element, state: shared = createDetailState(), flu
         // Another approval can leave both the commit and GitHub's overall decision unchanged.
         const changedReviews = row && ["reviewCount", "reviewerCount", "reviewDecision", "hasApprovedReview"]
           .some(key => row[key] !== loadedSummary?.[key]);
+        const changedAssignees = row && JSON.stringify(row.assignees ?? []) !== JSON.stringify(loadedSummary?.assignees ?? []);
         const changedConflict = typeof row?.conflicted === "boolean" && row.conflicted !== current?.conflicted;
         const changedPathRules = row && JSON.stringify(row.pathRules ?? []) !== JSON.stringify(shared.summary?.pathRules ?? []);
         // The app calls this on every poll. A queued row takes the row's merge state when it
@@ -348,7 +371,7 @@ export function createDetail({ element, state: shared = createDetailState(), flu
           syncInboxConflict();
         }
         if (changedPathRules) shared.summary = row;
-        if ((changedTicket || changedBucket || changedReviews) && shared.data && !shared.busy && !shared.loading &&
+        if ((changedTicket || changedBucket || changedReviews || changedAssignees) && shared.data && !shared.busy && !shared.loading &&
             !element.querySelector(formInteraction)) {
           shared.summary = row;
           await load();
@@ -361,6 +384,7 @@ export function createDetail({ element, state: shared = createDetailState(), flu
       }
     }
     labelPicker.close();
+    assigneePicker.close();
     reviewerPicker.close();
     stream.suspend();
     clearTimeout(streamTimer);
@@ -437,6 +461,10 @@ export function createDetail({ element, state: shared = createDetailState(), flu
 
   function displayData(next, route) {
     const firstLoad = !shared.data;
+    // A saved conversation can predate an assignment that the inbox already confirmed.
+    if (next.errors?.detail) {
+      next.assignees = next.ranked?.assignees ?? next.pr?.assignees ?? next.assignees;
+    }
     shared.data = next;
     mergeSelectedChecks();
     syncInboxConflict();
@@ -1192,7 +1220,10 @@ export function createDetail({ element, state: shared = createDetailState(), flu
   }
 
   function changeTab(next, {openDiff = false} = {}) {
-    if (next !== shared.tab) reviewerPicker.close();
+    if (next !== shared.tab) {
+      assigneePicker.close();
+      reviewerPicker.close();
+    }
     if (shared.loading) session.scopeRequest++;
     scrollPages.set(scrollKey(), scrollPosition());
     if (shared.tab === "conversation" || shared.tab === "ticket") session.previousPage = shared.tab;
@@ -1223,7 +1254,7 @@ export function createDetail({ element, state: shared = createDetailState(), flu
     annotationTarget, finalMergeBlock, stackMergeBlock, hasRunningChecks, mergeBlock, mergeMethods, rebuilt,
     diffContext, streamScope, fileRef, toggledFailures, fileIndicators, authoredByViewer, scrollPages, scrollKey,
     reviewRange, scopePaths, changeGroupCache, initialStreamPath, mergeConfirmationBlock, canJumpToThread,
-    revealFileRow, labelPicker, reviewerPicker, currentRoster, mentions, inlineKey, applyDiffFind, readingZoom, syncTestFileSelection,
+    revealFileRow, labelPicker, assigneePicker, reviewerPicker, currentRoster, mentions, inlineKey, applyDiffFind, readingZoom, syncTestFileSelection,
     applyPendingContext,
   };
   const commands = createCommands(ctx);
@@ -1234,5 +1265,6 @@ export function createDetail({ element, state: shared = createDetailState(), flu
   if (mobile) installPhoneGestures(ctx);
 
   return { state: shared, diffHtml: () => plainDiff, diffSlots: () => plainSlots, open, applyChecks, refreshCheckDurations, shortcut, setDiffPreferences, search, stepDiffFind, closeDiffFind, hasQueuedDraft, phoneRoute,
+    setViewerAccounts(accounts) { shared.viewerAccounts = accounts; },
     setViewerLogins(logins) { if (String(logins) !== String(shared.viewerLogins)) shared.viewerLogins = logins; } };
 }

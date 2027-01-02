@@ -206,9 +206,15 @@
 .review-rank[data-tier="9"], .draft-rank { color: var(--muted); background: var(--review-panel); }
 .review-label-count { color: var(--muted); font-size: 11px; font-variant-numeric: tabular-nums; }
 .header-title > [data-detail="manageLabels"] { flex: none; }
-.phone-labels { display: flex; align-items: center; gap: 8px; min-width: 0; }
-.phone-labels .review-labels { gap: 4px; overflow-x: auto; scrollbar-width: none; }
-.phone-labels .phone-label-trigger { flex: none; padding: 4px 0; border: 0; background: transparent; color: var(--accent); font-size: 15px; }
+.phone-labels, .phone-assignees { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.phone-labels .review-labels, .phone-assignees .review-assignees { display: flex; align-items: center; gap: 4px; min-width: 0; overflow-x: auto; scrollbar-width: none; }
+.phone-assignees .review-assignees:empty { display: none; }
+.phone-labels .phone-label-trigger, .phone-assignees .phone-label-trigger { flex: none; padding: 4px 0; border: 0; background: transparent; color: var(--accent); font-size: 15px; }
+.assignee-roster { display: inline-flex; align-items: center; gap: 5px; flex-shrink: 0; }
+.assignee-chip { flex-shrink: 0; }
+.pr-assignee-identity { display: grid; gap: 1px; flex: 1; min-width: 0; }
+.pr-assignee-identity small { color: var(--muted); font-size: 11px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pr-assignee-picker .review-avatar { width: 20px; height: 20px; flex: none; background: color-mix(in srgb, var(--muted) 35%, var(--detail)); color: var(--text); }
 
 .pr-label-picker {
   position: fixed; inset: auto; z-index: 20; margin: 0; padding: 14px 16px;
@@ -1202,8 +1208,8 @@ body:not(.mobile) .detail .file-list { border-inline-end: 1px solid var(--review
   background: color-mix(in srgb, var(--muted) 50%, var(--surface));
   color: var(--muted); font-size: 9px; font-weight: 600;
 }
-.desktop .desktop-header .review-control[data-detail="openReviewerPicker"] { width: 24px; height: 22px; min-height: 0; }
-.desktop .desktop-header .review-control[data-detail="openReviewerPicker"] .ui-icon { width: 17px; height: 17px; }
+.desktop .desktop-header .review-control:is([data-detail="openReviewerPicker"], [data-detail="manageAssignees"]) { width: 24px; height: 22px; min-height: 0; }
+.desktop .desktop-header .review-control:is([data-detail="openReviewerPicker"], [data-detail="manageAssignees"]) .ui-icon { width: 17px; height: 17px; }
 .desktop .detail .desktop-tabs { background: var(--mac-segment-background); }
 .desktop .detail .desktop-tabs button { min-height: 0; padding: 4px 12px; font-size: 12px; font-weight: 400; }
 .desktop .detail .desktop-tabs button[aria-selected="true"] { background: var(--mac-control-background); }
