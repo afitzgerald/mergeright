@@ -4,4 +4,7 @@ ignore = [
     # Linux D-Bus denial of service; Tauri's plugins require zbus 5. Remove when they
     # support patched zbus >= 6.9, and review this exception by 2027-01-27.
     "RUSTSEC-2026-0724",
+    # zbus 5.19.2 is required by current Tauri plugins; allow this new advisory temporarily
+    # while upstream support for patched zbus is pending. Review by 2027-01-27.
+    "RUSTSEC-2026-0752",
 ]
