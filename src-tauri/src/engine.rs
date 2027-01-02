@@ -1,4 +1,4 @@
-use crate::model::{now, Account, ChangedPaths, Label, MergeOutcome, Preferences, PullRequest, SavedFilter};
+use crate::model::{now, Account, Assignee, ChangedPaths, Label, MergeOutcome, Preferences, PullRequest, SavedFilter};
 use crate::{
     attachment, demo, file_preview,
     github::{self, InboxLoad},
@@ -131,6 +131,7 @@ struct State {
     demo_issue: Option<Value>,
     demo_labels: HashMap<String, Vec<Label>>,
     labels_changed_during_sync: HashMap<String, Vec<Label>>,
+    assignees_changed_during_sync: HashMap<String, Vec<Assignee>>,
     fetches: HashMap<String, FetchStatus>,
     poll_failures: u32,
     low_budget: bool,
@@ -393,6 +394,7 @@ impl Engine {
                 demo_issue: demo_mode.then(demo::linear_issue),
                 demo_labels,
                 labels_changed_during_sync: HashMap::new(),
+                assignees_changed_during_sync: HashMap::new(),
                 fetches: if demo_mode { demo::fetches() } else { HashMap::new() },
                 poll_failures: 0,
                 low_budget: false,
@@ -879,6 +881,7 @@ impl Engine {
         let mut state = self.0.state.lock().await;
         state.syncing = false;
         state.labels_changed_during_sync.clear();
+        state.assignees_changed_during_sync.clear();
         Err("Background refresh expired.".into())
     }
 
@@ -926,6 +929,7 @@ impl Engine {
                 .retain(|pr| enabled_ids.contains(&pr.account_id));
             let mut failed_accounts = HashSet::new();
             let mut recent_labels = std::mem::take(&mut state.labels_changed_during_sync);
+            let mut recent_assignees = std::mem::take(&mut state.assignees_changed_during_sync);
             for (account, account_epoch, result) in results {
                 if !state.has_account(&account, account_epoch) {
                     continue;
@@ -980,6 +984,9 @@ impl Engine {
                             }
                             if let Some(labels) = recent_labels.remove(&pr.id) {
                                 pr.labels = labels;
+                            }
+                            if let Some(assignees) = recent_assignees.remove(&pr.id) {
+                                set_pr_assignees(&mut pr, assignees);
                             }
                             if candidate
                                 .reviewed
@@ -2452,6 +2459,9 @@ impl Engine {
         };
         detail["files"] = json!(files);
         detail["labels"] = json!(current.labels);
+        if let Some(assignees) = &current.assignees {
+            detail["assignees"] = json!(assignees);
+        }
         let check_revision = state.check_revision(&pr.id);
         if check_revision > detail["checkRevision"].as_u64().unwrap_or_default()
             || detail["checks"].is_null()
@@ -2983,7 +2993,9 @@ impl Engine {
         let current = ensure_file_revision(&state.stored, pr)?;
         let still_current = current.updated == pr.updated
             && current.unresolved_threads == pr.unresolved_threads
-            && current.labels == pr.labels;
+            && current.labels == pr.labels
+            && current.assignees == pr.assignees;
+        let local_assignees = current.assignees.clone();
         let local_labels = json!(current.labels);
         let check_revision = state.check_revision(&pr.id);
         let current_checks =
@@ -3039,6 +3051,9 @@ impl Engine {
         };
         if !still_current || detail["errors"]["detail"].is_string() {
             detail["labels"] = local_labels;
+            if let Some(assignees) = local_assignees {
+                detail["assignees"] = json!(assignees);
+            }
         }
         if let Some(current) = &current_checks {
             if check_revision > detail["checkRevision"].as_u64().unwrap_or_default()
@@ -3320,7 +3335,7 @@ impl Engine {
         kind: &str,
         payload: Value,
     ) -> Result<Value, String> {
-        if kind == "searchReviewers" {
+        if matches!(kind, "searchReviewers" | "searchAssignees") {
             return self.perform_write_unlocked(pr, kind, payload).await;
         }
         let _guard = self.0.write_gate.lock().await;
@@ -3374,6 +3389,7 @@ impl Engine {
                 | "labelChoices"
                 | "fileContents"
                 | "searchReviewers"
+                | "searchAssignees"
                 | "searchUsers"
                 | "basePaths"
                 | "reviewChanges"
@@ -3395,6 +3411,7 @@ impl Engine {
                 | "merge"
                 | "close"
                 | "requestReview"
+                | "setAssignee"
                 | "draft"
                 | "ready"
         );
@@ -3454,6 +3471,8 @@ impl Engine {
                 .ok_or("Pull request unavailable.")?;
             let result = if kind == "requestReview" {
                 demo::request_review(target, &mut conversation, &payload)
+            } else if kind == "setAssignee" {
+                demo::set_assignee(target, &mut conversation, &payload)
             } else {
                 Ok(demo::write(target, &mut conversation, kind, &payload))
             };
@@ -3630,6 +3649,37 @@ impl Engine {
             }
             return Ok(result);
         }
+        if kind == "setAssignee" {
+            let assignees: Vec<Assignee> =
+                serde_json::from_value(result.clone()).map_err(|error| error.to_string())?;
+            let mut state = self.0.state.lock().await;
+            if state.syncing {
+                state
+                    .assignees_changed_during_sync
+                    .insert(pr.id.clone(), assignees.clone());
+            }
+            if let Some(row) = state
+                .stored
+                .pull_requests
+                .iter_mut()
+                .find(|item| item.id == pr.id)
+            {
+                if row.assignees.as_ref() != Some(&assignees) {
+                    set_pr_assignees(row, assignees);
+                    reconcile(&mut state);
+                    if let Err(error) = self.0.storage.save(&state.stored) {
+                        state.error = Some(error);
+                    }
+                    self.publish_home_snapshot(&state);
+                }
+            }
+            let message = success(kind, &payload).to_owned();
+            show(&mut state, message, None);
+            drop(state);
+            self.review_feedback(kind);
+            self.queue_action_refresh(&pr);
+            return Ok(result);
+        }
         if !read {
             let mut state = self.0.state.lock().await;
             let mut candidate = state.stored.clone();
@@ -3694,6 +3744,7 @@ impl Engine {
                     | "unresolve"
                     | "unresolveThread"
                     | "requestReview"
+                    | "setAssignee"
                     | "merge"
                     | "close"
                     | "ready"
@@ -4423,7 +4474,9 @@ fn notifications(previous: &Stored, candidate: &mut Stored, epoch: i64) -> Vec<V
         let Some(&prior) = old.get(pr.id.as_str()) else {
             continue;
         };
-        let mine = pr.mine || viewers.contains(&pr.author.to_lowercase());
+        let authored = pr.mine || viewers.contains(&pr.author.to_lowercase());
+        let assigned = triage::is_assigned_to(pr, &viewers);
+        let mine = authored || (assigned && !triage::obligation(pr));
         let was_ready = triage::is_ready(prior) && !stacked(prior, &was_stacked);
         let ready = triage::is_ready(pr) && !stacked(pr, &is_stacked);
         for (kind, signature, title) in notification_events(
@@ -4433,6 +4486,7 @@ fn notifications(previous: &Stored, candidate: &mut Stored, epoch: i64) -> Vec<V
             &viewers,
             mine,
             ready && !was_ready,
+            epoch,
         ) {
             let key = format!("{}|{kind}|{signature}", pr.id);
             if seen.insert(key.clone()) {
@@ -4473,6 +4527,7 @@ fn notification_events(
     viewers: &HashSet<String>,
     mine: bool,
     became_ready: bool,
+    epoch: i64,
 ) -> Vec<(&'static str, String, String)> {
     let mut events = Vec::new();
     let blocked = |item: &PullRequest| item.conflicted || triage::is_red(triage::check_rollup(item))
@@ -4510,6 +4565,17 @@ fn notification_events(
                 pr.updated_sha.clone(),
                 "Re-review requested".into(),
             ));
+        }
+    }
+    // A missing list predates assignee tracking. Establish a baseline on the first sync.
+    if prefs.notify_on_assigned && old.assignees.is_some() {
+        let added = pr.assignees().iter().any(|person| {
+            viewers.contains(&person.login.to_lowercase())
+                && !old.assignees().iter().any(|prior| prior.login.eq_ignore_ascii_case(&person.login))
+        });
+        if added {
+            // Assignment can recur without a new commit. Identify the observed transition.
+            events.push(("assigned", epoch.to_string(), "Assigned to you".into()));
         }
     }
     if mine {
@@ -4571,6 +4637,33 @@ fn notification_events(
     events
 }
 
+fn set_pr_assignees(pr: &mut PullRequest, assignees: Vec<Assignee>) {
+    let old_assignees: HashSet<String> = pr
+        .assignees()
+        .iter()
+        .map(|assignee| assignee.login.to_lowercase())
+        .collect();
+    let requested: HashSet<String> = pr
+        .requested_logins
+        .iter()
+        .map(|login| login.to_lowercase())
+        .collect();
+    pr.involved_logins.retain(|login| {
+        let lower = login.to_lowercase();
+        !old_assignees.contains(&lower) || requested.contains(&lower)
+    });
+    for assignee in &assignees {
+        if !pr
+            .involved_logins
+            .iter()
+            .any(|login| login.eq_ignore_ascii_case(&assignee.login))
+        {
+            pr.involved_logins.push(assignee.login.clone());
+        }
+    }
+    pr.assignees = Some(assignees);
+}
+
 fn success(kind: &str, payload: &Value) -> &'static str {
     match kind {
         "review" => match payload["event"].as_str() {
@@ -4586,6 +4679,13 @@ fn success(kind: &str, payload: &Value) -> &'static str {
         "resolve" | "resolveThread" => "Resolved thread",
         "unresolve" | "unresolveThread" => "Reopened thread",
         "requestReview" => "Requested review",
+        "setAssignee" => {
+            if payload["assigned"] == false {
+                "Removed assignee"
+            } else {
+                "Updated assignees"
+            }
+        }
         "updateBranch" => "GitHub accepted the branch update",
         "autoMerge" => "GitHub auto-merge enabled",
         "rerunVerifiedJob" => "GitHub accepted the job re-run",
@@ -5270,14 +5370,69 @@ mod tests {
     }
 
     #[test]
+    fn assignment_notices_follow_transitions_even_on_the_same_commit() {
+        let account = |login: &str| Account {
+            login: login.into(),
+            enabled: true,
+            ..Account::default()
+        };
+        let assignee = |login: &str| Assignee { login: login.into(), ..Assignee::default() };
+        let old = Stored {
+            accounts: vec![account("ada"), account("sam")],
+            pull_requests: vec![PullRequest {
+                id: "bot-assigned".into(),
+                author: "dependabot[bot]".into(),
+                bot: true,
+                state: "open".into(),
+                checks: "success".into(),
+                updated_sha: "bot-sha".into(),
+                assignees: Some(vec![]),
+                ..PullRequest::default()
+            }],
+            ..Stored::default()
+        };
+        let mut assigned = old.clone();
+        assigned.pull_requests[0].assignees = Some(vec![assignee("Ada")]);
+        assigned.pull_requests[0].checks = "failure".into();
+        let notices = notifications(&old, &mut assigned, 200);
+        assert_eq!(notices[0]["title"], "Assigned to you");
+        assert!(notices[1]["title"].as_str().unwrap().starts_with("CI failed:"));
+        assert!(notifications(&assigned, &mut assigned.clone(), 260).is_empty());
+
+        let mut removed = assigned.clone();
+        removed.pull_requests[0].assignees = Some(vec![]);
+        assert!(notifications(&assigned, &mut removed, 300).is_empty());
+        let mut again = removed.clone();
+        again.pull_requests[0].assignees = Some(vec![assignee("ada")]);
+        let repeated = notifications(&removed, &mut again, 400);
+        assert_eq!(repeated.len(), 1);
+        assert_eq!(repeated[0]["title"], "Assigned to you");
+        assert_ne!(repeated[0]["key"], notices[0]["key"]);
+
+        let mut both = again.clone();
+        both.pull_requests[0].assignees = Some(vec![assignee("Ada"), assignee("Sam")]);
+        both.preferences.notify_on_assigned = false;
+        assert!(notifications(&again, &mut both, 500).is_empty());
+        both.preferences.notify_on_assigned = true;
+        assert_eq!(notifications(&again, &mut both, 500)[0]["title"], "Assigned to you");
+
+        let mut legacy = json!(old);
+        legacy["pullRequests"][0].as_object_mut().unwrap().remove("assignees");
+        let legacy: Stored = serde_json::from_value(legacy).unwrap();
+        let mut baseline = old.clone();
+        baseline.pull_requests[0].assignees = Some(vec![assignee("ada")]);
+        assert!(notifications(&legacy, &mut baseline, 600).is_empty());
+    }
+
+    #[test]
     fn review_notifications_wait_for_running_checks() {
         let old = PullRequest { state: "open".into(), checks: "pending".into(), ..PullRequest::default() };
         let requested = PullRequest { requested: true, rerequested: true, ..old.clone() };
         let prefs = Preferences { notify_on_new_review_request: true, ..Preferences::default() };
         let viewers = HashSet::new();
-        assert!(notification_events(&old, &requested, &prefs, &viewers, false, false).is_empty());
+        assert!(notification_events(&old, &requested, &prefs, &viewers, false, false, 100).is_empty());
         let finished = PullRequest { checks: "success".into(), ..requested.clone() };
-        let events = notification_events(&requested, &finished, &prefs, &viewers, false, false);
+        let events = notification_events(&requested, &finished, &prefs, &viewers, false, false, 200);
         assert!(events.iter().any(|event| event.0 == "reviewRequest"));
         assert!(events.iter().any(|event| event.0 == "reReview"));
     }
@@ -5894,6 +6049,37 @@ mod tests {
         let request = engine.begin_check_request().await.unwrap();
         engine.finish_check_request(request, Ok(completed_checks())).await.unwrap();
         assert!(engine.begin_check_request().await.is_none());
+    }
+
+    #[tokio::test]
+    async fn late_and_cached_details_keep_completed_assignee_edits() {
+        let fixture = OfflineFixture::new();
+        let engine = &fixture.engine;
+        let stale = json!({"assignees": [], "errors": {}});
+        fixture.fetch(stale.clone(), sample_files()).await;
+        let (request, _) = engine.begin_detail(&fixture.pr).await.unwrap();
+        let mut current = fixture.pr.clone();
+        let people = vec![Assignee { login: "ada".into(), ..Assignee::default() }];
+        set_pr_assignees(&mut current, people.clone());
+        engine.0.state.lock().await.stored.pull_requests[0] = current.clone();
+
+        let late = engine.finish_detail(&fixture.pr, request, Ok(stale), Ok(sample_files()), true)
+            .await.unwrap();
+        assert_eq!(late["assignees"], json!(people));
+        let cached = engine.cached_detail(&current).await.unwrap();
+        assert_eq!(cached["assignees"], json!(people));
+        let (request, _) = engine.begin_detail(&current).await.unwrap();
+        let failed = engine.finish_detail(&current, request, Err("offline".into()), Ok(sample_files()), true)
+            .await.unwrap();
+        assert_eq!(failed["errors"]["detail"], "offline");
+        assert_eq!(failed["assignees"], json!(people));
+
+        let (request, _) = engine.begin_detail(&current).await.unwrap();
+        engine.finish_detail(&current, request, Ok(json!({"assignees": people})), Ok(sample_files()), true)
+            .await.unwrap();
+        set_pr_assignees(&mut current, vec![]);
+        engine.0.state.lock().await.stored.pull_requests[0] = current.clone();
+        assert_eq!(engine.cached_detail(&current).await.unwrap()["assignees"], json!([]));
     }
 
     #[tokio::test]

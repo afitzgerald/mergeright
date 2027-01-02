@@ -90,6 +90,14 @@ pub struct Label {
     pub color: String,
 }
 
+#[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct Assignee {
+    pub login: String,
+    pub name: String,
+    pub avatar_url: String,
+}
+
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub enum Mergeability {
@@ -203,6 +211,9 @@ pub struct PullRequest {
     pub rerequested: bool,
     pub mine: bool,
     pub watched: bool,
+    /// Older inbox snapshots have no baseline for assignment notifications.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub assignees: Option<Vec<Assignee>>,
     pub involved_logins: Vec<String>,
     pub requested_logins: Vec<String>,
     pub approver_names: Vec<String>,
@@ -283,6 +294,10 @@ impl PathRule {
 }
 
 impl PullRequest {
+    pub(crate) fn assignees(&self) -> &[Assignee] {
+        self.assignees.as_deref().unwrap_or_default()
+    }
+
     pub(crate) fn matches_page(&self, url: &url::Url) -> bool {
         let Ok(pr_url) = url::Url::parse(&self.url) else {
             return false;
@@ -362,6 +377,7 @@ pub struct Preferences {
     pub default_merge_method: String,
     pub confirm_before_merge: bool,
     pub notify_on_new_review_request: bool,
+    pub notify_on_assigned: bool,
     pub notify_on_new_comment: bool,
     pub notify_on_ci_failure: bool,
     pub notify_on_approval: bool,
@@ -410,6 +426,7 @@ impl Default for Preferences {
             default_merge_method: "merge".into(),
             confirm_before_merge: true,
             notify_on_new_review_request: true,
+            notify_on_assigned: true,
             notify_on_new_comment: true,
             notify_on_ci_failure: true,
             notify_on_approval: true,

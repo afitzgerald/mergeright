@@ -19,7 +19,7 @@ use serde_json::{json, Value};
 use url::Url;
 
 use crate::{
-    model::{now, Account, ChangedFile, ChangedPaths, InboxOmissions, Label, Mergeability, PullRequest},
+    model::{now, Account, Assignee, ChangedFile, ChangedPaths, InboxOmissions, Label, Mergeability, PullRequest},
     provider_diagnostics,
     ttl_cache::{self, TtlCache},
 };
@@ -721,6 +721,61 @@ impl<'a> GitHub<'a> {
             .map_err(|_| "GitHub returned invalid labels".to_owned().into())
     }
 
+    async fn set_assignee(
+        &self,
+        pr: &PullRequest,
+        owner: &str,
+        repo: &str,
+        number: &str,
+        login: &str,
+        assigned: bool,
+        known_name: Option<&str>,
+    ) -> Result<Vec<Assignee>, String> {
+        let method = if assigned { Method::POST } else { Method::DELETE };
+        let url = self.endpoint(&["repos", owner, repo, "issues", number, "assignees"])?;
+        let response = self
+            .rest(method, url, Some(json!({ "assignees": [login] })))
+            .await?;
+        let items = response["assignees"]
+            .as_array()
+            .ok_or("GitHub did not return the updated assignees.")?;
+        let assignees: Vec<Assignee> = items
+            .iter()
+            .filter_map(|item| {
+                let handle = item["login"].as_str().filter(|handle| !handle.is_empty())?;
+                let name = item["name"]
+                    .as_str()
+                    .filter(|name| !name.is_empty())
+                    .or_else(|| {
+                        pr.assignees()
+                            .iter()
+                            .find(|existing| existing.login.eq_ignore_ascii_case(handle))
+                            .map(|existing| existing.name.as_str())
+                            .filter(|name| !name.is_empty())
+                    })
+                    .or_else(|| known_name.filter(|_| handle.eq_ignore_ascii_case(login)))
+                    .unwrap_or_default();
+                Some(Assignee {
+                    login: handle.to_owned(),
+                    name: name.to_owned(),
+                    avatar_url: text(&item["avatar_url"]).to_owned(),
+                })
+            })
+            .collect();
+        let present = assignees
+            .iter()
+            .any(|assignee| assignee.login.eq_ignore_ascii_case(login));
+        if assigned && !present {
+            return Err(format!(
+                "Could not assign @{login}. They may lack repository access, or the 10-assignee limit was reached."
+            ));
+        }
+        if !assigned && present {
+            return Err(format!("Could not unassign @{login}."));
+        }
+        Ok(assignees)
+    }
+
     async fn label_choices(
         &self,
         owner: &str,
@@ -985,6 +1040,7 @@ pub(crate) const FILE_CAP: usize = 300;
 
 const REQUESTED: &str = "is:open is:pr review-requested:@me archived:false";
 const AUTHORED: &str = "is:open is:pr author:@me archived:false";
+const ASSIGNED: &str = "is:open is:pr assignee:@me -author:@me archived:false";
 const INVOLVED: &str = "is:open is:pr involves:@me -author:@me archived:false";
 
 pub struct Inbox {
@@ -1737,7 +1793,7 @@ pub(crate) async fn fetch_inbox(
         (!org_terms.is_empty()).then(|| format!("is:open is:pr draft:false archived:false -author:@me -reviewed-by:@me -review:approved sort:updated-desc {}", org_terms.join(" ")))
     };
     let terms = |team: Option<String>| {
-        [REQUESTED, AUTHORED, INVOLVED]
+        [REQUESTED, AUTHORED, ASSIGNED, INVOLVED]
             .map(str::to_owned)
             .into_iter()
             .chain((!follow_terms.is_empty()).then(|| follow_query.clone()))
@@ -1759,9 +1815,10 @@ pub(crate) async fn fetch_inbox(
             None => Ok(Value::Null),
         }
     };
-    let (mut requested, mut authored, mut involved, mut followed, teams, early_slice) = tokio::try_join!(
+    let (mut requested, mut authored, mut assigned, mut involved, mut followed, teams, early_slice) = tokio::try_join!(
         fetch("github.inbox.requested", REQUESTED.to_owned()),
         fetch("github.inbox.authored", AUTHORED.to_owned()),
+        fetch("github.inbox.assigned", ASSIGNED.to_owned()),
         fetch("github.inbox.involved", INVOLVED.to_owned()),
         async {
             if follow_terms.is_empty() {
@@ -1800,7 +1857,7 @@ pub(crate) async fn fetch_inbox(
             Some((id, members))
         })
         .collect();
-    let searches = [&requested, &authored, &involved]
+    let searches = [&requested, &authored, &assigned, &involved]
         .into_iter()
         .chain((!follow_terms.is_empty()).then_some(&followed))
         .chain(fresh_query.is_some().then_some(&team_slice));
@@ -1810,14 +1867,14 @@ pub(crate) async fn fetch_inbox(
         .map(|(term, data)| search_baseline(term, data))
         .collect();
     let search_budget = rate_budget(
-        [&requested, &authored, &involved, &followed, &team_slice]
+        [&requested, &authored, &assigned, &involved, &followed, &team_slice]
             .into_iter()
             .filter_map(page_rate),
     );
     let (loaded, rows_budget) = github
         .load_rows(
             &document,
-            &mut [&mut requested, &mut authored, &mut involved, &mut followed, &mut team_slice],
+            &mut [&mut requested, &mut authored, &mut assigned, &mut involved, &mut followed, &mut team_slice],
             load,
         )
         .await?;
@@ -1841,6 +1898,7 @@ pub(crate) async fn fetch_inbox(
     let candidates = inbox_candidates([
         (&requested[0], true, false, false),
         (&authored, false, false, false),
+        (&assigned, false, false, false),
         (&involved, false, false, false),
         (&followed, false, true, false),
         (&team_slice, false, false, true),
@@ -1871,7 +1929,7 @@ pub(crate) async fn fetch_inbox(
     if page_failure.is_none() {
         let kept: HashSet<&str> = requested
             .iter()
-            .chain([&authored, &involved, &followed, &team_slice])
+            .chain([&authored, &assigned, &involved, &followed, &team_slice])
             .flat_map(|page| row_ids(&page["search"]))
             .collect();
         ROWS.retain(|(scope, id)| *scope != github.scope || kept.contains(id.as_str()));
@@ -1887,7 +1945,7 @@ pub(crate) async fn fetch_inbox(
         pull_requests: result,
         merged_nodes: requested
             .iter()
-            .chain([&authored, &involved, &followed, &team_slice])
+            .chain([&authored, &assigned, &involved, &followed, &team_slice])
             .flat_map(|slice| nodes(&slice["search"]))
             .filter(|node| node["state"] == "MERGED")
             .filter_map(|node| node["id"].as_str())
@@ -2310,9 +2368,20 @@ fn map_pull_request(
         })
         .map(str::to_owned)
         .collect();
-    let involved_logins = nodes(&node["assignees"])
+    let assignees: Vec<Assignee> = nodes(&node["assignees"])
         .iter()
-        .filter_map(|assignee| assignee["login"].as_str())
+        .filter_map(|assignee| {
+            let login = assignee["login"].as_str().filter(|login| !login.is_empty())?;
+            Some(Assignee {
+                login: login.to_owned(),
+                name: text(&assignee["name"]).to_owned(),
+                avatar_url: text(&assignee["avatarUrl"]).to_owned(),
+            })
+        })
+        .collect();
+    let involved_logins = assignees
+        .iter()
+        .map(|assignee| assignee.login.as_str())
         .chain(nodes(&node["reviewRequests"]).iter().filter_map(|request| {
             let reviewer = &request["requestedReviewer"];
             reviewer["login"]
@@ -2427,6 +2496,7 @@ fn map_pull_request(
         rerequested: requested && (gave_verdict || current_viewer_state == Some("DISMISSED")),
         mine,
         watched: !mine && !followed && !requested,
+        assignees: Some(assignees),
         involved_logins,
         requested_logins,
         approver_names,
@@ -3625,6 +3695,25 @@ pub async fn action(
         }
         "conversationPage" => conversation::load_page(&github, pr, owner, repo, &payload).await,
         "searchReviewers" => conversation::search_reviewers(&github, pr, owner, repo, text(&payload["query"])).await,
+        "searchAssignees" => conversation::search_assignees(&github, owner, repo, text(&payload["query"])).await,
+        "setAssignee" => {
+            let login = required(&payload, "login")?.trim().trim_start_matches('@').trim();
+            if login.is_empty() {
+                return Err("Choose a user to assign.".into());
+            }
+            let assigned = payload["assigned"]
+                .as_bool()
+                .ok_or("Missing assignee state")?;
+            let known_name = payload["name"]
+                .as_str()
+                .map(str::trim)
+                .filter(|name| !name.is_empty());
+            Ok(json!(
+                github
+                    .set_assignee(pr, owner, repo, &number, login, assigned, known_name)
+                    .await?
+            ))
+        }
         "searchUsers" => {
             let data = github.graphql(query!("mentionableUsers"),
                 json!({"owner": owner, "name": repo, "q": text(&payload["query"])})).await?;
@@ -5986,6 +6075,58 @@ mod tests {
         purge_forgotten();
         assert!(RULES.last(&rule(&old)).is_none());
         assert!(RULES.last(&rule(&other)).is_some());
+    }
+
+    #[tokio::test]
+    #[ignore = "binds a local HTTP fixture server"]
+    async fn set_assignee_verifies_github_response_and_catches_silent_ignores() {
+        let pr = PullRequest {
+            repo: "acme/app".into(),
+            number: 42,
+            assignees: Some(vec![Assignee {
+                login: "ada".into(),
+                name: "Ada Lovelace".into(),
+                avatar_url: "https://example.test/ada.png".into(),
+            }]),
+            ..PullRequest::default()
+        };
+        let (github, server) = replay(vec![
+            (
+                201,
+                "",
+                r#"{"assignees":[{"login":"ada","avatar_url":"https://example.test/ada.png"},{"login":"sam","avatar_url":"https://example.test/sam.png"}]}"#.into(),
+            ),
+            (
+                201,
+                "",
+                r#"{"assignees":[{"login":"ada","avatar_url":"https://example.test/ada.png"}]}"#.into(),
+            ),
+            (
+                200,
+                "",
+                r#"{"assignees":[]}"#.into(),
+            ),
+        ]);
+        let added = github
+            .set_assignee(&pr, "acme", "app", "42", "sam", true, Some("Sam"))
+            .await
+            .unwrap();
+        assert_eq!(added.len(), 2);
+        assert_eq!(added[0].name, "Ada Lovelace", "preserves existing display name");
+        assert_eq!(added[1].name, "Sam", "uses known display name when REST omits it");
+
+        let ignored = github
+            .set_assignee(&pr, "acme", "app", "42", "outsider", true, None)
+            .await
+            .unwrap_err();
+        assert!(ignored.contains("@outsider"), "{ignored}");
+
+        let removed = github
+            .set_assignee(&pr, "acme", "app", "42", "ada", false, None)
+            .await
+            .unwrap();
+        assert!(removed.is_empty());
+        server.join().unwrap();
     }
 
 }

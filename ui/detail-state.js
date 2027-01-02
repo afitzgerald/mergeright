@@ -76,6 +76,7 @@ export function createDetailState() {
     mergeLater: undefined,
     queueDetail: undefined,
     busy: false,
+    viewerAccounts: [],
     viewerLogins: [],
     // The diff. Layout (split is Mac only), wrapping, whether whitespace-only changes are hidden,
     // the open search bar and its match count, the phone options sheet, and the Mac change walk's

@@ -70,6 +70,7 @@ pub struct Rank<'a> {
     re_review_pending: bool,
     waiting: i64,
     mine: bool,
+    assigned_to_viewer: bool,
     demoted: bool,
     /// Path rules that cover this repository, matched or not.
     path_rules: Vec<RuleMatch>,
@@ -111,7 +112,7 @@ impl Rank<'_> {
 
     fn phone_primary(&self) -> &'static str {
         let pr = self.pr;
-        if self.viewer_can_review() {
+        if self.viewer_can_review() && !(self.bucket == "mine" && self.assigned_to_viewer) {
             if self.bucket != "needsMyReview" {
                 return "comment";
             }
@@ -127,7 +128,9 @@ impl Rank<'_> {
         if is_red(check_rollup(pr)) {
             return "whyItFailed";
         }
-        if pr.mine && merge_blockers(pr).first() == Some(&Blocker::NeedsApproval) {
+        if (pr.mine || self.assigned_to_viewer)
+            && merge_blockers(pr).first() == Some(&Blocker::NeedsApproval)
+        {
             "askForReview"
         } else {
             "comment"
@@ -153,6 +156,9 @@ impl Rank<'_> {
             "stackPosition": (pr.native_stack.is_some() || self.stack.len() > 1).then_some(self.stack_position + 1),
         });
         summary["mergeQueueEnabled"] = json!(pr.merge_queue_enabled);
+        summary["accountId"] = json!(pr.account_id);
+        summary["assignees"] = json!(pr.assignees());
+        summary["assignedToViewer"] = json!(self.assigned_to_viewer);
         summary["reviewCount"] = json!(pr.review_count);
         summary["reviewerCount"] = json!(pr.reviewer_count);
         summary["inMergeQueue"] = json!(pr.in_merge_queue);
@@ -440,8 +446,14 @@ pub fn is_ready(pr: &PullRequest) -> bool {
     merge_blockers(pr).is_empty()
 }
 
-fn obligation(pr: &PullRequest) -> bool {
+pub(crate) fn obligation(pr: &PullRequest) -> bool {
     open(pr) && (pr.requested || pr.rerequested || pr.review_pending)
+}
+
+pub(crate) fn is_assigned_to(pr: &PullRequest, viewers: &HashSet<String>) -> bool {
+    pr.assignees()
+        .iter()
+        .any(|assignee| viewers.contains(&assignee.login.to_lowercase()))
 }
 
 pub fn normalized_repository_pattern(raw: &str) -> Option<String> {
@@ -482,6 +494,7 @@ fn muted(pr: &PullRequest, prefs: &Preferences, viewers: &HashSet<String>) -> bo
     }
     let login = pr.author.to_lowercase();
     let mine = pr.mine || viewers.contains(&login);
+    let assigned = is_assigned_to(pr, viewers);
     let followed = prefs
         .followed_repos
         .iter()
@@ -510,11 +523,12 @@ fn muted(pr: &PullRequest, prefs: &Preferences, viewers: &HashSet<String>) -> bo
             .labels
             .iter()
             .any(|label| contains(&prefs.muted_labels, &label.name))
-        || (prefs.hide_bot_authors && bot)
-        || (prefs.hide_drafts && pr.draft && !mine)
+        || (prefs.hide_bot_authors && bot && !assigned)
+        || (prefs.hide_drafts && pr.draft && !mine && !assigned)
         || (!prefs.watched_repos.is_empty()
             && !followed
             && !mine
+            && !assigned
             && !pr
                 .involved_logins
                 .iter()
@@ -605,13 +619,14 @@ pub(crate) fn stacked_on_open(pr: &PullRequest, stack: &[&PullRequest]) -> bool 
             .is_some_and(|native| native.position > 1 && pr.base_ref != native.base_ref)
 }
 
-fn explain_bucket(bucket: &str, pr: &PullRequest, bot_settling: bool) -> String {
+fn explain_bucket(bucket: &str, pr: &PullRequest, authored: bool, bot_settling: bool) -> String {
     let title = BUCKETS.iter().find(|(id, _)| *id == bucket).unwrap().1;
     let rationale = match bucket {
         "needsMyReview" if pr.requested => "your review is requested.",
         "needsMyReview" if pr.rerequested => "a re-review was requested from you.",
         "needsMyReview" if pr.review_pending => "you have a review pending on it.",
         "needsMyReview" => "it is ready for review and nobody has been asked to review it.",
+        "mine" if !authored => "you are assigned to it.",
         "mine" => "you opened it.",
         "drafts" => "it is still a draft.",
         "watching" if pr.conflicted => "its author has to resolve the conflicts first.",
@@ -654,7 +669,8 @@ pub fn rank<'a>(
             .iter()
             .find(|label| contains(&prefs.urgent_labels, &label.name))
             .map(|label| label.name.as_str());
-        let mine = pr.mine || viewers.contains(&pr.author.to_lowercase());
+        let authored = pr.mine || viewers.contains(&pr.author.to_lowercase());
+        let assigned_to_viewer = is_assigned_to(pr, &viewers);
         let open = open(pr);
         let bot_settling = open
             && (pr.bot_settling
@@ -664,8 +680,9 @@ pub fn rank<'a>(
                     }) || pr.unresolved_threads > 0 && now.saturating_sub(bot_at) < 7200
                 }));
         let red = is_red(check_rollup(pr));
-        let author_blocked = !mine && (red || checks_running(pr) || pr.conflicted || bot_settling);
         let owed = obligation(pr);
+        let mine = authored || (assigned_to_viewer && !owed);
+        let author_blocked = !mine && (red || checks_running(pr) || pr.conflicted || bot_settling);
         let wants_me = (owed || open_to_review(pr, mine)) && (!author_blocked || urgency.is_some());
         let bucket = if pr.followed && !owed && !wants_me {
             "following"
@@ -930,7 +947,7 @@ pub fn rank<'a>(
             )
         };
         let re_review_pending = tier == 4 && pr.awaiting_rereview && !pr.unresolved_count_is_partial;
-        let mut explanation = vec![explain_bucket(bucket, pr, !mine && bot_settling), tier_rule];
+        let mut explanation = vec![explain_bucket(bucket, pr, authored, !mine && bot_settling), tier_rule];
         if let Some(label) = urgency {
             reason.push_str(&format!(" · promoted to the top by the “{label}” label"));
             explanation.push(format!(
@@ -1010,6 +1027,7 @@ pub fn rank<'a>(
             re_review_pending,
             waiting,
             mine,
+            assigned_to_viewer,
             demoted,
             path_rules: path_rules.iter().filter_map(|rule| rule.check(pr)).collect(),
         });
@@ -1085,11 +1103,15 @@ impl QueryTerm {
                 .filter(|(field, _)| !field.is_empty())
                 .unwrap_or(("", word))
         };
-        let value = if field == "author" {
-            value
-                .strip_prefix('@')
-                .filter(|login| !login.is_empty())
-                .unwrap_or(value)
+        let value = if matches!(field, "author" | "assignee") {
+            if field == "assignee" && value == "@me" {
+                "@me"
+            } else {
+                value
+                    .strip_prefix('@')
+                    .filter(|login| !login.is_empty())
+                    .unwrap_or(value)
+            }
         } else {
             value
         };
@@ -1200,6 +1222,10 @@ fn matches_text(pr: &PullRequest, value: &str) -> bool {
             .labels
             .iter()
             .any(|label| label.name.to_lowercase().contains(value))
+        || pr.assignees().iter().any(|assignee| {
+            assignee.login.to_lowercase().contains(value)
+                || assignee.name.to_lowercase().contains(value)
+        })
 }
 
 impl Query {
@@ -1260,6 +1286,15 @@ impl Query {
             }
             "org" => pr.owner.to_lowercase() == value,
             "author" => pr.author.to_lowercase() == value,
+            "assignee" => {
+                if value == "@me" {
+                    row.assigned_to_viewer
+                } else {
+                    pr.assignees()
+                        .iter()
+                        .any(|assignee| assignee.login.eq_ignore_ascii_case(value))
+                }
+            }
             "base" => matches_branch(&pr.base_ref, value),
             "head" => matches_branch(&pr.head_ref, value),
             "body" => pr.body.to_lowercase().contains(value),
@@ -1274,6 +1309,7 @@ impl Query {
                 "failing" => is_red(check_rollup(pr)),
                 "blocked" => pr.requested || pr.rerequested,
                 "mine" => pr.mine,
+                "assigned" => !pr.assignees().is_empty(),
                 "stale" => {
                     now.saturating_sub(pr.last_activity_at.unwrap_or(pr.updated)) > 3 * 86400
                 }
@@ -1364,6 +1400,10 @@ pub fn search_values<'a>(
             .entry("label")
             .or_default()
             .extend(pr.labels.iter().map(|label| label.name.as_str()));
+        values
+            .entry("assignee")
+            .or_default()
+            .extend(pr.assignees().iter().map(|assignee| assignee.login.as_str()));
         for rule in &row.path_rules {
             values.entry("touches").or_default().insert(rule.name.as_str());
         }
@@ -2574,6 +2614,106 @@ mod tests {
         assert_eq!(prefs.muted_repos, ["acme/widgets"]);
         assert_eq!(prefs.watched_repos, ["acme/*"]);
         assert_eq!(prefs.followed_repos, ["owner/name"]);
+    }
+
+    #[test]
+    fn assigned_prs_move_to_mine_when_no_review_is_owed_and_exempt_bot_and_draft_hiding() {
+        let accounts = vec![Account {
+            id: "a".into(),
+            login: "ada".into(),
+            enabled: true,
+            ..Account::default()
+        }];
+        let assignee = |login: &str| crate::model::Assignee {
+            login: login.into(),
+            name: login.into(),
+            avatar_url: String::new(),
+        };
+        let base = PullRequest {
+            account_id: "a".into(),
+            repo: "acme/app".into(),
+            owner: "acme".into(),
+            state: "open".into(),
+            checks: "success".into(),
+            mergeable: true,
+            review_decision: "approved".into(),
+            has_approved_review: true,
+            ..PullRequest::default()
+        };
+        let prs = vec![
+            // Assigned to viewer with review still requested: stays in Needs my review.
+            PullRequest {
+                id: "review-first".into(),
+                author: "dependabot[bot]".into(),
+                bot: true,
+                requested: true,
+                review_decision: "review_required".into(),
+                has_approved_review: false,
+                assignees: Some(vec![assignee("ada")]),
+                ..base.clone()
+            },
+            // Assigned to viewer with no review owed: moves into Mine, ready to merge, phone primary = merge.
+            PullRequest {
+                id: "owned-bot".into(),
+                author: "dependabot[bot]".into(),
+                bot: true,
+                requested: false,
+                assignees: Some(vec![assignee("ada")]),
+                ..base.clone()
+            },
+            // Assigned draft by someone else: exempt from hide_drafts and lands on Mine phone tab.
+            PullRequest {
+                id: "assigned-draft".into(),
+                author: "sam".into(),
+                draft: true,
+                assignees: Some(vec![assignee("ada")]),
+                ..base.clone()
+            },
+            // Bot PR assigned to someone else: still hidden by hide_bot_authors.
+            PullRequest {
+                id: "other-bot".into(),
+                author: "dependabot[bot]".into(),
+                bot: true,
+                assignees: Some(vec![assignee("priya")]),
+                ..base.clone()
+            },
+        ];
+        let prefs = Preferences {
+            hide_bot_authors: true,
+            hide_drafts: true,
+            ..Preferences::default()
+        };
+        let rows = rank(&prs, &prefs, &accounts, now());
+        let find = |id: &str| rows.iter().find(|row| row.pr.id == id);
+
+        let review_first = find("review-first").expect("assigned review-requested bot PR stays visible");
+        assert_eq!(review_first.bucket, "needsMyReview");
+        assert!(review_first.viewer_can_review());
+
+        let owned_bot = find("owned-bot").expect("assigned bot PR is exempt from hide_bot_authors");
+        assert_eq!(owned_bot.bucket, "mine");
+        assert_eq!(owned_bot.to_json()["accountId"], "a");
+        assert!(owned_bot.ready);
+        assert!(owned_bot.viewer_can_review());
+        assert_eq!(owned_bot.phone_primary(), "merge");
+        assert_eq!(owned_bot.explanation[0], "My pull requests: you are assigned to it.");
+
+        let assigned_draft = find("assigned-draft").expect("assigned draft is exempt from hide_drafts");
+        assert_eq!(assigned_draft.bucket, "drafts");
+        assert_eq!(assigned_draft.phone_tab(), "mine");
+
+        assert!(find("other-bot").is_none());
+
+        // Search qualifiers: assignee:, assignee:@me, is:assigned, -is:assigned, and text search.
+        assert!(Query::new("assignee:ada").admits(owned_bot, now(), None));
+        assert!(Query::new("assignee:@Ada").admits(owned_bot, now(), None));
+        assert!(Query::new("assignee:@me").admits(owned_bot, now(), None));
+        assert!(Query::new("is:assigned").admits(owned_bot, now(), None));
+        assert!(!Query::new("-is:assigned").admits(owned_bot, now(), None));
+        assert!(!Query::new("assignee:sam").admits(owned_bot, now(), None));
+
+        let values = search_values(&rows, "all");
+        assert!(values.get("assignee").is_some_and(|set| set.contains("ada")));
     }
 
     #[test]

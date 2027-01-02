@@ -7,7 +7,7 @@ import { zoomKeyStep } from "./reading-zoom.js";
 // open/closed memory in the shared state.
 export function installEvents(ctx) {
   const {
-    element, mobile, mac, command, session, shared, switchFile, onClose, showMessage, labelPicker, reviewerPicker,
+    element, mobile, mac, command, session, shared, switchFile, onClose, showMessage, labelPicker, assigneePicker, reviewerPicker,
     currentRoster, run, menu: detailMenu, expandedThreads, applyPendingContext, mentions, drafts, inlineDrafts,
     inlineKey, repaint, scrollPosition, diffSearch, applyDiffFind, stepDiffFind, selectDiffScope, readingZoom,
     isFolded, scopedFiles, shortcut, submit,
@@ -40,6 +40,9 @@ export function installEvents(ctx) {
     if (control?.dataset.detail === "back") onClose().catch((cause) => showMessage(String(cause)));
     else if (control?.dataset.detail === "manageLabels") {
       if (shared.selected && !shared.busy) labelPicker.open(shared.selected);
+    }
+    else if (control?.dataset.detail === "manageAssignees") {
+      if (shared.selected && !shared.busy) assigneePicker.open(shared.selected);
     }
     else if (control?.dataset.detail === "openReviewerPicker") {
       if (shared.selected && shared.data && !shared.busy) reviewerPicker.open(shared.selected);

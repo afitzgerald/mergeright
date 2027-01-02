@@ -97,22 +97,24 @@ The desktop sidebar follows the saved order.
 
 | Term | Matches |
 |---|---|
-| `login` | a substring in the title, repository, author login or display name, PR number, or a label |
+| `login` | a substring in the title, repository, author or assignee login or display name, PR number, or a label |
 | `"two words"` | a quoted phrase, spaces kept |
 | `#42`, `example/widgets#42`, or a pasted GitHub PR URL | an exact PR number, optionally with a repository or host |
 | `repo:acme/*` | repository. `*` is allowed only as the last part, after `owner/`. `repo:name` also matches the repository name alone |
 | `org:acme` | repository owner |
 | `author:priya` or `author:@priya` | author login |
+| `assignee:priya`, `assignee:@priya`, or `assignee:@me` | assignee login, or any enabled signed-in account with `@me` |
 | `base:main` or `target:main` | target (base) branch, exact name |
 | `base:release/*` | target branches starting with `release/`; a trailing `*` matches the rest |
 | `head:feature/login` or `head:feature/*` | exact source branch name or a source branch prefix |
 | `label:bug` | a label, exact name |
 | `body:"checkout timeout"` | text in the PR description |
 | `APP-42` or `ticket:APP-42` | exact ticket key in the title, source branch, description, or known Linear link |
-| `is:draft` `is:approved` `is:failing` `is:blocked` `is:mine` `is:stale` `is:conflicted` | state |
+| `is:draft` `is:approved` `is:failing` `is:blocked` `is:mine` `is:assigned` `is:stale` `is:conflicted` | state |
 | `-is:draft` | any term negated with `-` |
 
-`is:blocked` means a review was requested from you, or re-requested. `is:stale` means no
+`is:blocked` means a review was requested from you, or re-requested. `is:assigned` means the
+pull request has at least one assignee (use `-is:assigned` for unassigned pull requests). `is:stale` means no
 activity for more than 3 days. An unknown `is:` value matches nothing. Matching ignores case.
 
 Repeated terms on the same field combine with OR: `label:bug label:p1` matches either.

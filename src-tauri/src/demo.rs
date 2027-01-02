@@ -1,4 +1,4 @@
-use crate::model::{Account, ChangedPaths, Label, PullRequest, now};
+use crate::model::{Account, Assignee, ChangedPaths, Label, PullRequest, now};
 use serde_json::{json, Value};
 use std::collections::HashMap;
 use uuid::Uuid;
@@ -23,6 +23,7 @@ struct Fixture {
     hours: (f64, f64),
     size: (u32, u32, u32),
     labels: &'static [&'static str],
+    assignees: &'static [&'static str],
     reviewers: &'static [&'static str],
     reviews: &'static [(&'static str, &'static str)],
     /// Hours before now for each review.
@@ -102,6 +103,7 @@ fn fixtures() -> Vec<Fixture> {
             hours: (14.0, 14.0),
             size: (6, 6, 1),
             labels: &["dependencies"],
+            assignees: &["priya"],
             reviewers: &["developers"],
             requested: true,
             ..Fixture::default()
@@ -114,6 +116,7 @@ fn fixtures() -> Vec<Fixture> {
             hours: (30.0, 20.0),
             size: (64, 20, 4),
             labels: &["on-hold"],
+            assignees: &["sam"],
             reviewers: &["developers"],
             requested: true,
             ..Fixture::default()
@@ -198,6 +201,7 @@ fn fixtures() -> Vec<Fixture> {
             author: "octocat",
             hours: (50.0, 5.0),
             size: (120, 14, 5),
+            assignees: &["octocat"],
             head: "octocat/retry-budget",
             decision: "approved",
             reviews: &[("dana", "approved"), ("sam", "approved")],
@@ -529,6 +533,21 @@ pub fn pull_requests() -> Vec<PullRequest> {
                 rerequested: fixture.rerequested,
                 mine,
                 watched: !mine && !fixture.following,
+                assignees: Some(fixture
+                    .assignees
+                    .iter()
+                    .map(|login| Assignee {
+                        login: (*login).into(),
+                        name: display_name(login),
+                        avatar_url: String::new(),
+                    })
+                    .collect()),
+                involved_logins: fixture
+                    .assignees
+                    .iter()
+                    .chain(fixture.reviewers.iter())
+                    .map(|login| (*login).into())
+                    .collect(),
                 followed: fixture.following,
                 bot: fixture.author.ends_with("[bot]"),
                 bot_settling: fixture.bot_settling,
@@ -597,6 +616,7 @@ fn display_name(login: &str) -> String {
 }
 
 const REVIEW_USERS: &[&str] = &["ada", "dana", "priya", "sam", "zoe"];
+const ASSIGNABLE_USERS: &[&str] = &["octocat", "ada", "dana", "priya", "sam", "zoe"];
 const REVIEW_TEAM: &str = "developers";
 
 fn demo_has_review_team(pr: &PullRequest) -> bool {
@@ -607,6 +627,94 @@ fn demo_has_review_team(pr: &PullRequest) -> bool {
 
 fn reviewer_info(login: &str, team: bool) -> Value {
     json!({"login":login, "name":display_name(login), "state":"requested", "isTeam":team})
+}
+
+fn assignee_choices(query: &str) -> Vec<Value> {
+    let needle = query.trim().trim_start_matches('@').to_ascii_lowercase();
+    ASSIGNABLE_USERS
+        .iter()
+        .copied()
+        .filter(|login| {
+            needle.is_empty()
+                || login.starts_with(&needle)
+                || display_name(login).to_ascii_lowercase().starts_with(&needle)
+        })
+        .map(|login| {
+            json!({
+                "id": format!("demo-user-{login}"),
+                "login": login,
+                "name": if login == "octocat" { "The Octocat".to_owned() } else { display_name(login) },
+                "avatarUrl": ""
+            })
+        })
+        .collect()
+}
+
+pub(crate) fn set_assignee(
+    pr: &mut PullRequest,
+    conversation: &mut Vec<Value>,
+    payload: &Value,
+) -> Result<Value, String> {
+    let login = payload["login"]
+        .as_str()
+        .unwrap_or_default()
+        .trim()
+        .trim_start_matches('@')
+        .trim()
+        .to_ascii_lowercase();
+    if login.is_empty() {
+        return Err("Choose a user to assign.".into());
+    }
+    let assigned = payload["assigned"]
+        .as_bool()
+        .ok_or("Missing assignee state.")?;
+    if !ASSIGNABLE_USERS.contains(&login.as_str()) {
+        return Err(format!("Could not assign @{login}."));
+    }
+    let name = if login == "octocat" {
+        "The Octocat".to_owned()
+    } else {
+        display_name(&login)
+    };
+    let assignees = pr.assignees.get_or_insert_default();
+    let present = assignees
+        .iter()
+        .any(|assignee| assignee.login.eq_ignore_ascii_case(&login));
+    if present != assigned {
+        if assigned {
+            assignees.push(Assignee {
+                login: login.clone(),
+                name: name.clone(),
+                avatar_url: String::new(),
+            });
+            if !pr
+                .involved_logins
+                .iter()
+                .any(|item| item.eq_ignore_ascii_case(&login))
+            {
+                pr.involved_logins.push(login.clone());
+            }
+        } else {
+            assignees
+                .retain(|assignee| !assignee.login.eq_ignore_ascii_case(&login));
+            if !pr
+                .requested_logins
+                .iter()
+                .any(|item| item.eq_ignore_ascii_case(&login))
+            {
+                pr.involved_logins
+                    .retain(|item| !item.eq_ignore_ascii_case(&login));
+            }
+        }
+        conversation.push(json!({
+            "fixtureType": "assigneeEvent",
+            "__typename": if assigned { "AssignedEvent" } else { "UnassignedEvent" },
+            "actor": { "login": "octocat", "name": "The Octocat" },
+            "assignee": { "login": login, "name": name },
+            "createdAt": timestamp(now()),
+        }));
+    }
+    Ok(json!(assignees))
 }
 
 fn reviewer_choices(pr: &PullRequest, query: &str) -> Vec<Value> {
@@ -1316,7 +1424,7 @@ pub fn detail(pr: &PullRequest, comments: &[Value]) -> Value {
     timeline.extend(
         comments
             .iter()
-            .filter(|item| item["fixtureType"] == "labelEvent")
+            .filter(|item| matches!(item["fixtureType"].as_str(), Some("labelEvent" | "assigneeEvent")))
             .cloned(),
     );
     let team_approval = match pr.number {
@@ -1340,7 +1448,7 @@ pub fn detail(pr: &PullRequest, comments: &[Value]) -> Value {
     json!({
         "body": pr.body, "state":pr.state, "draft":pr.draft, "canUpdate":pr.can_update,
         "baseRef":pr.base_ref, "headRef":pr.head_ref, "additions":pr.additions, "deletions":pr.deletions,
-        "reviewDecision":pr.review_decision, "mergeable":pr.mergeable, "labels":pr.labels,
+        "reviewDecision":pr.review_decision, "mergeable":pr.mergeable, "labels":pr.labels, "assignees":pr.assignees,
         "comments": discussion,"reviews":reviews,"reviewers":reviewers,"commits":commits,
         "files":files,"checks":checks(pr),"threads":threads,"timeline":timeline,"teamApproval":team_approval,"securityAlerts":security_alerts,"mergeMethods":["merge","squash","rebase"],
     })
@@ -1613,6 +1721,11 @@ pub fn write(
         "searchReviewers" => {
             return json!(reviewer_choices(
                 pr,
+                payload["query"].as_str().unwrap_or_default()
+            ))
+        }
+        "searchAssignees" => {
+            return json!(assignee_choices(
                 payload["query"].as_str().unwrap_or_default()
             ))
         }

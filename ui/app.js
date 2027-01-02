@@ -295,6 +295,7 @@ function renderSurface(openTicket) {
   const id = store.snapshot?.selected;
   const row = store.snapshot?.selectedRow ?? findRow(id);
   detailView.setDiffPreferences(store.snapshot?.diffPreferences);
+  detailView.setViewerAccounts(store.snapshot.accountRows ?? []);
   detailView.setViewerLogins((store.snapshot.accountRows ?? []).map(account => account.login).filter(Boolean));
   const route = pendingPhoneRoute?.id === id ? pendingPhoneRoute : undefined;
   if (route) pendingPhoneRoute = undefined;

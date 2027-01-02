@@ -23,7 +23,7 @@ query Detail($owner: String!, $name: String!, $number: Int!, $cursor: String,
       assignees(first: 30, after: $cursor) @include(if: $assignees) {
         totalCount
         pageInfo { hasNextPage endCursor }
-        nodes { login name avatarUrl }
+        nodes { id login name avatarUrl }
       }
       reviewRequests(first: 30, after: $cursor) @include(if: $reviewers) {
         totalCount
@@ -70,12 +70,31 @@ query Detail($owner: String!, $name: String!, $number: Int!, $cursor: String,
         nodes { commit { oid message committedDate author { name avatarUrl user { login } } } }
       }
       timelineItems(last: 50, before: $cursor, itemTypes: [LABELED_EVENT, UNLABELED_EVENT,
+                    ASSIGNED_EVENT, UNASSIGNED_EVENT,
                     READY_FOR_REVIEW_EVENT, CONVERT_TO_DRAFT_EVENT]) @include(if: $timeline) {
         pageInfo { hasPreviousPage startCursor }
         nodes {
           __typename
           ... on LabeledEvent { id createdAt actor { login avatarUrl } label { name color } }
           ... on UnlabeledEvent { id createdAt actor { login avatarUrl } label { name color } }
+          ... on AssignedEvent {
+            id createdAt actor { login avatarUrl }
+            assignee {
+              __typename
+              ... on User { login name avatarUrl }
+              ... on Bot { login avatarUrl }
+              ... on Mannequin { login avatarUrl }
+            }
+          }
+          ... on UnassignedEvent {
+            id createdAt actor { login avatarUrl }
+            assignee {
+              __typename
+              ... on User { login name avatarUrl }
+              ... on Bot { login avatarUrl }
+              ... on Mannequin { login avatarUrl }
+            }
+          }
           ... on ReadyForReviewEvent { id createdAt actor { login avatarUrl } }
           ... on ConvertToDraftEvent { id createdAt actor { login avatarUrl } }
         }

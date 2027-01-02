@@ -279,6 +279,26 @@ pub(super) async fn search_reviewers(
     Ok(json!(matches))
 }
 
+pub(super) async fn search_assignees(
+    github: &GitHub<'_>,
+    owner: &str,
+    repo: &str,
+    query: &str,
+) -> Result<Value, String> {
+    let data = github
+        .graphql(
+            query!("assignableUsers"),
+            json!({"owner": owner, "name": repo, "q": query.trim()}),
+        )
+        .await?;
+    let matches = nodes(&data["repository"]["users"])
+        .iter()
+        .filter(|node| node["login"].as_str().is_some_and(|login| !login.is_empty()))
+        .map(actor)
+        .collect::<Vec<_>>();
+    Ok(json!(matches))
+}
+
 fn suggested_reviewers(suggestions: &[Value], author: &str) -> Vec<Value> {
     let mut seen = std::collections::HashSet::new();
     suggestions

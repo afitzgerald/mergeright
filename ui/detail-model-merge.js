@@ -14,7 +14,9 @@ export function finishedMergeState(state, pr) {
 
 export function authoredByViewer(state, pr) {
   const author = login(pr.author).toLowerCase();
-  return pr.mine || state.data?.ranked?.mine || state.viewerLogins.some(viewer => viewer.toLowerCase() === author);
+  if (state.viewerLogins.some(viewer => viewer.toLowerCase() === author)) return true;
+  if (pr.viewerDidAuthor !== undefined) return pr.viewerDidAuthor === true;
+  return Boolean(pr.mine || state.data?.ranked?.mine);
 }
 
 export function needsRereview(pr) {

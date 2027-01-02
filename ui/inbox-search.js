@@ -4,6 +4,7 @@ const fields = [
   ["repo", "Repository name, owner/repo, or every repository under owner/*", ["repo:widgets", "repo:example/*"]],
   ["org", "Repository owner", ["org:example"]],
   ["author", "Author login, with an optional @", ["author:@priya"]],
+  ["assignee", "Assignee login, with an optional @, or @me", ["assignee:@priya", "assignee:@me"]],
   ["base", "Target branch. A trailing * matches a branch prefix. target: also works.", ["base:main", "base:release/*"]],
   ["head", "Source branch. A trailing * matches a branch prefix.", ["head:feature/login", "head:feature/*"]],
   ["label", "Exact label name", ['label:"needs review"']],
@@ -20,11 +21,12 @@ const states = [
   ["failing", "Failing checks"],
   ["blocked", "Review requested or re-requested from you"],
   ["mine", "Your pull request"],
+  ["assigned", "Has at least one assignee"],
   ["stale", "No activity for more than 3 days"],
   ["conflicted", "Merge conflicts"],
 ];
 const references = [
-  ["Keywords", "Search the title, repository, author login or display name, and labels", ["login", '"checkout timeout"']],
+  ["Keywords", "Search the title, repository, author or assignee, and labels", ["login", '"checkout timeout"']],
   ["Pull request", "Find an exact PR number, a PR in a specific repository, or a PR from its URL",
     ["#42", "example/widgets#42", "https://github.com/example/widgets/pull/42"]],
 ];
@@ -58,17 +60,23 @@ function completions(input, values) {
   const field = text.slice(0, colon);
   const valueField = field === "target" ? "base" : field;
   const rawPrefix = text.slice(colon + 1).replaceAll('"', "");
-  const handle = field === "author" && rawPrefix.startsWith("@") ? "@" : "";
+  const handle = (field === "author" || field === "assignee") && rawPrefix.startsWith("@") ? "@" : "";
   const prefix = rawPrefix.slice(handle.length);
   const fieldValues = Object.hasOwn(values, valueField) ? values[valueField] : [];
-  const candidates = field === "is" ? states : fieldValues.map(value => [value, ""]);
+  const candidates = field === "is"
+    ? states
+    : field === "assignee"
+      ? [["@me", "Assigned to you"], ...fieldValues.map(value => [value, ""])]
+      : fieldValues.map(value => [value, ""]);
   const choices = [];
   const seen = new Set();
   for (const [value, description] of candidates) {
     const key = value.toLowerCase();
-    if (!key.startsWith(prefix) || value.includes('"') || seen.has(key)) continue;
+    const isMe = field === "assignee" && value === "@me";
+    const matches = isMe ? value.startsWith(rawPrefix) || "me".startsWith(prefix) && handle === "@" : key.startsWith(prefix);
+    if (!matches || value.includes('"') || seen.has(key)) continue;
     seen.add(key);
-    const term = `${handle}${value}`;
+    const term = isMe ? "@me" : `${handle}${value}`;
     choices.push({ term: `${sign}${field}:${/\s/u.test(term) ? `"${term}"` : term}`, description });
     if (choices.length === 8) break;
   }
